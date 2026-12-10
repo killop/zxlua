@@ -2,7 +2,7 @@
 
 本仓库（**ZXLua**）基于上游 [ZLua v1.2.0](https://github.com/focus-creative-games/zlua) 二次开发，核心变更包含两部分：
 1. **Editor (Mono) + Player (Il2Cpp) 双端完整的 xLua 兼容层**：让现有 xLua 项目的 C# 与 Lua 代码近乎零改动迁移到 ZLua。
-2. **独立 C++ 虚拟机 `ZLuaVM` 与全链路极限性能优化（Step 1–4）**：内置零依赖独立 C++ 虚拟机 `ZLua~/zlua-vm/`（100% Lua 5.3 + 标准 `lua.h` C API 兼容，支持无缝回退标准 Lua 5.1–5.5 / LuaJIT），贯穿零开销 C++ EH、字节码内联缓存（IC）、16 字节非 GC 内联 `Vec2`/`Vec3` `TValue`、以及嵌入式 W^X Native JIT（Windows x86-64 + Android ARM64；iOS/WebGL/主机编译期硬关零符号）。在真实 Unity 2022.3.60f1 IL2CPP Release 环境下相对满配 GenWrap xLua 实现 **23/23 全胜、全项 0.0 B GC**：纯 AOT 增强解释器（iOS/WebGL/主机最终性能）综合 **7.96×**，嵌入式 Native JIT（PC/Android）综合 **61.55×**。
+2. **独立 C++ 虚拟机 `ZLuaVM` 与全链路极限性能优化（Step 1–4）**：内置零依赖独立 C++ 虚拟机 `ZLua~/zlua-vm/`（100% Lua 5.3 + 标准 `lua.h` C API 兼容，支持无缝回退标准 Lua 5.1–5.5 / LuaJIT），贯穿零开销 C++ EH、字节码内联缓存（IC）、16 字节非 GC 内联 `Vec2`/`Vec3` `TValue`、以及嵌入式 W^X Native JIT（Windows x86-64 + macOS Apple Silicon / Intel / Universal + Linux x86-64 / ARM64 + Android ARM64；iOS/WebGL/主机编译期硬关零符号）。在真实 Unity 2022.3.60f1 IL2CPP Release 环境下相对满配 GenWrap xLua 实现 **23/23 全胜、全项 0.0 B GC**：纯 AOT 增强解释器（iOS/WebGL/主机最终性能）综合 **7.96×**，嵌入式 Native JIT（PC/Android）综合 **61.55×**。
 
 ---
 
@@ -21,10 +21,14 @@
   - `lobject.h`/`lstate.h`/`lapi.cpp`/`ltm.cpp`/`ltable.cpp`/`lvm.cpp`/`zlua_fastmt.cpp` 复用 64 位 `TValue` 尾部 4 字节填充位存放 `float z_`（`sizeof(TValue)` 严格保持 16 字节不变），引入非 GC 标签 `LUA_TZVEC3_TAG`/`LUA_TZVEC2_TAG`（`type(v) == "userdata"`、`BIT_ISCOLLECTABLE == 0`，零 Lua `Udata` 分配、零 `luaC_checkGC`）。
   - `StructMarshal.cpp` 自动识别 2/3-float 公开顺序 Blittable 结构体（支持 `UnityEngine.Vector2/3` 及任意自定义 `Vec2/Vec3`），注册期双样本实测校验 `op_Addition`/`op_Subtraction`/`op_UnaryNegation`/构造器纯分量语义后解锁 `OP_ADD`/`OP_SUB`/`OP_UNM`、`.x/.y/.z` 内联读写与零调用构造；全量运行时兼容点（`MarshalMeta`、`ObjectMarshal`、`InstanceTarget`、`TypeRegistryCommon`、`XLuaCompatLib`、`XLuaCompatInternalCalls`）透明支持装箱、回退与 `tostring`/`xlua.*`。
   - `DelegateBridgeCodgen.cs` 与 `zlua_fast_pcall_prim` 扩展 `ZLuaFastVal` 支持 3-float 内联结构体参数与返回值（配合 `MarshalMetaInfo::luaInlineVecTag` O(1) 缓存），将 `Func<Vec3, Vec3>` 压至 0 分配。
-- **Step 4 — 嵌入式零依赖 W^X Native JIT（Windows x86-64 + Android ARM64）与精确 Deopt**：
-  - 新增 `ZLua~/zlua-vm/jit/`（`zlua_jit.h`、`zlua_jit_ir.h`、`zlua_jit.cpp`、`zlua_jit_x64.cpp`、`zlua_jit_arm64.cpp`），纯 C++17 无任何外部或 STL 宏冲突依赖（37 文件 lump 实测 0 错误），严格 W^X 内存池（Windows `VirtualAlloc(RW)` -> `VirtualProtect(RX)` + `FlushInstructionCache`；Android/POSIX `mmap(RW)` -> `mprotect(RX)` + `__builtin___clear_cache`，绝不映射 `RWX`，`close_state` 自动全量释放）。
-  - 基于解释器采集的 `Proto::zlua_ic[]` 类型反馈编译热点 `OP_FORLOOP` 循环（OSR）与热点纯数值/`Vec3` C#→Lua 委托原生 C ABI 入口（`Proto::zlua_jit_native_c`），支持循环不变守卫提升（LICM）、未装箱 GPR/XMM/NEON 4S 寄存器分配、真实每轮读写/越界检查/`int32` 溢出检查、以及经 C++ `.pdata` 异常安全跳板调用 IL2CPP 方法；任意守卫失败、调试钩子挂载、`xlua.release`、动态上值变更或 C# 异常均精确回写实时寄存器并 Deopt 回解释器对应字节码 PC。
-  - ARM64 后端严格遵守 AAPCS64 规范（外调循环不跨 `BLR` 固定 128 位 `Q8..Q15` 高 64 位），通过独立宿主机 ARMv8-A 指令字位级编码与分支边界单元测试（4/4 全过）。
+- **Step 4 — 嵌入式零依赖 W^X Native JIT（Windows x86-64 + macOS Apple Silicon/Intel + Linux x86-64/ARM64 + Android ARM64）与精确 Deopt**：
+  - 新增 `ZLua~/zlua-vm/jit/`（`zlua_jit.h`、`zlua_jit_ir.h`、`zlua_jit.cpp`、`zlua_jit_x64.cpp`、`zlua_jit_arm64.cpp`），纯 C++17 无任何外部或 STL 宏冲突依赖（37 文件 lump 实测 0 错误），严格 W^X 内存池：
+    - **Windows x86-64**：`VirtualAlloc(RW)` -> `VirtualProtect(RX)` + `FlushInstructionCache`（Win64 ABI）；
+    - **macOS Apple Silicon (ARM64)**：`mmap(PROT_READ|PROT_WRITE|PROT_EXEC, MAP_PRIVATE|MAP_ANONYMOUS|MAP_JIT)` + 线程级硬件 W^X `pthread_jit_write_protect_np(0/1)` + `sys_icache_invalidate`（不调用 `mprotect`；Hardened Runtime 未授 `com.apple.security.cs.allow-jit` 时 `mmap` 失败自动静默回退 Layer 1 解释器）；
+    - **macOS Intel / Universal (`x86_64`) & Linux (`x86_64`)**：`zlua_jit_x64.cpp` 完整支持 **System V AMD64 ABI**（6 GPR 序言/尾声无 XMM 保存开销，无外调叶循环可固定 `R15/RBP/RSI/RDI` + `XMM6..13`，含 C# 跳板外调循环严格仅固定被调者保存 `R15/RBP` 并将 `XMM`/额外槽放于 16B 对齐栈槽，全 7 个跳板按 `RDI/RSI/RDX/RCX/R8/R9 + [RSP+0]` 传参，`EmitDirectCX64` 切换 `RDI/RSI`）；macOS x86-64 使用 `MAP_JIT` + `mprotect(RW/RX)` + `sys_icache_invalidate`（兼容原生 Intel 与 Rosetta 2，含旧版无 `MAP_JIT` 回退）；
+    - **Android / Linux ARM64**：`mmap(RW)` -> `mprotect(RX)` + `__builtin___clear_cache`（AAPCS64 + NEON 4S，绝不触碰平台保留寄存器 `X18`，外调循环不跨 `BLR` 固定 `Q8..Q15` 高 64 位）。
+  - 基于解释器采集的 `Proto::zlua_ic[]` 类型反馈编译热点 `OP_FORLOOP` 循环（OSR）与热点纯数值/`Vec3` C#→Lua 委托原生 C ABI 入口（`Proto::zlua_jit_native_c`），支持循环不变守卫提升（LICM）、未装箱 GPR/XMM/NEON 4S 寄存器分配、真实每轮读写/越界检查/`int32` 溢出检查、以及经 C++ `.pdata`/unwind 异常安全跳板调用 IL2CPP 方法；任意守卫失败、调试钩子挂载、`xlua.release`、动态上值变更或 C# 异常均精确回写实时寄存器并 Deopt 回解释器对应字节码 PC。
+  - 跨平台验证：宿主机 ARMv8-A 编码单元测试（4/4）、System V AMD64 ABI 字节级与 7 跳板寄存器分配测试（4/4）、Win64 真机 JIT 执行测试、macOS Apple Silicon / macOS Intel / Linux x86-64 / iOS 硬门控模拟编译与 W^X 系统调用序列校验、以及 37 文件 `ZLuaVM` 跨目标 Lump 编译全部 0 错误通过。
 
 #### Unity 2022.3.60f1 IL2CPP Release 实机 23 项基准对比（vs 满配 GenWrap xLua，全项 0.0 B GC）
 | # | 基准场景 | xLua (GenWrap) | 改造前 ZXLua | `ZLuaVM` 纯 AOT (iOS, `JIT=0`) | `ZLuaVM` Native JIT (PC, `JIT=1`) |
