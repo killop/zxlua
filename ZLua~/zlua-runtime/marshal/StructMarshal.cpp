@@ -31,19 +31,13 @@
 
 #include "gc/GarbageCollector.h"
 #include "vm/Class.h"
+#include "vm/Field.h"
+#include "vm/Runtime.h"
 #include "vm/Type.h"
 #include "vm/Object.h"
 
 namespace zlua
 {
-
-ByValUserDataHeader* StructMarshal::GetByValHeader(lua_State* L, int index)
-{
-    UserDataHeader* header = (UserDataHeader*)lua_touserdata(L, index);
-    if (header == nullptr || header->kind != UserDataKind::ByVal)
-        return nullptr;
-    return (ByValUserDataHeader*)header;
-}
 
 static ByValUserDataHeader* CreateByValUserDataHeader(lua_State* L, Il2CppClass* klass, size_t payloadSize, int metatableRefIndex)
 {
@@ -73,6 +67,11 @@ static ByValUserDataHeader* CreateByValUserDataHeader(lua_State* L, Il2CppClass*
 void StructMarshal::PushValue(lua_State* L, void* dataAddr, Il2CppClass* klass, int metatableRefIndex)
 {
     const size_t payloadSize = (size_t)MetadataUtil::GetInstanceSizeWithoutHeader(klass);
+    if (ZLUA_LIKELY(!klass->has_references && metatableRefIndex != LUA_NOREF))
+    {
+        PushBlittableFast(L, dataAddr, klass, payloadSize, metatableRefIndex);
+        return;
+    }
     ByValUserDataHeader* header = CreateByValUserDataHeader(L, klass, payloadSize, metatableRefIndex);
     std::memcpy(header->Payload(), dataAddr, payloadSize);
     if (klass->has_references)
@@ -99,23 +98,157 @@ void* StructMarshal::PushZeroedValue(lua_State* L, Il2CppClass* klass)
     return payload;
 }
 
-void StructMarshal::PopValue(lua_State* L, int index, Il2CppClass* klass, void* outDataAddr, bool needsWriteBarrierOnWriteReference)
+void StructMarshal::PopFromLuaTable(lua_State* L, int index, Il2CppClass* klass, void* outDataAddr, bool needsWriteBarrierOnWriteReference)
 {
-    IL2CPP_ASSERT(!klass->enumtype && !klass->nullabletype);
-    ByValUserDataHeader* header = GetByValHeader(L, index);
-    if (header == nullptr)
-        LuaException::ThrowFormat("zlua argument mismatch: cannot convert non-by-val userdata to struct: %s.%s", klass->namespaze, klass->name);
+    IL2CPP_ASSERT(klass != nullptr && outDataAddr != nullptr);
+    il2cpp::vm::Class::Init(klass);
+    const size_t payloadSize = (size_t)MetadataUtil::GetInstanceSizeWithoutHeader(klass);
+    std::memset(outDataAddr, 0, payloadSize);
 
-    if (klass != header->klass)
-        LuaException::ThrowFormat("zlua argument mismatch: cannot convert userdata %s.%s to struct: %s.%s", header->klass->namespaze, header->klass->name, klass->namespaze,
-                                  klass->name);
+    const int absIdx = lua_absindex(L, index);
+    MetadataUtil::EnsureFields(klass);
+    for (uint16_t i = 0; i < klass->field_count; ++i)
+    {
+        FieldInfo* field = klass->fields + i;
+        if (!il2cpp::vm::Field::IsInstance(field))
+            continue;
+        if ((il2cpp::vm::Field::GetFlags(field) & FIELD_ATTRIBUTE_FIELD_ACCESS_MASK) != FIELD_ATTRIBUTE_PUBLIC)
+            continue;
 
-    const size_t payloadSize = MetadataUtil::GetInstanceSizeWithoutHeader(klass);
-    std::memcpy(outDataAddr, header->Payload(), payloadSize);
+        lua_getfield(L, absIdx, field->name);
+        if (!lua_isnil(L, -1))
+        {
+            void* fieldAddr = reinterpret_cast<uint8_t*>(outDataAddr) + (field->offset - sizeof(Il2CppObject));
+            TypedMarshal::PopByType(L, -1, fieldAddr, field->type);
+        }
+        lua_pop(L, 1);
+    }
+
+    void* propIter = nullptr;
+    while (const PropertyInfo* prop = il2cpp::vm::Class::GetProperties(klass, &propIter))
+    {
+        if (prop->set == nullptr || !MetadataUtil::IsPublicMethod(prop->set) || MetadataUtil::IsStaticMethod(prop->set))
+            continue;
+        if (prop->set->parameters_count != 1)
+            continue;
+
+        lua_getfield(L, absIdx, prop->name);
+        if (!lua_isnil(L, -1))
+        {
+            const Il2CppType* valType = prop->set->parameters[0];
+            int32_t valSize = MetadataUtil::GetValueSize(valType);
+            void* valStorage = alloca(valSize > 0 ? (size_t)valSize : sizeof(void*));
+            std::memset(valStorage, 0, valSize > 0 ? (size_t)valSize : sizeof(void*));
+            TypedMarshal::PopByType(L, -1, valStorage, valType);
+            void* argPtr = MetadataUtil::IsReferenceType(valType) ? *(void**)valStorage : valStorage;
+            void* params[1] = { argPtr };
+            Il2CppException* exc = nullptr;
+            il2cpp::vm::Runtime::Invoke(prop->set, outDataAddr, params, &exc);
+            if (exc != nullptr)
+            {
+                lua_pop(L, 1);
+                LuaException::Throw(exc);
+            }
+        }
+        lua_pop(L, 1);
+    }
+
     if (klass->has_references && needsWriteBarrierOnWriteReference)
     {
         il2cpp::gc::GarbageCollector::SetWriteBarrier((void**)outDataAddr, payloadSize);
     }
+}
+
+void StructMarshal::PopulateObjectFromLuaTable(lua_State* L, int index, Il2CppObject* obj)
+{
+    if (obj == nullptr)
+        return;
+
+    const int absIdx = lua_absindex(L, index);
+    for (Il2CppClass* walk = obj->klass; walk != nullptr && walk != il2cpp_defaults.object_class; walk = walk->parent)
+    {
+        MetadataUtil::EnsureFields(walk);
+        for (uint16_t i = 0; i < walk->field_count; ++i)
+        {
+            FieldInfo* field = walk->fields + i;
+            if (!il2cpp::vm::Field::IsInstance(field))
+                continue;
+            if ((il2cpp::vm::Field::GetFlags(field) & FIELD_ATTRIBUTE_FIELD_ACCESS_MASK) != FIELD_ATTRIBUTE_PUBLIC)
+                continue;
+
+            lua_getfield(L, absIdx, field->name);
+            if (!lua_isnil(L, -1))
+            {
+                void* fieldAddr = reinterpret_cast<uint8_t*>(obj) + field->offset;
+                TypedMarshal::PopByType(L, -1, fieldAddr, field->type);
+                Il2CppClass* fieldKlass = il2cpp::vm::Class::FromIl2CppType(field->type, false);
+                if (fieldKlass != nullptr && MetadataUtil::NeedsWriteBarrier(fieldKlass))
+                {
+                    int32_t sz = MetadataUtil::GetValueSize(field->type);
+                    il2cpp::gc::GarbageCollector::SetWriteBarrier((void**)fieldAddr, (size_t)sz);
+                }
+            }
+            lua_pop(L, 1);
+        }
+
+        void* propIter = nullptr;
+        while (const PropertyInfo* prop = il2cpp::vm::Class::GetProperties(walk, &propIter))
+        {
+            if (prop->set == nullptr || !MetadataUtil::IsPublicMethod(prop->set) || MetadataUtil::IsStaticMethod(prop->set))
+                continue;
+            if (prop->set->parameters_count != 1)
+                continue;
+
+            lua_getfield(L, absIdx, prop->name);
+            if (!lua_isnil(L, -1))
+            {
+                const Il2CppType* valType = prop->set->parameters[0];
+                int32_t valSize = MetadataUtil::GetValueSize(valType);
+                void* valStorage = alloca(valSize > 0 ? (size_t)valSize : sizeof(void*));
+                std::memset(valStorage, 0, valSize > 0 ? (size_t)valSize : sizeof(void*));
+                TypedMarshal::PopByType(L, -1, valStorage, valType);
+                void* argPtr = MetadataUtil::IsReferenceType(valType) ? *(void**)valStorage : valStorage;
+                void* params[1] = { argPtr };
+                const MethodInfo* setter = il2cpp::vm::Object::GetVirtualMethod(obj, prop->set);
+                Il2CppException* exc = nullptr;
+                il2cpp::vm::Runtime::Invoke(setter, obj, params, &exc);
+                if (exc != nullptr)
+                {
+                    lua_pop(L, 1);
+                    LuaException::Throw(exc);
+                }
+            }
+            lua_pop(L, 1);
+        }
+    }
+}
+
+void StructMarshal::PopValue(lua_State* L, int index, Il2CppClass* klass, void* outDataAddr, bool needsWriteBarrierOnWriteReference)
+{
+    IL2CPP_ASSERT(!klass->enumtype && !klass->nullabletype);
+    ByValUserDataHeader* header = GetByValHeader(L, index);
+    if (ZLUA_LIKELY(header != nullptr))
+    {
+        if (ZLUA_UNLIKELY(klass != header->klass))
+            LuaException::ThrowFormat("zlua argument mismatch: cannot convert userdata %s.%s to struct: %s.%s", header->klass->namespaze, header->klass->name,
+                                      klass->namespaze, klass->name);
+
+        const size_t payloadSize = MetadataUtil::GetInstanceSizeWithoutHeader(klass);
+        std::memcpy(outDataAddr, header->Payload(), payloadSize);
+        if (ZLUA_UNLIKELY(klass->has_references && needsWriteBarrierOnWriteReference))
+        {
+            il2cpp::gc::GarbageCollector::SetWriteBarrier((void**)outDataAddr, payloadSize);
+        }
+        return;
+    }
+
+    if (lua_istable(L, index))
+    {
+        PopFromLuaTable(L, index, klass, outDataAddr, needsWriteBarrierOnWriteReference);
+        return;
+    }
+
+    LuaException::ThrowFormat("zlua argument mismatch: cannot convert non-by-val userdata to struct: %s.%s", klass->namespaze, klass->name);
 }
 
 void StructMarshal::PushNullableValue(lua_State* L, void* dataAddr, Il2CppClass* klass, int metatableRefIndex)

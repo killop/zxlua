@@ -22,6 +22,13 @@
 
 #include "MarshalDefs.h"
 
+#if ZLUA_FAST_METATABLE
+extern "C"
+{
+#include "lua/zlua_fastmt.h"
+}
+#endif
+
 namespace zlua
 {
 
@@ -29,16 +36,43 @@ class StructMarshal
 {
   public:
     static void PushValue(lua_State* L, void* dataAddr, Il2CppClass* klass, int metatableRefIndex);
+    static inline void PushBlittableFast(lua_State* L, const void* dataAddr, Il2CppClass* klass, size_t payloadSize, int metatableRefIndex)
+    {
+        IL2CPP_ASSERT(!klass->has_references && metatableRefIndex != LUA_NOREF);
+#if defined(ZLUA_FASTMT_V3)
+        ByValUserDataHeader* header = static_cast<ByValUserDataHeader*>(zlua_fast_alloc_blittable(L, metatableRefIndex, sizeof(ByValUserDataHeader) + payloadSize));
+        header->header.kind = UserDataKind::ByVal;
+        header->pooled = 0;
+        header->klass = klass;
+        std::memcpy(header->InlinePayload(), dataAddr, payloadSize);
+#else
+        ByValUserDataHeader* header = static_cast<ByValUserDataHeader*>(LuaNewUserData(L, sizeof(ByValUserDataHeader) + payloadSize));
+        header->header.kind = UserDataKind::ByVal;
+        header->pooled = 0;
+        header->klass = klass;
+        std::memcpy(header->InlinePayload(), dataAddr, payloadSize);
+        lua_rawgeti(L, LUA_REGISTRYINDEX, metatableRefIndex);
+        lua_setmetatable(L, -2);
+#endif
+    }
     static inline void PushValue(lua_State* L, void* dataAddr, Il2CppClass* klass)
     {
         PushValue(L, dataAddr, klass, LUA_NOREF);
     }
     static void* PushZeroedValue(lua_State* L, Il2CppClass* klass);
     static void PopValue(lua_State* L, int index, Il2CppClass* klass, void* outDataAddr, bool needsWriteBarrierOnWriteReference = false);
+    static void PopFromLuaTable(lua_State* L, int index, Il2CppClass* klass, void* outDataAddr, bool needsWriteBarrierOnWriteReference = false);
+    static void PopulateObjectFromLuaTable(lua_State* L, int index, Il2CppObject* obj);
     static void PushNullableValue(lua_State* L, void* dataAddr, Il2CppClass* klass, int metatableRefIndex);
     static void PopNullableValue(lua_State* L, int index, Il2CppClass* klass, void* outDataAddr, bool needsWriteBarrierOnWriteReference = false);
 
-    static ByValUserDataHeader* GetByValHeader(lua_State* L, int index);
+    static inline ByValUserDataHeader* GetByValHeader(lua_State* L, int index)
+    {
+        UserDataHeader* header = (UserDataHeader*)lua_touserdata(L, index);
+        if (header == nullptr || header->kind != UserDataKind::ByVal)
+            return nullptr;
+        return (ByValUserDataHeader*)header;
+    }
 
     static inline ByValUserDataHeader* GetByValHeaderUnchecked(lua_State* L, int index)
     {

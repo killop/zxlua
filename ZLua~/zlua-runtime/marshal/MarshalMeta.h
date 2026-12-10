@@ -41,6 +41,13 @@ class MarshalMeta
         return EnsureByValMetatableRefSlow(L, mutableMeta);
     }
 
+    static inline int TryGetCachedByValMetatableRef(const MarshalMetaInfo* meta)
+    {
+        if (ZLUA_LIKELY(meta != nullptr && meta->luaByValRefIndex != LUA_NOREF && meta->luaMetatableRefEpoch == MetatableRefEpoch()))
+            return meta->luaByValRefIndex;
+        return LUA_NOREF;
+    }
+
     static inline int EnsureByObjMetatableRef(lua_State* L, const MarshalMetaInfo* meta)
     {
         MarshalMetaInfo* mutableMeta = const_cast<MarshalMetaInfo*>(meta);
