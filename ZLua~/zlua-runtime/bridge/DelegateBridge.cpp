@@ -63,7 +63,11 @@ static std::string s_tempStubName;
 
 Il2CppMethodPointer DelegateBridge::Resolve(Il2CppClass* delegateClass)
 {
+    if (delegateClass == nullptr)
+        LuaException::Throw("zlua: null delegate class");
     const MethodInfo* invokeMethod = il2cpp::vm::Runtime::GetDelegateInvoke(delegateClass);
+    if (invokeMethod == nullptr)
+        LuaException::ThrowFormat("zlua: delegate type %s has no Invoke method", MetadataUtil::GetTypeFullName(delegateClass));
     MetadataUtil::CreateDelegateInvokeSignature(invokeMethod, s_tempStubName);
     auto it = s_nameToMethodPointer.find(s_tempStubName.c_str());
     if (it != s_nameToMethodPointer.end())
@@ -100,8 +104,11 @@ const MethodMarshalCtx* DelegateBridge::GetOrCreateInvokeMarshalCtx(lua_State* L
     if (it != s_delegateKlassToInvokeCtx.end())
         return it->second;
 
+    if (delegateClass == nullptr)
+        LuaException::Throw("zlua: null delegate class");
     const MethodInfo* invokeMethod = il2cpp::vm::Runtime::GetDelegateInvoke(delegateClass);
-    IL2CPP_ASSERT(invokeMethod != nullptr);
+    if (invokeMethod == nullptr)
+        LuaException::ThrowFormat("zlua: delegate type %s has no Invoke method", MetadataUtil::GetTypeFullName(delegateClass));
     const MethodMarshalCtx* ctx = GetOrCreateMethodMarshalCtx(L, invokeMethod);
     s_delegateKlassToInvokeCtx.insert({delegateClass, ctx});
     return ctx;

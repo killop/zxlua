@@ -50,15 +50,6 @@ extern "C"
 
 namespace zlua
 {
-// Layout must match GenericMethod.cpp for the active Unity version.
-// FullySharedGenericMethodInfo layout.
-struct FgsMethodInfoCopy : MethodInfo
-{
-    Il2CppMethodPointer rawVirtualMethodPointer;
-    Il2CppMethodPointer rawDirectMethodPointer;
-    InvokerMethod rawInvokerMethod;
-};
-
 // Per-delegateClass construction recipe (computed once).
 struct LuaDelegateCtorCache
 {
@@ -67,8 +58,9 @@ struct LuaDelegateCtorCache
     const MethodInfo* finalInvokeImpl;      // FGS: invoker-swapped copy; else == invokeMethod
     const MethodMarshalCtx* marshalCtx;
     // Closed-delegate invoke_impl: typed DelegateBridge, or FGS unresolved stub →
-    // LuaDelegateInvoke.
+    // FullGenericSharingReflectionInvoke.
     Il2CppMethodPointer invokeImpl;
+    bool useFgsConstruct;
 };
 
 std::unordered_map<const Il2CppClass*, const LuaDelegateCtorCache*> s_luaDelegateCtorByClass;
@@ -130,12 +122,12 @@ static Il2CppDelegate* TryGetCachedDelegate(lua_State* L, int funcAbsIdx, Il2Cpp
     }
 #endif
 
-    if (ZLUA_LIKELY(!ZLuaRequiresGenericInvoke(getTarget) && getTarget->methodPointer != nullptr && !ZLuaIsAnUnresolvedCallStubWasNotFound(getTarget->methodPointer)))
+    if (ZLUA_LIKELY(ZLuaCanDirectCallMethodPointer(getTarget)))
     {
         const MethodInfo* resolved = (getTarget->flags & METHOD_ATTRIBUTE_VIRTUAL) != 0
                                          ? il2cpp::vm::Object::GetVirtualMethod(weakRefObj, getTarget)
                                          : getTarget;
-        if (ZLUA_LIKELY(resolved != nullptr && !ZLuaRequiresGenericInvoke(resolved) && resolved->methodPointer != nullptr))
+        if (ZLUA_LIKELY(ZLuaCanDirectCallMethodPointer(resolved)))
         {
             typedef Il2CppObject* (*FnGetTarget)(Il2CppObject*, const MethodInfo*);
             Il2CppObject* target = reinterpret_cast<FnGetTarget>(resolved->methodPointer)(weakRefObj, resolved);
@@ -246,41 +238,61 @@ void FullGenericSharingReflectionInvoke(Il2CppMethodPointer, const MethodInfo* m
     OpaqueParameterScope opaqueScope;
     const MethodMarshalCtx* ctx = luaMethod->methodMarshalCtx;
     LuaStackGuard guard(L);
+    const uint8_t paramCount = method->parameters_count;
+    if (ZLUA_UNLIKELY(!lua_checkstack(L, static_cast<int>(paramCount) + 8)))
+    {
+        LuaException::Throw("zlua: Lua stack overflow in FGS delegate invoke");
+    }
     int errfunc = LuaEnv::PushErrorHandler();
     LuaUtil::PushRef(L, luaMethod->funcRef);
+    const int funcTop = lua_gettop(L);
 
-    IL2CPP_ASSERT(method->is_inflated);
-    const Il2CppGenericContext* genericContext = &method->genericMethod->context;
-    const uint8_t paramCount = method->parameters_count;
     for (uint8_t i = 0; i < paramCount; i++)
     {
+        const Il2CppType* paramType = method->parameters[i];
+        const MarshalMetaInfo* paramMeta = ctx->paramsMeta[i];
+        if (paramMeta->stackSlots > 1 && ZLUA_UNLIKELY(!lua_checkstack(L, paramMeta->stackSlots + 4)))
         {
-            const Il2CppType* paramType = method->parameters[i];
-            bool passByVal = paramType->byref || !IsValueType(paramType);
-            if (passByVal)
-            {
-                ctx->paramsMeta[i]->cs2luaWriter(L, &__args[i], ctx->paramsMeta[i]);
-            }
-            else
-            {
-                ctx->paramsMeta[i]->cs2luaWriter(L, __args[i], ctx->paramsMeta[i]);
-            }
+            LuaException::Throw("zlua: Lua stack overflow pushing FGS delegate argument");
+        }
+        if (paramType->byref)
+        {
+            // All C#->Lua delegate byref params (ref/in/out) pass caller pointer slot via OpaqueValue handle.
+            OpaqueValueMarshal::Push(L, &__args[i], paramType);
+        }
+        else if (paramMeta->passByValue)
+        {
+            paramMeta->cs2luaWriter(L, &__args[i], paramMeta);
+        }
+        else
+        {
+            paramMeta->cs2luaWriter(L, __args[i], paramMeta);
         }
     }
 
-    const bool hasRet = method->return_type->type != IL2CPP_TYPE_VOID;
-    LuaUtil::PCall(L, paramCount, hasRet ? 1 : 0, errfunc);
+    const int nargs = lua_gettop(L) - funcTop;
+    const bool hasRet = method->return_type->type != IL2CPP_TYPE_VOID && ctx->retMeta != nullptr;
+    const int nrets = hasRet ? (ctx->retMeta->stackSlots > 0 ? ctx->retMeta->stackSlots : 1) : 0;
+    if (nrets > 1 && ZLUA_UNLIKELY(!lua_checkstack(L, nrets + 2)))
+    {
+        LuaException::Throw("zlua: Lua stack overflow for FGS delegate return values");
+    }
+    LuaUtil::PCall(L, nargs, nrets, errfunc);
     if (hasRet)
-        ctx->retMeta->lua2csWriter(L, -1, __ret, false, ctx->retMeta);
+    {
+        ctx->retMeta->lua2csWriter(L, -nrets, __ret, false, ctx->retMeta);
+    }
 }
 
 static const MethodInfo* CreateFgsLuaDelegateInvokeMethod(const MethodInfo* invokeMethod)
 {
-    auto* src = reinterpret_cast<const FgsMethodInfoCopy*>(invokeMethod);
-    auto* copy = LuaMetadataAlloc::MallocAnyZeroed<FgsMethodInfoCopy>();
-    std::memcpy(copy, src, sizeof(FgsMethodInfoCopy));
+    // Copy only sizeof(MethodInfo): we replace invoker_method with
+    // FullGenericSharingReflectionInvoke, so IL2CPP's FullySharedGenericInvokeRedirect*
+    // is never invoked and trailing private FullySharedGenericMethodInfo fields are unused.
+    auto* copy = LuaMetadataAlloc::MallocAnyZeroed<MethodInfo>();
+    std::memcpy(copy, invokeMethod, sizeof(MethodInfo));
     copy->invoker_method = FullGenericSharingReflectionInvoke;
-    // copy->flags |= METHOD_ATTRIBUTE_STATIC;
+    copy->has_full_generic_sharing_signature = 0;
     return copy;
 }
 
@@ -290,23 +302,39 @@ const LuaDelegateCtorCache* GetOrCreateLuaDelegateCtor(lua_State* L, Il2CppClass
     if (it != s_luaDelegateCtorByClass.end())
         return it->second;
 
-    auto* cache = LuaMetadataAlloc::MallocAnyZeroed<LuaDelegateCtorCache>();
-    const MethodInfo* ctor = il2cpp::vm::Class::GetMethodFromName(delegateClass, ".ctor", 2);
-    cache->ctorMethod = ctor;
-    cache->originalInvokeMethod = il2cpp::vm::Runtime::GetDelegateInvoke(delegateClass);
-    cache->marshalCtx = DelegateBridge::GetOrCreateMethodMarshalCtx(L, cache->originalInvokeMethod);
-    if (il2cpp::vm::Method::HasFullGenericSharingSignature(cache->originalInvokeMethod))
+    if (delegateClass == nullptr || il2cpp::vm::Class::IsGeneric(delegateClass) || il2cpp::vm::Class::IsAbstract(delegateClass))
     {
-        // FGS: typed bridge has the wrong calling convention. Keep unresolved stubs
-        // on a MethodInfo copy whose invoker is LuaDelegateInvoke; install that
-        // stub as invoke_impl.
+        LuaException::ThrowFormat("zlua: cannot create delegate for abstract or open generic type %s",
+                                  delegateClass != nullptr ? MetadataUtil::GetTypeFullName(delegateClass) : "<null>");
+    }
+
+    const MethodInfo* ctor = il2cpp::vm::Class::GetMethodFromName(delegateClass, ".ctor", 2);
+    const MethodInfo* invokeMethod = il2cpp::vm::Runtime::GetDelegateInvoke(delegateClass);
+    if (ctor == nullptr || invokeMethod == nullptr)
+    {
+        LuaException::ThrowFormat("zlua: delegate type %s is missing .ctor or Invoke", MetadataUtil::GetTypeFullName(delegateClass));
+    }
+
+    auto* cache = LuaMetadataAlloc::MallocAnyZeroed<LuaDelegateCtorCache>();
+    cache->ctorMethod = ctor;
+    cache->originalInvokeMethod = invokeMethod;
+    cache->marshalCtx = DelegateBridge::GetOrCreateMethodMarshalCtx(L, cache->originalInvokeMethod);
+    if (ZLuaHasFullGenericSharingSignature(cache->originalInvokeMethod) &&
+        cache->originalInvokeMethod->methodPointer != nullptr &&
+        !ZLuaIsAnUnresolvedCallStubWasNotFound(cache->originalInvokeMethod->methodPointer))
+    {
+        // FGS: typed bridge has the wrong calling convention. Keep the IL2CPP unresolved
+        // call stub on a MethodInfo copy whose invoker is FullGenericSharingReflectionInvoke.
         cache->finalInvokeImpl = CreateFgsLuaDelegateInvokeMethod(cache->originalInvokeMethod);
+        cache->invokeImpl = cache->finalInvokeImpl->methodPointer;
+        cache->useFgsConstruct = true;
     }
     else
     {
         cache->finalInvokeImpl = cache->originalInvokeMethod;
+        cache->invokeImpl = DelegateBridge::Resolve(delegateClass);
+        cache->useFgsConstruct = false;
     }
-    cache->invokeImpl = DelegateBridge::Resolve(delegateClass);
     if (cache->invokeImpl == nullptr)
         LuaException::ThrowFormat("zlua: delegate bridge resolve failed, class:%s", MetadataUtil::GetTypeFullName(delegateClass));
     s_luaDelegateCtorByClass.insert({delegateClass, cache});
@@ -359,7 +387,7 @@ Il2CppDelegate* DelegateMarshal::CreateFromFuncRef(lua_State* L, Il2CppClass* de
     target->methodMarshalCtx = ctor->marshalCtx;
 
     Il2CppDelegate* delegate = reinterpret_cast<Il2CppDelegate*>(il2cpp::vm::Object::New(delegateClass));
-    if (il2cpp::vm::Method::HasFullGenericSharingSignature(ctor->originalInvokeMethod))
+    if (ctor->useFgsConstruct)
     {
         ConstructDelegate(ctor->ctorMethod, delegate, reinterpret_cast<Il2CppObject*>(target), ctor->invokeImpl, ctor->finalInvokeImpl);
     }
@@ -385,7 +413,19 @@ Il2CppDelegate* DelegateMarshal::Pop(lua_State* L, int delegateIndex, Il2CppClas
             return cached;
 
         int funcRef = LuaUtil::ToLuaRef(L, absIdx);
+        struct RefGuard
+        {
+            lua_State* state;
+            int ref;
+            ~RefGuard()
+            {
+                if (ref != LUA_NOREF)
+                    luaL_unref(state, LUA_REGISTRYINDEX, ref);
+            }
+        } refGuard{L, funcRef};
         Il2CppDelegate* created = CreateFromFuncRef(L, delegateClass, funcRef);
+        // Ownership of funcRef now belongs to LuaMethod inside 'created'.
+        refGuard.ref = LUA_NOREF;
         StoreCachedDelegate(L, absIdx, delegateClass, created);
         return created;
     }
