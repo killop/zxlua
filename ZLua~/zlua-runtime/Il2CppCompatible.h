@@ -41,6 +41,7 @@
 #include "utils/Memory.h"
 #include "vm/Array.h"
 #include "vm/Class.h"
+#include "vm/Method.h"
 #include "vm/Object.h"
 #include "vm/MetadataCache.h"
 #include "vm/Reflection.h"
@@ -119,6 +120,12 @@ inline bool ZLuaIsGenericTypeDefinition(const Il2CppClass* klass)
 inline bool ZLuaIsAnUnresolvedCallStubWasNotFound(Il2CppMethodPointer methodPointer)
 {
     return il2cpp::metadata::GenericMethod::IsAnUnresolvedCallStubWasNotFound(methodPointer);
+}
+
+// Detect IL2CPP Full Generic Sharing (FGS) methods whose methodPointer uses the shared generic ABI.
+inline bool ZLuaHasFullGenericSharingSignature(const MethodInfo* method)
+{
+    return method != nullptr && il2cpp::vm::Method::HasFullGenericSharingSignature(method);
 }
 
 // Unity 6000.5.0+: Class::il2cpp_type_from_type_info gains an image parameter; pass nullptr for global search.

@@ -61,3 +61,16 @@
 #if ZLUA_USE_LUAJIT && ZLUA_FAST_METATABLE
 #error "ZLUA_FAST_METATABLE must be 0 when ZLUA_USE_LUAJIT is enabled"
 #endif
+
+namespace zlua
+{
+/// True only when method->methodPointer can be invoked directly with the concrete AOT C calling convention.
+inline bool ZLuaCanDirectCallMethodPointer(const MethodInfo* method)
+{
+    return method != nullptr &&
+           !ZLuaRequiresGenericInvoke(method) &&
+           !ZLuaHasFullGenericSharingSignature(method) &&
+           method->methodPointer != nullptr &&
+           !ZLuaIsAnUnresolvedCallStubWasNotFound(method->methodPointer);
+}
+} // namespace zlua

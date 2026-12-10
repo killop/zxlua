@@ -32,10 +32,12 @@ public:
     static void Throw(const std::string& message);
     static void ThrowFormat(const char* fmt, ...);
     static void Throw(Il2CppException* e);
+    static int CallLuaError(lua_State* L, Il2CppException* ex);
     static int CallLuaError(lua_State* L, Il2CppExceptionWrapper& e);
 };
 
 #define ZLUA_TRY_BEGIN()                                                                                                                                                           \
+    Il2CppException* _zluaCaughtException = nullptr;                                                                                                                               \
     try                                                                                                                                                                            \
     {                                                                                                                                                                              \
         ::zlua::StructPayloadCallScope structPayloadCallScope;
@@ -43,6 +45,7 @@ public:
     }                                                                                                                                                                              \
     catch (Il2CppExceptionWrapper & e)                                                                                                                                             \
     {                                                                                                                                                                              \
-        return LuaException::CallLuaError((L), e);                                                                                                                                 \
-    }
+        _zluaCaughtException = e.ex;                                                                                                                                               \
+    }                                                                                                                                                                              \
+    return ::zlua::LuaException::CallLuaError((L), _zluaCaughtException);
 } // namespace zlua

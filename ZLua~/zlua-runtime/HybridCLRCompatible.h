@@ -101,10 +101,10 @@ inline bool ZLuaIsInterpreterImpl(const MethodInfo* method)
 inline void ZLuaEnsureInvokable(const MethodInfo* method)
 {
 #if ZLUA_ENABLE_HYBRIDCLR
-    // if (method != nullptr)
-    //{
-    //     hybridclr::InitAndGetInterpreterDirectlyCallMethodPointer(method);
-    // }
+    if (method != nullptr)
+    {
+        hybridclr::InitAndGetInterpreterDirectlyCallMethodPointer(method);
+    }
 #else
     (void)method;
 #endif
@@ -125,14 +125,8 @@ inline bool ZLuaRequiresGenericInvoke(const MethodInfo* method)
         return false;
     }
 
-    if (method->methodPointer == hybridclr::interpreter::InterpreterModule::NotSupportNative2Managed)
-    {
-        return true;
-    }
-
-    // ZLuaEnsureInvokable(method);
-    // return true;
-    return false;
+    ZLuaEnsureInvokable(method);
+    return true;
 #else
     (void)method;
     return false;
