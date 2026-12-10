@@ -120,8 +120,10 @@ static bool LoadModuleSource(const char* moduleName, std::string& source)
 
 static int ZLuaLoadModule(lua_State* L)
 {
-    const char* moduleName = luaL_checkstring(L, 1);
     ZLUA_TRY_BEGIN()
+    if (lua_type(L, 1) != LUA_TSTRING)
+        LuaException::Throw("zlua: module name must be a string");
+    const char* moduleName = lua_tostring(L, 1);
     std::string source;
     if (!LoadModuleSource(moduleName, source))
     {

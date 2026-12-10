@@ -39,11 +39,13 @@
 #include "vm/Class.h"
 #include "vm/Type.h"
 #include "gc/GarbageCollector.h"
+#include "gc/WriteBarrier.h"
 
 namespace zlua
 {
 static int ArrayInstanceLen(lua_State* L)
 {
+    ZLUA_TRY_BEGIN()
     Il2CppObject* obj = ObjectMarshal::PopByObjThis(L, 1);
     IL2CPP_ASSERT(obj != nullptr);
     IL2CPP_ASSERT(IL2CPP_CLASS_IS_ARRAY(obj->klass));
@@ -52,6 +54,7 @@ static int ArrayInstanceLen(lua_State* L)
 
     lua_pushinteger(L, (lua_Integer)il2cpp::vm::Array::GetLength(array));
     return 1;
+    ZLUA_TRY_END(L)
 }
 
 static bool TryReadIntIndex(lua_State* L, int keyIndex, int32_t* outIndex)
@@ -61,11 +64,25 @@ static bool TryReadIntIndex(lua_State* L, int keyIndex, int32_t* outIndex)
         return false;
     if (ZLUA_UNLIKELY(value < static_cast<lua_Integer>(INT32_MIN) || value > static_cast<lua_Integer>(INT32_MAX)))
     {
-        luaL_error(L, "zlua: array index out of int32 range: %lld", static_cast<long long>(value));
-        return false;
+        LuaException::ThrowFormat("zlua: array index out of int32 range: %lld", static_cast<long long>(value));
     }
     *outIndex = static_cast<int32_t>(value);
     return true;
+}
+
+static il2cpp_array_size_t Resolve1DFlatIndex(Il2CppArray* array, int32_t index)
+{
+    if (array->bounds != nullptr)
+    {
+        const int64_t offset = static_cast<int64_t>(index) - static_cast<int64_t>(array->bounds[0].lower_bound);
+        if (offset < 0 || static_cast<uint64_t>(offset) >= static_cast<uint64_t>(array->bounds[0].length))
+            LuaException::ThrowFormat("zlua: array index out of range: %d", index);
+        return static_cast<il2cpp_array_size_t>(offset);
+    }
+    const il2cpp_array_size_t length = il2cpp::vm::Array::GetLength(array);
+    if (index < 0 || static_cast<il2cpp_array_size_t>(index) >= length)
+        LuaException::ThrowFormat("zlua: array index out of range: %d", index);
+    return static_cast<il2cpp_array_size_t>(index);
 }
 
 static il2cpp_array_size_t ResolveFlatIndex(lua_State* L, Il2CppArray* array, int indexStart, int indexCount)
@@ -73,23 +90,32 @@ static il2cpp_array_size_t ResolveFlatIndex(lua_State* L, Il2CppArray* array, in
     Il2CppClass* arrayClass = array->klass;
     const int rank = arrayClass->rank;
     if (indexCount != rank)
-        luaL_error(L, "zlua: expected %d index argument(s)", rank);
+        LuaException::ThrowFormat("zlua: expected %d index argument(s)", rank);
 
     if (rank == 1)
     {
         int32_t index = 0;
         if (!TryReadIntIndex(L, indexStart, &index))
-            luaL_error(L, "zlua: expected integer index");
-        return (il2cpp_array_size_t)index;
+            LuaException::Throw("zlua: expected integer index");
+        return Resolve1DFlatIndex(array, index);
     }
 
-    std::vector<int32_t> indices((size_t)rank);
+    if (array->bounds == nullptr)
+        LuaException::Throw("zlua: multi-dimensional array missing bounds metadata");
+
+    il2cpp_array_size_t flatIndex = 0;
     for (int i = 0; i < rank; ++i)
     {
-        if (!TryReadIntIndex(L, indexStart + i, &indices[(size_t)i]))
-            luaL_error(L, "zlua: expected integer indices");
+        int32_t idx = 0;
+        if (!TryReadIntIndex(L, indexStart + i, &idx))
+            LuaException::Throw("zlua: expected integer indices");
+        const Il2CppArrayBounds& b = array->bounds[i];
+        const int64_t offset = static_cast<int64_t>(idx) - static_cast<int64_t>(b.lower_bound);
+        if (offset < 0 || static_cast<uint64_t>(offset) >= static_cast<uint64_t>(b.length))
+            LuaException::ThrowFormat("zlua: array index out of range at dimension %d: %d", i, idx);
+        flatIndex = flatIndex * b.length + static_cast<il2cpp_array_size_t>(offset);
     }
-    return ArrayIndexFromIndices(array, indices.data());
+    return flatIndex;
 }
 
 static int PushArrayElement(lua_State* L, Il2CppArray* array, il2cpp_array_size_t arrayIndex)
@@ -99,7 +125,7 @@ static int PushArrayElement(lua_State* L, Il2CppArray* array, il2cpp_array_size_
 
     const il2cpp_array_size_t length = il2cpp::vm::Array::GetLength(array);
     if (arrayIndex >= length)
-        return luaL_error(L, "zlua: array index out of range: %d", (int)arrayIndex);
+        LuaException::ThrowFormat("zlua: array index out of range: %llu", static_cast<unsigned long long>(arrayIndex));
 
     const int elementSize = il2cpp::vm::Array::GetElementSize(arrayClass);
     // il2cpp-object-internals.h: il2cpp_array_addr_with_size(arr, idx, size) — not (arr, size, idx).
@@ -167,7 +193,7 @@ static int SetArrayElement(lua_State* L, Il2CppArray* array, il2cpp_array_size_t
 
     const il2cpp_array_size_t length = il2cpp::vm::Array::GetLength(array);
     if (arrayIndex >= length)
-        return luaL_error(L, "zlua: array index out of range: %d", (int)arrayIndex);
+        LuaException::ThrowFormat("zlua: array index out of range: %llu", static_cast<unsigned long long>(arrayIndex));
 
     const int elementSize = il2cpp::vm::Array::GetElementSize(arrayClass);
     // il2cpp-object-internals.h: il2cpp_array_addr_with_size(arr, idx, size)
@@ -211,20 +237,16 @@ static int SetArrayElement(lua_State* L, Il2CppArray* array, il2cpp_array_size_t
         *(double*)elementAddress = PrimitiveMarshal::PopDouble(L, valueIndex);
         return 0;
     case IL2CPP_TYPE_STRING:
-        *(Il2CppString**)elementAddress = StringMarshal::Pop(L, valueIndex);
-        il2cpp::gc::GarbageCollector::SetWriteBarrier((void**)elementAddress);
+        il2cpp::gc::WriteBarrier::GenericStore(reinterpret_cast<Il2CppObject**>(elementAddress), reinterpret_cast<Il2CppObject*>(StringMarshal::Pop(L, valueIndex)));
         return 0;
     case IL2CPP_TYPE_CLASS:
     case IL2CPP_TYPE_OBJECT:
     case IL2CPP_TYPE_SZARRAY:
     case IL2CPP_TYPE_ARRAY:
-        *(Il2CppObject**)elementAddress = ObjectMarshal::Pop(L, valueIndex, elementClass);
-        il2cpp::gc::GarbageCollector::SetWriteBarrier((void**)elementAddress);
+        il2cpp::gc::WriteBarrier::GenericStore(reinterpret_cast<Il2CppObject**>(elementAddress), ObjectMarshal::Pop(L, valueIndex, elementClass));
         return 0;
     default:
-        TypedMarshal::PopByType(L, valueIndex, elementAddress, elementType);
-        if (arrayClass->has_references)
-            il2cpp::gc::GarbageCollector::SetWriteBarrier((void**)elementAddress, elementSize);
+        TypedMarshal::PopByType(L, valueIndex, elementAddress, elementType, true);
         return 0;
     }
 }
@@ -236,29 +258,33 @@ static Il2CppArray* GetArrayThis(lua_State* L, int index)
 
 static int ArrayInstanceGet(lua_State* L)
 {
+    ZLUA_TRY_BEGIN()
     Il2CppArray* array = GetArrayThis(L, 1);
 
     const int rank = array->klass->rank;
     const int argCount = lua_gettop(L) - 1;
     if (argCount != rank)
-        return luaL_error(L, "zlua: get expects %d index argument(s)", rank);
+        LuaException::ThrowFormat("zlua: get expects %d index argument(s)", rank);
     const il2cpp_array_size_t flatIndex = ResolveFlatIndex(L, array, 2, argCount);
     return PushArrayElement(L, array, flatIndex);
+    ZLUA_TRY_END(L)
 }
 
 static int ArrayInstanceSet(lua_State* L)
 {
+    ZLUA_TRY_BEGIN()
     Il2CppArray* array = GetArrayThis(L, 1);
 
     const int rank = array->klass->rank;
     const int argCount = lua_gettop(L) - 1;
     if (argCount != rank + 1)
-        return luaL_error(L, "zlua: set expects %d index argument(s) and a value", rank);
+        LuaException::ThrowFormat("zlua: set expects %d index argument(s) and a value", rank);
 
     const int valueIndex = lua_gettop(L);
     const il2cpp_array_size_t flatIndex = ResolveFlatIndex(L, array, 2, rank);
     SetArrayElement(L, array, flatIndex, valueIndex);
     return 0;
+    ZLUA_TRY_END(L)
 }
 
 static int ArrayInstanceIndex(lua_State* L)
@@ -267,10 +293,12 @@ static int ArrayInstanceIndex(lua_State* L)
     if (lua_type(L, 2) == LUA_TNUMBER)
     {
         Il2CppArray* array = GetArrayThis(L, 1);
+        if (array->klass->rank != 1)
+            LuaException::ThrowFormat("zlua: cannot index rank-%d array with a single integer; use :get(i, ...)", array->klass->rank);
         int32_t idx = 0;
         if (!TryReadIntIndex(L, 2, &idx))
-            return luaL_error(L, "zlua: expected integer array index");
-        return PushArrayElement(L, array, (il2cpp_array_size_t)idx);
+            LuaException::Throw("zlua: expected integer array index");
+        return PushArrayElement(L, array, Resolve1DFlatIndex(array, idx));
     }
     return TypeRegistryCommon::DispatchReferenceInstanceIndex(L);
     ZLUA_TRY_END(L)
@@ -282,10 +310,12 @@ static int ArrayInstanceNewIndex(lua_State* L)
     if (lua_type(L, 2) == LUA_TNUMBER)
     {
         Il2CppArray* array = GetArrayThis(L, 1);
+        if (array->klass->rank != 1)
+            LuaException::ThrowFormat("zlua: cannot assign rank-%d array with a single integer; use :set(i, ..., v)", array->klass->rank);
         int32_t idx = 0;
         if (!TryReadIntIndex(L, 2, &idx))
-            return luaL_error(L, "zlua: expected integer array index");
-        return SetArrayElement(L, array, (il2cpp_array_size_t)idx, 3);
+            LuaException::Throw("zlua: expected integer array index");
+        return SetArrayElement(L, array, Resolve1DFlatIndex(array, idx), 3);
     }
     return TypeRegistryCommon::DispatchReferenceInstanceNewIndex(L);
     ZLUA_TRY_END(L)

@@ -73,9 +73,12 @@ static Il2CppObject* LuaIl2CppAppDomain_GetFunctionInternal(Il2CppReflectionType
 
     Il2CppClass* delegateClass = il2cpp::vm::Class::FromIl2CppType(delegateTypeObj->type);
     il2cpp::vm::Class::Init(delegateClass);
-    if (!il2cpp::vm::Class::IsSubclassOf(delegateClass, il2cpp_defaults.multicastdelegate_class, false))
+    if (!il2cpp::vm::Class::IsSubclassOf(delegateClass, il2cpp_defaults.multicastdelegate_class, false) ||
+        delegateClass == il2cpp_defaults.multicastdelegate_class ||
+        il2cpp::vm::Class::IsAbstract(delegateClass) ||
+        ZLuaIsGenericTypeDefinition(delegateClass))
     {
-        LuaException::ThrowFormat("Type '%s' is not a MulticastDelegate", MetadataUtil::GetTypeFullName(delegateClass));
+        LuaException::ThrowFormat("Type '%s' is not a concrete MulticastDelegate", MetadataUtil::GetTypeFullName(delegateClass));
     }
 
     std::string moduleName = il2cpp::utils::StringUtils::Utf16ToUtf8(il2cpp::utils::StringUtils::GetChars(luaModule));
@@ -95,7 +98,19 @@ static Il2CppObject* LuaIl2CppAppDomain_GetFunctionInternal(Il2CppReflectionType
     int sharedRef = LuaGlobalRefs::GetOrCreateModuleFunctionRef(moduleName.c_str(), methodName.c_str());
     LuaUtil::PushRef(L, sharedRef);
     int ownedRef = LuaUtil::ToLuaRef(L);
-    return reinterpret_cast<Il2CppObject*>(DelegateMarshal::CreateFromFuncRef(L, delegateClass, ownedRef));
+    struct RefGuard
+    {
+        lua_State* state;
+        int ref;
+        ~RefGuard()
+        {
+            if (ref != LUA_NOREF)
+                luaL_unref(state, LUA_REGISTRYINDEX, ref);
+        }
+    } refGuard{L, ownedRef};
+    Il2CppDelegate* created = DelegateMarshal::CreateFromFuncRef(L, delegateClass, ownedRef);
+    refGuard.ref = LUA_NOREF;
+    return reinterpret_cast<Il2CppObject*>(created);
 }
 
 void LuaInternalCalls::RegisterCoreInternalCalls()

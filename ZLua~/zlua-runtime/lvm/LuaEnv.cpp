@@ -99,21 +99,41 @@ void LuaEnv::InitDebugLogMethod()
 
 static void LogToUnity(const char* message)
 {
+    if (s_debugLogMethod == nullptr)
+        return;
     Il2CppString* msgStr = il2cpp::vm::String::New(message);
     void* params[1] = {msgStr};
-    il2cpp::vm::Runtime::Invoke(s_debugLogMethod, nullptr, params, nullptr);
+    Il2CppException* exc = nullptr;
+    il2cpp::vm::Runtime::Invoke(s_debugLogMethod, nullptr, params, &exc);
+    if (exc != nullptr)
+        LuaException::Throw(exc);
+}
+
+static int ProtectedToStringThunk(lua_State* L)
+{
+    luaL_tolstring(L, 1, nullptr);
+    return 1;
 }
 
 static int ZLuaPrint(lua_State* L)
 {
+    ZLUA_TRY_BEGIN()
     const int count = lua_gettop(L);
     std::string msg;
     for (int i = 1; i <= count; ++i)
     {
         if (i > 1)
             msg.push_back('\t');
+        lua_pushcfunction(L, ProtectedToStringThunk);
+        lua_pushvalue(L, i);
+        if (ProtectedLuaCall(L, 1, 1, 0) != LUA_OK)
+        {
+            std::string err = LuaUtil::FormatErrorObject(L, -1);
+            lua_pop(L, 1);
+            LuaException::Throw(err);
+        }
         size_t len = 0;
-        const char* str = luaL_tolstring(L, i, &len);
+        const char* str = lua_tolstring(L, -1, &len);
         if (str != nullptr)
             msg.append(str, len);
         lua_pop(L, 1);
@@ -130,6 +150,7 @@ static int ZLuaPrint(lua_State* L)
 
     LogToUnity(line.c_str());
     return 0;
+    ZLUA_TRY_END(L)
 }
 
 void LuaEnv::RegisterPrintCallback()
@@ -168,13 +189,22 @@ void LuaEnv::Initialize()
         ++g_domainId;
         g_state = L;
     }
-    RegisterGlobals();
-    RegisterLibs();
-    ObjectRegistry::Initialize(g_state);
-    StructRegistry::Initialize(g_state);
-    MetaTableCache::Initialize(g_state);
-    LuaLoader::InstallHooks();
-    AssemblyRegistry::InitializeCSharpRoot(g_state);
+    try
+    {
+        RegisterGlobals();
+        RegisterLibs();
+        ObjectRegistry::Initialize(g_state);
+        StructRegistry::Initialize(g_state);
+        MetaTableCache::Initialize(g_state);
+        LuaLoader::InstallHooks();
+        AssemblyRegistry::InitializeCSharpRoot(g_state);
+    }
+    catch (...)
+    {
+        if (g_state != nullptr)
+            Shutdown();
+        throw;
+    }
 }
 
 void LuaEnv::Shutdown()

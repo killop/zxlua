@@ -65,7 +65,9 @@ static Il2CppClass* ResolveTypeArg(lua_State* L, int index)
 
     if (lua_istable(L, index))
     {
-        lua_getfield(L, index, LuaConsts::Klass);
+        const int absIdx = lua_absindex(L, index);
+        lua_pushstring(L, LuaConsts::Klass);
+        lua_rawget(L, absIdx);
         Il2CppClass* klass = (Il2CppClass*)lua_touserdata(L, -1);
         lua_pop(L, 1);
         return klass;
@@ -91,11 +93,18 @@ static int ZLuaBox(lua_State* L)
     if (klass == nullptr)
         LuaException::Throw("zlua.box expects type as first argument");
 
-    if (!MetadataUtil::IsValueTypeClass(klass))
-        LuaException::ThrowFormat("zlua.box expects value type, got: %s.%s", klass->namespaze, klass->name);
+    if (!MetadataUtil::IsValueTypeClass(klass) ||
+        klass == il2cpp_defaults.void_class ||
+        ZLuaIsGenericTypeDefinition(klass) ||
+        il2cpp::metadata::GenericMetadata::ContainsGenericParameters(klass) ||
+        MetadataUtil::IsUnsupportedMarshalType(klass))
+    {
+        LuaException::ThrowFormat("zlua.box expects concrete boxable value type, got: %s.%s", klass->namespaze, klass->name);
+    }
 
     // alloca: Box copies the value; avoid malloc leak if Pop throws (ZLUA_TRY → longjmp-free C++ catch).
-    void* storage = alloca(MetadataUtil::GetValueSize(&klass->byval_arg));
+    const int32_t valueSize = MetadataUtil::GetValueSize(&klass->byval_arg);
+    void* storage = alloca(static_cast<size_t>(valueSize > 0 ? valueSize : 1));
     TypedMarshal::PopByType(L, 2, storage, &klass->byval_arg);
     Il2CppObject* boxed = il2cpp::vm::Object::Box(klass, storage);
     ObjectMarshal::Push(L, boxed, klass);
@@ -220,17 +229,16 @@ static int ZLuaMakeGenericType(lua_State* L)
     if ((uint32_t)argCount != expectedCount)
         LuaException::ThrowFormat("generic arg count mismatch: expected %u, got %d", expectedCount, argCount);
 
-    const Il2CppType* typeArgs[32];
-    IL2CPP_ASSERT(argCount <= 32);
+    std::vector<const Il2CppType*> typeArgs((size_t)argCount);
     for (int i = 0; i < argCount; ++i)
     {
         Il2CppClass* argClass = ResolveTypeArg(L, i + 2);
         if (argClass == nullptr)
             LuaException::ThrowFormat("generic arg %d is not a type", i + 1);
-        typeArgs[i] = &argClass->byval_arg;
+        typeArgs[(size_t)i] = &argClass->byval_arg;
     }
 
-    Il2CppClass* closedType = il2cpp::vm::MetadataCache::GetGenericInstanceType(genericDef, typeArgs, (uint32_t)argCount);
+    Il2CppClass* closedType = il2cpp::vm::MetadataCache::GetGenericInstanceType(genericDef, typeArgs.data(), (uint32_t)argCount);
     if (closedType == nullptr)
         LuaException::Throw("zlua make_generic_type error: failed to construct closed type");
 
@@ -264,11 +272,15 @@ static int ZLuaMakeMdArrayType(lua_State* L)
     if (elementClass == nullptr)
         LuaException::Throw("zlua.make_mdarray_type expects element type");
 
-    const int rank = (int)luaL_checkinteger(L, 2);
+    lua_Integer rankVal = 0;
+    if (!LuaUtil::IsStrictLuaInteger(L, 2, rankVal))
+        LuaException::Throw("zlua.make_mdarray_type expects integer rank");
+    const int rank = (int)rankVal;
     if (rank < 1 || rank > maxMdArrayRank)
         LuaException::Throw("zlua.make_mdarray_type rank must be >= 1 && <= 32");
 
-    Il2CppClass* arrayClass = il2cpp::vm::Class::GetArrayClass(elementClass, (uint32_t)rank);
+    // bounded=true produces IL2CPP_TYPE_ARRAY even for rank 1 (T[*]) so new_mdarray_by_mdarray_type accepts it.
+    Il2CppClass* arrayClass = il2cpp::vm::Class::GetBoundedArrayClass(elementClass, (uint32_t)rank, true);
     if (arrayClass == nullptr)
         LuaException::Throw("zlua.make_mdarray_type failed");
 
@@ -393,7 +405,15 @@ static int ZLuaNewMdArrayBySpec(lua_State* L)
     if (rank < 1 || rank > maxMdArrayRank)
         LuaException::Throw("zlua.new_mdarray_by_spec rank must be >= 1 && <= 32");
 
-    Il2CppClass* arrayClass = il2cpp::vm::Class::GetArrayClass(elementClass, (uint32_t)rank);
+    bool bounded = rank > 1;
+    if (rank == 1)
+    {
+        std::vector<int32_t> lowerBounds;
+        if (!ArrayMarshal::TryReadIntSequence(L, 2, 1, lowerBounds))
+            LuaException::Throw("zlua.new_mdarray_by_spec lowbounds is not a sequence of integers");
+        bounded = lowerBounds[0] != 0;
+    }
+    Il2CppClass* arrayClass = il2cpp::vm::Class::GetBoundedArrayClass(elementClass, (uint32_t)rank, bounded);
     Il2CppArray* array = CreateMdArrayInstance(L, arrayClass, 2, 3);
     if (array == nullptr)
         LuaException::Throw("zlua.new_mdarray_by_spec failed");

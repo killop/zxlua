@@ -97,6 +97,12 @@ int LuaGlobalRefs::GetModuleRef(const char* moduleName)
     return moduleRef;
 }
 
+static int ProtectedGetFieldThunk(lua_State* L)
+{
+    lua_gettable(L, 1);
+    return 1;
+}
+
 int LuaGlobalRefs::FindModuleFunctionRef(const char* moduleName, const char* methodName)
 {
     const int moduleRef = GetModuleRef(moduleName);
@@ -104,7 +110,24 @@ int LuaGlobalRefs::FindModuleFunctionRef(const char* moduleName, const char* met
     LuaStackGuard stackGuard(L);
 
     lua_rawgeti(L, LUA_REGISTRYINDEX, moduleRef);
-    lua_getfield(L, -1, methodName);
+    const int tblIdx = lua_gettop(L);
+    if (lua_getmetatable(L, tblIdx) == 0)
+    {
+        lua_pushstring(L, methodName);
+        lua_rawget(L, tblIdx);
+    }
+    else
+    {
+        lua_pop(L, 1);
+        lua_pushcfunction(L, ProtectedGetFieldThunk);
+        lua_pushvalue(L, tblIdx);
+        lua_pushstring(L, methodName);
+        if (ProtectedLuaCall(L, 2, 1, 0) != LUA_OK)
+        {
+            std::string msg = std::string("Error accessing '") + moduleName + "." + methodName + "': " + LuaUtil::FormatErrorObject(L, -1);
+            LuaException::Throw(msg.c_str());
+        }
+    }
     if (!lua_isfunction(L, -1))
     {
         std::string msg = std::string("Lua function '") + moduleName + "." + methodName + "' not found.";

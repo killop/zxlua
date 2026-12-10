@@ -27,7 +27,6 @@
 #include "../utils/LuaException.h"
 
 #include "il2cpp-config.h"
-#include "lua/lauxlib.h"
 
 namespace zlua
 {
@@ -54,14 +53,16 @@ namespace zlua
         ZLUA_TRY_BEGIN()
         const Il2CppAssembly* assembly = (const Il2CppAssembly*)lua_touserdata(L, lua_upvalueindex(1));
         IL2CPP_ASSERT(assembly != nullptr);
-        const char* typeName = luaL_checkstring(L, 2);
+        if (lua_type(L, 2) != LUA_TSTRING)
+            LuaException::Throw("zlua: expected type name string");
+        const char* typeName = lua_tostring(L, 2);
 
         if (TryGetTableByKey(L, 1, typeName))
             return 1;
 
         Il2CppClass* klass = MetadataUtil::ResolveType(assembly, typeName);
         if (klass == nullptr)
-            return luaL_error(L, "zlua: type not found: %s", typeName);
+            LuaException::ThrowFormat("zlua: type not found: %s", typeName);
 
         TypeRegistry::PushInternedTypeTable(L, klass);
         lua_pushvalue(L, -1);
@@ -73,14 +74,16 @@ namespace zlua
     static int ResolveAssemblyIndex(lua_State* L)
     {
         ZLUA_TRY_BEGIN()
-        const char* assemblyName = luaL_checkstring(L, 2);
+        if (lua_type(L, 2) != LUA_TSTRING)
+            LuaException::Throw("zlua: expected assembly name string");
+        const char* assemblyName = lua_tostring(L, 2);
 
         if (TryGetTableByKey(L, 1, assemblyName))
             return 1;
 
         const Il2CppAssembly* assembly = MetadataUtil::ResolveAssembly(assemblyName);
         if (assembly == nullptr)
-            return luaL_error(L, "zlua: assembly not found: %s", assemblyName);
+            LuaException::ThrowFormat("zlua: assembly not found: %s", assemblyName);
 
         // create a new table for the assembly
         lua_newtable(L);
