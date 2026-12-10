@@ -115,7 +115,7 @@ index aba7ace..399cdfc 100644
  
  
  /* limit for table tag-method chains (to avoid loops) */
-@@ -159,6 +160,61 @@
+@@ -159,6 +160,64 @@
  void luaV_finishget (lua_State *L, const TValue *t, TValue *key, StkId val,
                        const TValue *tm) {
    int loop;  /* counter to avoid infinite loops */
@@ -155,21 +155,24 @@ index aba7ace..399cdfc 100644
 +      }
 +      /* memberTable.__index: lazy §3.7 full-signature resolve (seal bypasses normal mt). */
 +      {
++        TValue savedKey = *key;
 +        const TValue *idx_tm = fasttm(L, idx->metatable, TM_INDEX);
 +        if (idx_tm != NULL && ttisfunction(idx_tm)) {
++          ptrdiff_t valOff = savestack(L, val);
 +          TValue idxtv;
 +          sethvalue(L, &idxtv, idx);
-+          luaT_callTM(L, idx_tm, &idxtv, key, val, 1);
++          luaT_callTM(L, idx_tm, &idxtv, &savedKey, val, 1);
++          val = restorestack(L, valOff);
 +          if (!ttisnil(val))
 +            return;
 +        }
-+      }
-+      {
-+        const TValue *tn = luaH_getshortstr(mt, luaS_newliteral(L, "__zlua_typename"));
-+        const char *typeName = (tn != NULL && !ttisnil(tn) && ttisstring(tn))
-+                                   ? getstr(tsvalue(tn)) : "?";
-+        const char *memberName = ttisstring(key) ? getstr(tsvalue(key)) : "?";
-+        luaG_runerror(L, "zlua: member not found: %s.%s", typeName, memberName);
++        {
++          const TValue *tn = luaH_getshortstr(mt, luaS_newliteral(L, "__zlua_typename"));
++          const char *typeName = (tn != NULL && !ttisnil(tn) && ttisstring(tn))
++                                     ? getstr(tsvalue(tn)) : "?";
++          const char *memberName = ttisstring(&savedKey) ? getstr(tsvalue(&savedKey)) : "?";
++          luaG_runerror(L, "zlua: member not found: %s.%s", typeName, memberName);
++        }
 +      }
 +    }
 +  }
@@ -177,7 +180,7 @@ index aba7ace..399cdfc 100644
    lua_assert(tm != NULL || !ttistable(t));
    for (loop = 0; loop < MAXTAGLOOP; loop++) {
      if (tm == NULL) {  /* no metamethod (from a table)? */
-@@ -187,8 +229,37 @@ void luaV_finishget (lua_State *L, const TValue *t, TValue *key, StkId val,
+@@ -187,8 +246,37 @@ void luaV_finishget (lua_State *L, const TValue *t, TValue *key, StkId val,
  void luaV_finishset (lua_State *L, const TValue *t, TValue *key,
                       StkId val, const TValue *oldval) {
    int loop;  /* counter to avoid infinite loops */
@@ -220,7 +223,7 @@ new file mode 100644
 index 0000000..3d32946
 --- /dev/null
 +++ b/src/zlua_fastmt.c
-@@ -0,0 +1,83 @@
+@@ -0,0 +1,96 @@
 +/*
 +** ZLua sealed-metatable support for PUC-Rio Lua 5.3 VM.
 +*/
@@ -273,6 +276,19 @@ index 0000000..3d32946
 +  lua_unlock(L);
 +}
 +
++LUA_API void zlua_mt_unseal (lua_State *L, int mtIndex) {
++  TValue *o;
++  lua_lock(L);
++  o = zlua_index2value(L, mtIndex);
++  if (ttistable(o)) {
++    Table *mt = hvalue(o);
++    mt->zlua_mt_kind = 0;
++    setnilvalue(&mt->zlua_index);
++    setnilvalue(&mt->zlua_newindex);
++  }
++  lua_unlock(L);
++}
++
 +
 +LUA_API void zlua_vm_call_getter (lua_State *L, const TValue *f,
 +                                  const TValue *obj, StkId res) {
@@ -309,7 +325,7 @@ new file mode 100644
 index 0000000..cf06ca0
 --- /dev/null
 +++ b/src/zlua_fastmt.h
-@@ -0,0 +1,35 @@
+@@ -0,0 +1,37 @@
 +/*
 +** ZLua sealed-metatable helpers (see Docs/OPTIMIZATION.md).
 +** Only active when ZLUA_FAST_METATABLE != 0 (defined in luaconf.h).
@@ -328,7 +344,9 @@ index 0000000..cf06ca0
 +LUA_API int zlua_index_setter (lua_State *L);  /* (obj, value) -> 0 */
 +
 +/* After __index/__newindex tables are set on mt, cache them and mark sealed. */
++#define ZLUA_MT_HAS_UNSEAL 1
 +LUA_API void zlua_mt_seal (lua_State *L, int mtIndex);
++LUA_API void zlua_mt_unseal (lua_State *L, int mtIndex);
 +
 +/* VM helpers: call tagged closures without going through __index. */
 +LUA_API void zlua_vm_call_getter (lua_State *L, const TValue *f,

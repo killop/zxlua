@@ -118,7 +118,7 @@ diff --git a/src/luaconf.h b/patched/src/luaconf.h
  #define luai_numadd(L,a,b)	((a)+(b))
  #define luai_numsub(L,a,b)	((a)-(b))
  #define luai_nummul(L,a,b)	((a)*(b))
-@@ -539,8 +539,22 @@
+@@ -539,8 +539,24 @@
  ** Local configuration. You can use this space to add your redefinitions
  ** without modifying the main part of the file.
  */
@@ -129,9 +129,11 @@ diff --git a/src/luaconf.h b/patched/src/luaconf.h
 +#if !defined(LUA_USE_IOS)
 +#define LUA_USE_IOS
 +#endif
++#if defined(loslib_c)
 +#include <stdlib.h>
 +#undef system
 +#define system(s) ((s) == NULL ? 1 : -1)
++#endif
 +#endif
 +#endif
  
@@ -154,7 +156,7 @@ diff --git a/src/lvm.c b/patched/src/lvm.c
  
  
  
-@@ -121,9 +122,102 @@ void luaV_gettable (lua_State *L, const TValue *t, TValue *key, StkId val) {
+@@ -121,9 +122,108 @@ void luaV_gettable (lua_State *L, const TValue *t, TValue *key, StkId val) {
          return;
        }
        /* else will try the tag method */
@@ -190,21 +192,24 @@ diff --git a/src/lvm.c b/patched/src/lvm.c
 +        }
 +        /* memberTable.__index: lazy §3.7 full-signature resolve (seal bypasses normal mt). */
 +        {
++          TValue savedKey = *key;
 +          const TValue *idx_tm = fasttm(L, idx->metatable, TM_INDEX);
 +          if (idx_tm != NULL && ttisfunction(idx_tm)) {
++            ptrdiff_t valOff = savestack(L, val);
 +            TValue idxtv;
 +            sethvalue(L, &idxtv, idx);
-+            callTM(L, idx_tm, &idxtv, key, val, 1);
++            callTM(L, idx_tm, &idxtv, &savedKey, val, 1);
++            val = restorestack(L, valOff);
 +            if (!ttisnil(val))
 +              return;
 +          }
-+        }
-+        {
-+          const TValue *tn = luaH_getstr(mt, luaS_newliteral(L, "__zlua_typename"));
-+          const char *typeName = (tn != NULL && !ttisnil(tn) && ttisstring(tn))
-+                                     ? getstr(tsvalue(tn)) : "?";
-+          const char *memberName = ttisstring(key) ? getstr(tsvalue(key)) : "?";
-+          luaG_runerror(L, "zlua: member not found: %s.%s", typeName, memberName);
++          {
++            const TValue *tn = luaH_getstr(mt, luaS_newliteral(L, "__zlua_typename"));
++            const char *typeName = (tn != NULL && !ttisnil(tn) && ttisstring(tn))
++                                       ? getstr(tsvalue(tn)) : "?";
++            const char *memberName = ttisstring(&savedKey) ? getstr(tsvalue(&savedKey)) : "?";
++            luaG_runerror(L, "zlua: member not found: %s.%s", typeName, memberName);
++          }
 +        }
 +      }
 +#endif
@@ -235,21 +240,24 @@ diff --git a/src/lvm.c b/patched/src/lvm.c
 +        }
 +        /* memberTable.__index: lazy §3.7 full-signature resolve (seal bypasses normal mt). */
 +        {
++          TValue savedKey = *key;
 +          const TValue *idx_tm = fasttm(L, idx->metatable, TM_INDEX);
 +          if (idx_tm != NULL && ttisfunction(idx_tm)) {
++            ptrdiff_t valOff = savestack(L, val);
 +            TValue idxtv;
 +            sethvalue(L, &idxtv, idx);
-+            callTM(L, idx_tm, &idxtv, key, val, 1);
++            callTM(L, idx_tm, &idxtv, &savedKey, val, 1);
++            val = restorestack(L, valOff);
 +            if (!ttisnil(val))
 +              return;
 +          }
-+        }
-+        {
-+          const TValue *tn = luaH_getstr(mt, luaS_newliteral(L, "__zlua_typename"));
-+          const char *typeName = (tn != NULL && !ttisnil(tn) && ttisstring(tn))
-+                                     ? getstr(tsvalue(tn)) : "?";
-+          const char *memberName = ttisstring(key) ? getstr(tsvalue(key)) : "?";
-+          luaG_runerror(L, "zlua: member not found: %s.%s", typeName, memberName);
++          {
++            const TValue *tn = luaH_getstr(mt, luaS_newliteral(L, "__zlua_typename"));
++            const char *typeName = (tn != NULL && !ttisnil(tn) && ttisstring(tn))
++                                       ? getstr(tsvalue(tn)) : "?";
++            const char *memberName = ttisstring(&savedKey) ? getstr(tsvalue(&savedKey)) : "?";
++            luaG_runerror(L, "zlua: member not found: %s.%s", typeName, memberName);
++          }
 +        }
 +      }
 +    }
@@ -257,7 +265,7 @@ diff --git a/src/lvm.c b/patched/src/lvm.c
      if (ttisfunction(tm)) {
        callTM(L, tm, t, key, val, 1);
        return;
-@@ -138,6 +204,48 @@ void luaV_settable (lua_State *L, const TValue *t, TValue *key, StkId val) {
+@@ -138,6 +238,48 @@ void luaV_settable (lua_State *L, const TValue *t, TValue *key, StkId val) {
    int loop;
    for (loop = 0; loop < MAXTAGLOOP; loop++) {
      const TValue *tm;
@@ -310,7 +318,7 @@ diff --git a/patched/src/zlua_fastmt.c b/patched/src/zlua_fastmt.c
 new file mode 100644
 --- /dev/null
 +++ b/src/zlua_fastmt.c
-@@ -0,0 +1,75 @@
+@@ -0,0 +1,88 @@
 +/*
 +** ZLua sealed-metatable support for PUC-Rio Lua 5.2 VM.
 +*/
@@ -360,6 +368,19 @@ new file mode 100644
 +  lua_unlock(L);
 +}
 +
++LUA_API void zlua_mt_unseal (lua_State *L, int mtIndex) {
++  TValue *o;
++  lua_lock(L);
++  o = zlua_index2value(L, mtIndex);
++  if (ttistable(o)) {
++    Table *mt = hvalue(o);
++    mt->zlua_mt_kind = 0;
++    setnilvalue(&mt->zlua_index);
++    setnilvalue(&mt->zlua_newindex);
++  }
++  lua_unlock(L);
++}
++
 +
 +LUA_API void zlua_vm_call_getter (lua_State *L, const TValue *f,
 +                                  const TValue *obj, StkId res) {
@@ -390,7 +411,7 @@ diff --git a/patched/src/zlua_fastmt.h b/patched/src/zlua_fastmt.h
 new file mode 100644
 --- /dev/null
 +++ b/src/zlua_fastmt.h
-@@ -0,0 +1,32 @@
+@@ -0,0 +1,34 @@
 +/*
 +** ZLua sealed-metatable helpers (FastMT) for PUC-Rio Lua 5.2.
 +** Active when ZLUA_FAST_METATABLE != 0 (luaconf.h).
@@ -407,7 +428,9 @@ new file mode 100644
 +LUA_API int zlua_index_getter (lua_State *L);  /* (obj) -> value */
 +LUA_API int zlua_index_setter (lua_State *L);  /* (obj, value) -> 0 */
 +
++#define ZLUA_MT_HAS_UNSEAL 1
 +LUA_API void zlua_mt_seal (lua_State *L, int mtIndex);
++LUA_API void zlua_mt_unseal (lua_State *L, int mtIndex);
 +
 +LUA_API void zlua_vm_call_getter (lua_State *L, const TValue *f,
 +                                  const TValue *obj, StkId res);
