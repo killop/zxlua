@@ -20,6 +20,7 @@
 
 #include "DelegateMarshal.h"
 
+#include "../LuaConsts.h"
 #include "../bridge/DelegateBridge.h"
 #include "../lvm/LuaEnv.h"
 #include "../utils/LuaException.h"
@@ -39,6 +40,13 @@
 #include "vm/Object.h"
 #include "vm/Runtime.h"
 #include "vm/Type.h"
+
+#if ZLUA_FAST_METATABLE
+extern "C"
+{
+#include "lua/zlua_fastmt.h"
+}
+#endif
 
 namespace zlua
 {
@@ -64,6 +72,119 @@ struct LuaDelegateCtorCache
 };
 
 std::unordered_map<const Il2CppClass*, const LuaDelegateCtorCache*> s_luaDelegateCtorByClass;
+static int s_delegateCacheRef = LUA_NOREF;
+
+void DelegateMarshal::ShutdownState()
+{
+    s_delegateCacheRef = LUA_NOREF;
+}
+
+static void EnsureDelegateCache(lua_State* L)
+{
+    if (s_delegateCacheRef != LUA_NOREF)
+        return;
+
+    lua_newtable(L);
+    lua_newtable(L);
+    lua_pushstring(L, "k");
+    lua_setfield(L, -2, LuaConsts::MetaMode);
+    lua_setmetatable(L, -2);
+    s_delegateCacheRef = luaL_ref(L, LUA_REGISTRYINDEX);
+}
+
+static Il2CppDelegate* TryGetCachedDelegate(lua_State* L, int funcAbsIdx, Il2CppClass* delegateClass)
+{
+    if (s_delegateCacheRef == LUA_NOREF)
+        return nullptr;
+
+    const MethodInfo* getTarget = MetadataUtil::GetWeakReferenceGetTarget();
+    if (getTarget == nullptr)
+        return nullptr;
+
+    Il2CppObject* weakRefObj = nullptr;
+#if ZLUA_FAST_METATABLE && defined(ZLUA_FASTMT_V3)
+    void* udMem = zlua_fast_delegate_cache_get(L, s_delegateCacheRef, funcAbsIdx, delegateClass);
+    if (udMem == nullptr)
+        return nullptr;
+    ZLuaObjectUserData* objUd = static_cast<ZLuaObjectUserData*>(udMem);
+    if (ZLUA_UNLIKELY(objUd->header.kind != UserDataKind::ByObj || objUd->obj == nullptr))
+        return nullptr;
+    weakRefObj = objUd->obj;
+#else
+    {
+        LuaStackGuard guard(L);
+        lua_rawgeti(L, LUA_REGISTRYINDEX, s_delegateCacheRef);
+        lua_pushvalue(L, funcAbsIdx);
+        lua_rawget(L, -2);
+        if (!lua_istable(L, -1))
+            return nullptr;
+
+        lua_pushlightuserdata(L, delegateClass);
+        lua_rawget(L, -2);
+        if (lua_type(L, -1) != LUA_TUSERDATA)
+            return nullptr;
+
+        weakRefObj = ObjectRegistry::Pop(L, -1);
+        if (weakRefObj == nullptr)
+            return nullptr;
+    }
+#endif
+
+    if (ZLUA_LIKELY(!ZLuaRequiresGenericInvoke(getTarget) && getTarget->methodPointer != nullptr && !ZLuaIsAnUnresolvedCallStubWasNotFound(getTarget->methodPointer)))
+    {
+        const MethodInfo* resolved = (getTarget->flags & METHOD_ATTRIBUTE_VIRTUAL) != 0
+                                         ? il2cpp::vm::Object::GetVirtualMethod(weakRefObj, getTarget)
+                                         : getTarget;
+        if (ZLUA_LIKELY(resolved != nullptr && !ZLuaRequiresGenericInvoke(resolved) && resolved->methodPointer != nullptr))
+        {
+            typedef Il2CppObject* (*FnGetTarget)(Il2CppObject*, const MethodInfo*);
+            Il2CppObject* target = reinterpret_cast<FnGetTarget>(resolved->methodPointer)(weakRefObj, resolved);
+            return reinterpret_cast<Il2CppDelegate*>(target);
+        }
+    }
+
+    Il2CppException* exc = nullptr;
+    Il2CppObject* target = il2cpp::vm::Runtime::Invoke(getTarget, weakRefObj, nullptr, &exc);
+    if (exc != nullptr || target == nullptr)
+        return nullptr;
+
+    return reinterpret_cast<Il2CppDelegate*>(target);
+}
+
+static void StoreCachedDelegate(lua_State* L, int funcAbsIdx, Il2CppClass* delegateClass, Il2CppDelegate* delegate)
+{
+    Il2CppClass* wrClass = MetadataUtil::GetWeakReferenceClass();
+    const MethodInfo* wrCtor = MetadataUtil::GetWeakReferenceCtor();
+    if (wrClass == nullptr || wrCtor == nullptr || delegate == nullptr)
+        return;
+
+    Il2CppObject* weakRef = il2cpp::vm::Object::New(wrClass);
+    void* ctorArgs[1] = { delegate };
+    Il2CppException* exc = nullptr;
+    il2cpp::vm::Runtime::Invoke(wrCtor, weakRef, ctorArgs, &exc);
+    if (exc != nullptr)
+        return;
+
+    LuaStackGuard guard(L);
+    EnsureDelegateCache(L);
+    lua_rawgeti(L, LUA_REGISTRYINDEX, s_delegateCacheRef);
+    const int cacheIdx = lua_gettop(L);
+
+    lua_pushvalue(L, funcAbsIdx);
+    lua_rawget(L, cacheIdx);
+    if (!lua_istable(L, -1))
+    {
+        lua_pop(L, 1);
+        lua_newtable(L);
+        lua_pushvalue(L, funcAbsIdx);
+        lua_pushvalue(L, -2);
+        lua_rawset(L, cacheIdx);
+    }
+
+    lua_pushlightuserdata(L, delegateClass);
+    ObjectRegistry::Push(L, weakRef, wrClass, LUA_NOREF);
+    lua_rawset(L, -3);
+}
 
 // Like HybridCLR InterpreterInvoke (InvokerMethod with __ret).
 // Not InterpreterDelegateInvoke — ZLua lua→delegate never carries a multicast
@@ -251,17 +372,27 @@ Il2CppDelegate* DelegateMarshal::CreateFromFuncRef(lua_State* L, Il2CppClass* de
 
 Il2CppDelegate* DelegateMarshal::Pop(lua_State* L, int delegateIndex, Il2CppClass* delegateClass)
 {
-    Il2CppClass* luaMethodClass = MetadataUtil::GetLuaMethodClass();
     int type = lua_type(L, delegateIndex);
+    if (type == LUA_TNIL)
+    {
+        return nullptr;
+    }
     if (type == LUA_TFUNCTION)
     {
-        int funcRef = LuaUtil::ToLuaRef(L, delegateIndex);
-        return CreateFromFuncRef(L, delegateClass, funcRef);
+        const int absIdx = lua_absindex(L, delegateIndex);
+        Il2CppDelegate* cached = TryGetCachedDelegate(L, absIdx, delegateClass);
+        if (cached != nullptr)
+            return cached;
+
+        int funcRef = LuaUtil::ToLuaRef(L, absIdx);
+        Il2CppDelegate* created = CreateFromFuncRef(L, delegateClass, funcRef);
+        StoreCachedDelegate(L, absIdx, delegateClass, created);
+        return created;
     }
     else if (type == LUA_TUSERDATA)
     {
         Il2CppObject* obj = ObjectRegistry::Pop(L, delegateIndex);
-        if (obj == nullptr || obj->klass != delegateClass)
+        if (obj == nullptr || (obj->klass != delegateClass && !il2cpp::vm::Class::IsAssignableFrom(delegateClass, obj->klass)))
         {
             LuaException::Throw("zlua: argument mismatch: expected delegate");
         }
