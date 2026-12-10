@@ -26,15 +26,12 @@
 
 namespace zlua
 {
-namespace
+NORETURN IL2CPP_NO_INLINE void PrimitiveMarshal::ThrowTypeMismatch(int idx, const char* expectedName)
 {
-inline void ExpectLuaType(lua_State* L, int idx, int expectedType, const char* expectedName)
-{
-    if (ZLUA_UNLIKELY(lua_type(L, idx) != expectedType))
-        LuaException::ThrowFormat("zlua argument mismatch: expected %s at index %d", expectedName, idx);
+    LuaException::ThrowFormat("zlua argument mismatch: expected %s at index %d", expectedName, idx);
 }
 
-NORETURN IL2CPP_NO_INLINE static void ThrowIntegerOutOfRange(
+NORETURN IL2CPP_NO_INLINE void PrimitiveMarshal::ThrowIntegerOutOfRange(
     int idx, int64_t value, int64_t minV, int64_t maxV, const char* typeName)
 {
     LuaException::ThrowFormat(
@@ -44,73 +41,6 @@ NORETURN IL2CPP_NO_INLINE static void ThrowIntegerOutOfRange(
         static_cast<long long>(minV),
         static_cast<long long>(maxV),
         idx);
-}
-} // namespace
-
-bool PrimitiveMarshal::PopBool(lua_State* L, int idx)
-{
-    ExpectLuaType(L, idx, LUA_TBOOLEAN, "boolean");
-    return lua_toboolean(L, idx) != 0;
-}
-
-int8_t PrimitiveMarshal::PopInt8(lua_State* L, int idx)
-{
-    ExpectLuaType(L, idx, LUA_TNUMBER, "number");
-    const int64_t value = zlua_to_int64(L, idx);
-    if (ZLUA_UNLIKELY(value < INT8_MIN || value > INT8_MAX))
-        ThrowIntegerOutOfRange(idx, value, INT8_MIN, INT8_MAX, "System.SByte");
-    return static_cast<int8_t>(value);
-}
-
-uint8_t PrimitiveMarshal::PopUInt8(lua_State* L, int idx)
-{
-    ExpectLuaType(L, idx, LUA_TNUMBER, "number");
-    const int64_t value = zlua_to_int64(L, idx);
-    if (ZLUA_UNLIKELY(value < 0 || value > static_cast<int64_t>(UINT8_MAX)))
-        ThrowIntegerOutOfRange(idx, value, 0, UINT8_MAX, "System.Byte");
-    return static_cast<uint8_t>(value);
-}
-
-int16_t PrimitiveMarshal::PopInt16(lua_State* L, int idx)
-{
-    ExpectLuaType(L, idx, LUA_TNUMBER, "number");
-    const int64_t value = zlua_to_int64(L, idx);
-    if (ZLUA_UNLIKELY(value < INT16_MIN || value > INT16_MAX))
-        ThrowIntegerOutOfRange(idx, value, INT16_MIN, INT16_MAX, "System.Int16");
-    return static_cast<int16_t>(value);
-}
-
-uint16_t PrimitiveMarshal::PopUInt16(lua_State* L, int idx)
-{
-    ExpectLuaType(L, idx, LUA_TNUMBER, "number");
-    const int64_t value = zlua_to_int64(L, idx);
-    if (ZLUA_UNLIKELY(value < 0 || value > static_cast<int64_t>(UINT16_MAX)))
-        ThrowIntegerOutOfRange(idx, value, 0, UINT16_MAX, "System.UInt16");
-    return static_cast<uint16_t>(value);
-}
-
-int32_t PrimitiveMarshal::PopInt32(lua_State* L, int idx)
-{
-    ExpectLuaType(L, idx, LUA_TNUMBER, "number");
-    const int64_t value = zlua_to_int64(L, idx);
-    if (ZLUA_UNLIKELY(value < INT32_MIN || value > INT32_MAX))
-        ThrowIntegerOutOfRange(idx, value, INT32_MIN, INT32_MAX, "System.Int32");
-    return static_cast<int32_t>(value);
-}
-
-uint32_t PrimitiveMarshal::PopUInt32(lua_State* L, int idx)
-{
-    ExpectLuaType(L, idx, LUA_TNUMBER, "number");
-    const int64_t value = zlua_to_int64(L, idx);
-    if (ZLUA_UNLIKELY(value < 0 || value > static_cast<int64_t>(UINT32_MAX)))
-        ThrowIntegerOutOfRange(idx, value, 0, static_cast<int64_t>(UINT32_MAX), "System.UInt32");
-    return static_cast<uint32_t>(value);
-}
-
-int64_t PrimitiveMarshal::PopInt64(lua_State* L, int idx)
-{
-    ExpectLuaType(L, idx, LUA_TNUMBER, "number");
-    return zlua_to_int64(L, idx);
 }
 
 uint64_t PrimitiveMarshal::PopUInt64(lua_State* L, int idx)
@@ -129,30 +59,6 @@ uint64_t PrimitiveMarshal::PopUInt64(lua_State* L, int idx)
     return static_cast<uint64_t>(number);
 }
 
-float PrimitiveMarshal::PopFloat(lua_State* L, int idx)
-{
-    ExpectLuaType(L, idx, LUA_TNUMBER, "number");
-    return (float)lua_tonumber(L, idx);
-}
-
-double PrimitiveMarshal::PopDouble(lua_State* L, int idx)
-{
-    ExpectLuaType(L, idx, LUA_TNUMBER, "number");
-    return lua_tonumber(L, idx);
-}
-
-intptr_t PrimitiveMarshal::PopIntPtr(lua_State* L, int idx)
-{
-    ExpectLuaType(L, idx, LUA_TNUMBER, "number");
-    return (intptr_t)zlua_to_int64(L, idx);
-}
-
-uintptr_t PrimitiveMarshal::PopUIntPtr(lua_State* L, int idx)
-{
-    ExpectLuaType(L, idx, LUA_TNUMBER, "number");
-    return (uintptr_t)zlua_to_uint64(L, idx);
-}
-
 void* PrimitiveMarshal::PopPointer(lua_State* L, int idx)
 {
     int type = lua_type(L, idx);
@@ -160,14 +66,11 @@ void* PrimitiveMarshal::PopPointer(lua_State* L, int idx)
     {
         return lua_touserdata(L, idx);
     }
-    else if (type == LUA_TNIL)
+    if (type == LUA_TNIL)
     {
         return nullptr;
     }
-    else
-    {
-        LuaException::ThrowFormat("zlua: expected userdata or nil at index %d", idx);
-        return nullptr;
-    }
+    LuaException::ThrowFormat("zlua argument mismatch: expected lightuserdata or nil for pointer at index %d", idx);
+    return nullptr;
 }
 } // namespace zlua

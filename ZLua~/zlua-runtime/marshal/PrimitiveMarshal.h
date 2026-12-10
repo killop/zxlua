@@ -22,6 +22,15 @@
 
 #include "../ZLuaCommon.h"
 
+#include <cstdint>
+
+#if ZLUA_FAST_METATABLE
+extern "C"
+{
+#include "lua/zlua_fastmt.h"
+}
+#endif
+
 struct Il2CppType;
 
 namespace zlua
@@ -29,63 +38,133 @@ namespace zlua
 class PrimitiveMarshal
 {
   public:
-    static void PushBool(lua_State* L, bool v)
+    NORETURN IL2CPP_NO_INLINE static void ThrowTypeMismatch(int idx, const char* expectedName);
+    NORETURN IL2CPP_NO_INLINE static void ThrowIntegerOutOfRange(
+        int idx, int64_t value, int64_t minV, int64_t maxV, const char* typeName);
+
+    static inline void ExpectLuaType(lua_State* L, int idx, int expectedType, const char* expectedName)
+    {
+        if (ZLUA_UNLIKELY(lua_type(L, idx) != expectedType))
+            ThrowTypeMismatch(idx, expectedName);
+    }
+
+    static inline void PushBool(lua_State* L, bool v)
     {
         lua_pushboolean(L, v ? 1 : 0);
     }
 
-    static bool PopBool(lua_State* L, int idx);
+    static inline bool PopBool(lua_State* L, int idx)
+    {
+        ExpectLuaType(L, idx, LUA_TBOOLEAN, "boolean");
+        return lua_toboolean(L, idx) != 0;
+    }
 
-    static void PushInt8(lua_State* L, int8_t v)
+    static inline void PushInt8(lua_State* L, int8_t v)
     {
         lua_pushinteger(L, (lua_Integer)v);
     }
 
-    static int8_t PopInt8(lua_State* L, int idx);
+    static inline int8_t PopInt8(lua_State* L, int idx)
+    {
+        ExpectLuaType(L, idx, LUA_TNUMBER, "number");
+        const int64_t value = zlua_to_int64(L, idx);
+        if (ZLUA_UNLIKELY(value < INT8_MIN || value > INT8_MAX))
+            ThrowIntegerOutOfRange(idx, value, INT8_MIN, INT8_MAX, "System.SByte");
+        return static_cast<int8_t>(value);
+    }
 
-    static void PushUInt8(lua_State* L, uint8_t v)
+    static inline void PushUInt8(lua_State* L, uint8_t v)
     {
         lua_pushinteger(L, (lua_Integer)v);
     }
 
-    static uint8_t PopUInt8(lua_State* L, int idx);
+    static inline uint8_t PopUInt8(lua_State* L, int idx)
+    {
+        ExpectLuaType(L, idx, LUA_TNUMBER, "number");
+        const int64_t value = zlua_to_int64(L, idx);
+        if (ZLUA_UNLIKELY(value < 0 || value > static_cast<int64_t>(UINT8_MAX)))
+            ThrowIntegerOutOfRange(idx, value, 0, UINT8_MAX, "System.Byte");
+        return static_cast<uint8_t>(value);
+    }
 
-    static void PushInt16(lua_State* L, int16_t v)
+    static inline void PushInt16(lua_State* L, int16_t v)
     {
         lua_pushinteger(L, (lua_Integer)v);
     }
 
-    static int16_t PopInt16(lua_State* L, int idx);
+    static inline int16_t PopInt16(lua_State* L, int idx)
+    {
+        ExpectLuaType(L, idx, LUA_TNUMBER, "number");
+        const int64_t value = zlua_to_int64(L, idx);
+        if (ZLUA_UNLIKELY(value < INT16_MIN || value > INT16_MAX))
+            ThrowIntegerOutOfRange(idx, value, INT16_MIN, INT16_MAX, "System.Int16");
+        return static_cast<int16_t>(value);
+    }
 
-    static void PushUInt16(lua_State* L, uint16_t v)
+    static inline void PushUInt16(lua_State* L, uint16_t v)
     {
         lua_pushinteger(L, (lua_Integer)v);
     }
 
-    static uint16_t PopUInt16(lua_State* L, int idx);
+    static inline uint16_t PopUInt16(lua_State* L, int idx)
+    {
+        ExpectLuaType(L, idx, LUA_TNUMBER, "number");
+        const int64_t value = zlua_to_int64(L, idx);
+        if (ZLUA_UNLIKELY(value < 0 || value > static_cast<int64_t>(UINT16_MAX)))
+            ThrowIntegerOutOfRange(idx, value, 0, UINT16_MAX, "System.UInt16");
+        return static_cast<uint16_t>(value);
+    }
 
-    static void PushInt32(lua_State* L, int32_t v)
+    static inline void PushInt32(lua_State* L, int32_t v)
     {
         lua_pushinteger(L, v);
     }
 
-    static int32_t PopInt32(lua_State* L, int idx);
+    static inline int32_t PopInt32(lua_State* L, int idx)
+    {
+#if defined(ZLUA_FASTMT_V2)
+        int32_t fastVal;
+        if (ZLUA_LIKELY(zlua_fast_pop_i32(L, idx, &fastVal)))
+            return fastVal;
+#endif
+        ExpectLuaType(L, idx, LUA_TNUMBER, "number");
+        const int64_t value = zlua_to_int64(L, idx);
+        if (ZLUA_UNLIKELY(value < INT32_MIN || value > INT32_MAX))
+            ThrowIntegerOutOfRange(idx, value, INT32_MIN, INT32_MAX, "System.Int32");
+        return static_cast<int32_t>(value);
+    }
 
-    static void PushInt64(lua_State* L, int64_t v)
+    static inline void PushInt64(lua_State* L, int64_t v)
     {
         lua_pushinteger(L, (lua_Integer)v);
     }
 
-    static int64_t PopInt64(lua_State* L, int idx);
+    static inline int64_t PopInt64(lua_State* L, int idx)
+    {
+#if defined(ZLUA_FASTMT_V2)
+        int64_t fastVal;
+        if (ZLUA_LIKELY(zlua_fast_pop_i64(L, idx, &fastVal)))
+            return fastVal;
+#endif
+        ExpectLuaType(L, idx, LUA_TNUMBER, "number");
+        return zlua_to_int64(L, idx);
+    }
 
-    static void PushUInt32(lua_State* L, uint32_t v)
+    static inline void PushUInt32(lua_State* L, uint32_t v)
     {
         lua_pushinteger(L, (lua_Integer)v);
     }
 
-    static uint32_t PopUInt32(lua_State* L, int idx);
+    static inline uint32_t PopUInt32(lua_State* L, int idx)
+    {
+        ExpectLuaType(L, idx, LUA_TNUMBER, "number");
+        const int64_t value = zlua_to_int64(L, idx);
+        if (ZLUA_UNLIKELY(value < 0 || value > static_cast<int64_t>(UINT32_MAX)))
+            ThrowIntegerOutOfRange(idx, value, 0, static_cast<int64_t>(UINT32_MAX), "System.UInt32");
+        return static_cast<uint32_t>(value);
+    }
 
-    static void PushUInt64(lua_State* L, uint64_t v)
+    static inline void PushUInt64(lua_State* L, uint64_t v)
     {
         if (v <= (uint64_t)LUA_MAXINTEGER)
             lua_pushinteger(L, (lua_Integer)v);
@@ -95,43 +174,65 @@ class PrimitiveMarshal
 
     static uint64_t PopUInt64(lua_State* L, int idx);
 
-    static void PushFloat(lua_State* L, float v)
+    static inline void PushFloat(lua_State* L, float v)
     {
         lua_pushnumber(L, v);
     }
 
-    static float PopFloat(lua_State* L, int idx);
+    static inline float PopFloat(lua_State* L, int idx)
+    {
+#if defined(ZLUA_FASTMT_V2)
+        double fastVal;
+        if (ZLUA_LIKELY(zlua_fast_pop_f64(L, idx, &fastVal)))
+            return static_cast<float>(fastVal);
+#endif
+        ExpectLuaType(L, idx, LUA_TNUMBER, "number");
+        return (float)lua_tonumber(L, idx);
+    }
 
-    static void PushDouble(lua_State* L, double v)
+    static inline void PushDouble(lua_State* L, double v)
     {
         lua_pushnumber(L, v);
     }
 
-    static double PopDouble(lua_State* L, int idx);
+    static inline double PopDouble(lua_State* L, int idx)
+    {
+#if defined(ZLUA_FASTMT_V2)
+        double fastVal;
+        if (ZLUA_LIKELY(zlua_fast_pop_f64(L, idx, &fastVal)))
+            return fastVal;
+#endif
+        ExpectLuaType(L, idx, LUA_TNUMBER, "number");
+        return lua_tonumber(L, idx);
+    }
 
-    static void PushIntPtr(lua_State* L, intptr_t v)
+    static inline void PushIntPtr(lua_State* L, intptr_t v)
     {
         lua_pushinteger(L, (lua_Integer)v);
     }
 
-    static intptr_t PopIntPtr(lua_State* L, int idx);
+    static inline intptr_t PopIntPtr(lua_State* L, int idx)
+    {
+        ExpectLuaType(L, idx, LUA_TNUMBER, "number");
+        return (intptr_t)zlua_to_int64(L, idx);
+    }
 
-    static void PushUIntPtr(lua_State* L, uintptr_t v)
+    static inline void PushUIntPtr(lua_State* L, uintptr_t v)
     {
         lua_pushinteger(L, (lua_Integer)v);
     }
 
-    static uintptr_t PopUIntPtr(lua_State* L, int idx);
-
-    static void PushPointer(lua_State* L, void* v)
+    static inline uintptr_t PopUIntPtr(lua_State* L, int idx)
     {
-        lua_pushlightuserdata(L, v);
+        ExpectLuaType(L, idx, LUA_TNUMBER, "number");
+        return (uintptr_t)zlua_to_uint64(L, idx);
+    }
+
+    static inline void PushPointer(lua_State* L, void* p)
+    {
+        lua_pushlightuserdata(L, p);
     }
 
     static void* PopPointer(lua_State* L, int idx);
-
-    // static bool CanConvert(lua_State* L, int index, const Il2CppType* type);
-    // static bool TryPop(lua_State* L, int index, const Il2CppType* type, void* dest, size_t destSize);
-    // static int PushBoxedReturn(lua_State* L, const Il2CppType* returnType, void* boxedData);
 };
 } // namespace zlua
