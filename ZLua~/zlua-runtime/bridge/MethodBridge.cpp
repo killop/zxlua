@@ -41,6 +41,16 @@ namespace zlua
 
 static std::unordered_map<const char*, FnLua2CsInvoker, CsStringHash, CsStringEqual> s_name2Invokers;
 
+NORETURN IL2CPP_NO_INLINE void MethodBridge::ThrowArityMismatch(const MethodMarshalCtx* ctx, int available)
+{
+    const int32_t minArity = ctx->minLuaArity;
+    if (!HasParamsArray(ctx) && minArity == ctx->luaArity)
+        LuaException::ThrowFormat("zlua: argument mismatch: expected %d argument(s), got %d", minArity, available);
+    if (HasParamsArray(ctx))
+        LuaException::ThrowFormat("zlua: argument mismatch: expected at least %d argument(s), got %d", minArity, available);
+    LuaException::ThrowFormat("zlua: argument mismatch: expected %d..%d argument(s), got %d", minArity, ctx->luaArity, available);
+}
+
 void MethodBridge::Initialize()
 {
     for (size_t i = 0;; i++)

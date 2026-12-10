@@ -38,22 +38,31 @@ public:
     static FnLua2CsInvoker SelectDefaultInvoker(const MethodInfo* method);
     static FnLua2CsInvoker ResolveMethodInvoker(const MethodInfo* method);
 
+    NORETURN IL2CPP_NO_INLINE static void ThrowArityMismatch(const MethodMarshalCtx* ctx, int available);
+
     static inline int InvokeLua2Cs(lua_State* L, void* target, int argStart, const MethodMarshalCtx* ctx)
     {
         // Require enough slots from argStart; do not require an exact top match.
         // Callers (e.g. valuetype ctors) may push temporaries after the Lua args.
         const int top = lua_gettop(L);
-        const int available = top >= argStart ? (top - argStart + 1) : 0;
-        const int32_t minArity = GetMinLuaArity(ctx);
-        if (available < minArity)
-        {
-            if (!HasParamsArray(ctx) && minArity == ctx->luaArity)
-                LuaException::ThrowFormat("zlua: argument mismatch: expected %d argument(s), got %d", minArity, available);
-            if (HasParamsArray(ctx))
-                LuaException::ThrowFormat("zlua: argument mismatch: expected at least %d argument(s), got %d", minArity, available);
-            LuaException::ThrowFormat("zlua: argument mismatch: expected %d..%d argument(s), got %d", minArity, ctx->luaArity, available);
-        }
-        const MethodInfo* method = MetadataUtil::ResolveInvokeMethod(ctx->method, target, ctx->sealed);
+        const int available = top - argStart + 1;
+        if (ZLUA_UNLIKELY(available < ctx->minLuaArity))
+            ThrowArityMismatch(ctx, available > 0 ? available : 0);
+        const MethodInfo* method = ZLUA_LIKELY(ctx->sealed) ? ctx->method : MetadataUtil::ResolveInvokeMethod(ctx->method, target, false);
+        return ctx->lua2CsInvoker(L, target, argStart, method, ctx);
+    }
+
+    static inline int InvokeLua2CsStaticFast(lua_State* L, const MethodMarshalCtx* ctx)
+    {
+        const int top = lua_gettop(L);
+        if (ZLUA_UNLIKELY(top < ctx->minLuaArity))
+            ThrowArityMismatch(ctx, top);
+        return ctx->lua2CsInvoker(L, nullptr, 1, ctx->method, ctx);
+    }
+
+    static inline int InvokeLua2CsChecked(lua_State* L, void* target, int argStart, const MethodMarshalCtx* ctx)
+    {
+        const MethodInfo* method = ZLUA_LIKELY(ctx->sealed) ? ctx->method : MetadataUtil::ResolveInvokeMethod(ctx->method, target, false);
         return ctx->lua2CsInvoker(L, target, argStart, method, ctx);
     }
 };

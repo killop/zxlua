@@ -138,6 +138,32 @@ struct MethodDefaultArgs
     uint8_t defaultParamCount; // parameters_count - firstDefaultParamIndex
 };
 
+enum class FastCallSig : uint8_t
+{
+    None = 0,
+    Static_Void_RetVoid,
+    Static_I4_RetI4,
+    Static_I4_I4_RetI4,
+    Static_F4_F4_RetF4,
+    Static_F8_F8_RetF8,
+    Static_F2_F2_RetF2,
+    Static_F3_F3_RetF3,
+    Static_F4S_F4S_RetF4S,
+    InstRef_Void_RetVoid,
+    InstRef_Void_RetI4,
+    InstRef_I4_RetVoid,
+    InstRef_I4_RetI4,
+    InstRef_I4_I4_RetI4,
+    InstRef_I4_I4_RetVoid,
+    InstRef_Obj_RetI4,
+    InstRef_Obj_RetVoid,
+    InstRef_Str_RetI4,
+    InstRef_Str_I4_RetVoid,
+    InstRef_F2_RetF2,
+    InstRef_F3_RetF3,
+    InstRef_F4S_RetF4S,
+};
+
 struct MethodMarshalCtx
 {
     const MethodInfo* method;
@@ -147,6 +173,7 @@ struct MethodMarshalCtx
     const MarshalMetaInfo* retMeta;
     const MethodDefaultArgs* defaults; // nullptr when method has no optional defaults
     int32_t luaArity;                  // Σ paramsMeta[i]->stackSlots treating params as 1 slot (extension: from param 1)
+    int32_t minLuaArity;               // Precomputed minimum Lua argument count (avoids defaults/params check on hot path)
     /* CLR param index of params T[], or -1. Bind-time only; hot path never re-queries attributes. */
     int32_t paramsParamIndex;
     bool byVal;
@@ -154,6 +181,13 @@ struct MethodMarshalCtx
     bool sealed;
     /* C# extension method bound as instance (static-as-instance). Set once at Bind. */
     bool isExtension;
+    /* V3 direct VM call fast-path metadata (bind-time precomputed). */
+    FastCallSig fastSig;
+    Il2CppMethodPointer fastFn;
+    Il2CppClass* fastArg0Klass;
+    Il2CppClass* fastArg1Klass;
+    Il2CppClass* fastRetKlass;
+    uint16_t fastRetSize;
 };
 
 static inline bool HasParamsArray(const MethodMarshalCtx* ctx)
@@ -176,16 +210,7 @@ static inline int32_t GetMaxLuaArity(const MethodMarshalCtx* ctx)
 
 static inline int32_t GetMinLuaArity(const MethodMarshalCtx* ctx)
 {
-    if (ctx->defaults != nullptr)
-        return ctx->defaults->minLuaArity;
-    if (HasParamsArray(ctx))
-    {
-        const MarshalMetaInfo* meta = ctx->paramsMeta[ctx->paramsParamIndex];
-        const int slots = meta->stackSlots > 0 ? meta->stackSlots : 1;
-        const int32_t min = ctx->luaArity - slots;
-        return min < 0 ? 0 : min;
-    }
-    return ctx->luaArity;
+    return ctx->minLuaArity;
 }
 
 static inline bool HasOptionalDefaults(const MethodMarshalCtx* ctx)
@@ -208,6 +233,10 @@ struct MethodGroup
 {
     const MethodMarshalCtx** methods;
     size_t methodCount;
+    // O(1) dispatch slots for strictly unambiguous 1-arg overload groups (nullptr = run full resolver).
+    const MethodMarshalCtx* fastNumMethod;
+    const MethodMarshalCtx* fastStrMethod;
+    const MethodMarshalCtx* fastBoolMethod;
 };
 
 constexpr size_t kMaxSmallArgCount = 4;

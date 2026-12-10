@@ -158,6 +158,10 @@ static ConversionKind GetConversionKind(lua_State* L, int index, const MarshalMe
     {
         if (luaType == LUA_TUSERDATA)
         {
+            if (paramMeta->typeKlass == MetadataUtil::GetXLuaUserDataClass() || paramMeta->typeKlass == MetadataUtil::GetXLuaBaseClass())
+            {
+                return ConversionKind::Identity;
+            }
             UserDataInfo userDataInfo = InstanceTarget::GetUserDataInfo(L, index);
             if (paramMeta->typeKlass == userDataInfo.klass)
             {
@@ -170,7 +174,7 @@ static ConversionKind GetConversionKind(lua_State* L, int index, const MarshalMe
                     return ConversionKind::Identity;
                 }
             }
-            else if (il2cpp::vm::Class::IsAssignableFrom(paramMeta->typeKlass, userDataInfo.klass))
+            else if (userDataInfo.klass != nullptr && il2cpp::vm::Class::IsAssignableFrom(paramMeta->typeKlass, userDataInfo.klass))
             {
                 if (userDataInfo.kind == UserDataKind::ByVal)
                 {
@@ -188,10 +192,38 @@ static ConversionKind GetConversionKind(lua_State* L, int index, const MarshalMe
         }
         else if (luaType == LUA_TFUNCTION)
         {
+            if (paramMeta->typeKlass == MetadataUtil::GetXLuaFunctionClass() || paramMeta->typeKlass == MetadataUtil::GetXLuaBaseClass())
+            {
+                return ConversionKind::Identity;
+            }
             // Lua function → any Delegate (Action / Action<T> both applicable → Ambiguous).
             if (MetadataUtil::IsDelegateClass(paramMeta->typeKlass))
             {
                 return ConversionKind::ImplicitReference;
+            }
+            if (paramMeta->typeKlass == il2cpp_defaults.object_class)
+            {
+                return ConversionKind::ImplicitBoxing;
+            }
+        }
+        else if (luaType == LUA_TTABLE)
+        {
+            if (paramMeta->typeKlass == MetadataUtil::GetXLuaTableClass() || paramMeta->typeKlass == MetadataUtil::GetXLuaBaseClass())
+            {
+                return ConversionKind::Identity;
+            }
+            if (paramMeta->typeKlass == il2cpp_defaults.object_class)
+            {
+                return ConversionKind::ImplicitBoxing;
+            }
+            if (!il2cpp::vm::Class::IsAbstract(paramMeta->typeKlass) && !il2cpp::vm::Class::IsInterface(paramMeta->typeKlass) &&
+                !MetadataUtil::IsValueTypeClass(paramMeta->typeKlass))
+            {
+                const MethodInfo* defaultCtor = MetadataUtil::FindMethod(paramMeta->typeKlass, ".ctor", 0, false);
+                if (defaultCtor != nullptr && MetadataUtil::IsPublicMethod(defaultCtor))
+                {
+                    return ConversionKind::ImplicitReference;
+                }
             }
         }
         // Spec §3.3: primitive / string → object (ImplicitBoxing). Not to arbitrary class/interface.
@@ -212,7 +244,7 @@ static ConversionKind GetConversionKind(lua_State* L, int index, const MarshalMe
             {
                 return ConversionKind::Identity;
             }
-            else if (il2cpp::vm::Class::IsAssignableFrom(paramMeta->typeKlass, userDataInfo.klass))
+            else if (userDataInfo.klass != nullptr && il2cpp::vm::Class::IsAssignableFrom(paramMeta->typeKlass, userDataInfo.klass))
             {
                 return ConversionKind::ImplicitReference;
             }
@@ -220,6 +252,10 @@ static ConversionKind GetConversionKind(lua_State* L, int index, const MarshalMe
         else if (luaType == LUA_TTABLE)
         {
             return ConversionKind::ImplicitArray;
+        }
+        else if (luaType == LUA_TSTRING && paramMeta->typeKlass == MetadataUtil::GetByteArrayClass())
+        {
+            return ConversionKind::ImplicitReference;
         }
         else if (luaType == LUA_TNIL)
         {
@@ -262,6 +298,11 @@ static ConversionKind GetConversionKind(lua_State* L, int index, const MarshalMe
             underlyingMeta.marshalType = LuaMarshalType::Default;
             underlyingMeta.stackSlots = 1;
             return GetConversionKind(L, index, &underlyingMeta);
+        }
+        if (luaType == LUA_TTABLE && !klass->enumtype && !klass->nullabletype &&
+            !MetadataUtil::IsIntPtrClass(klass) && !MetadataUtil::IsUIntPtrClass(klass))
+        {
+            return ConversionKind::ImplicitReference;
         }
         if (luaType == LUA_TUSERDATA)
         {
@@ -552,6 +593,16 @@ MethodOverloadResolutionResult MethodOverloadResolver::Resolve(lua_State* L, con
         if (group->methodCount == 1)
         {
             return MethodOverloadResolutionResult{group->methods[0], MethodOverloadResolutionKind::BestMatch};
+        }
+        if (argCount == 1)
+        {
+            const int lt = lua_type(L, argStart);
+            if (lt == LUA_TNUMBER && group->fastNumMethod != nullptr)
+                return MethodOverloadResolutionResult{group->fastNumMethod, MethodOverloadResolutionKind::BestMatch};
+            if (lt == LUA_TSTRING && group->fastStrMethod != nullptr)
+                return MethodOverloadResolutionResult{group->fastStrMethod, MethodOverloadResolutionKind::BestMatch};
+            if (lt == LUA_TBOOLEAN && group->fastBoolMethod != nullptr)
+                return MethodOverloadResolutionResult{group->fastBoolMethod, MethodOverloadResolutionKind::BestMatch};
         }
         return FindBestMatchMethod(L, group->methods, group->methodCount, argStart, argCount);
     }
