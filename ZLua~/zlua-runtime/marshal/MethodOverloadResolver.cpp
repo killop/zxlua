@@ -43,28 +43,10 @@ static ConversionKind GetConversionKind(lua_State* L, int index, const MarshalMe
     const Il2CppType* paramType = paramMeta->type;
     if (paramType->byref)
     {
-        // Lua→C# byref: Opaque lightuserdata, ByVal payload of A, or temporary-copyable by-val forms.
-        if (luaType == LUA_TLIGHTUSERDATA)
-            return ConversionKind::Identity;
-
-        Il2CppType elemType = *paramType;
-        elemType.byref = false;
-        Il2CppClass* elemKlass = il2cpp::vm::Class::FromIl2CppType(&elemType);
-        il2cpp::vm::Class::Init(elemKlass);
-
-        if (luaType == LUA_TUSERDATA)
-        {
-            UserDataInfo userDataInfo = InstanceTarget::GetUserDataInfo(L, index);
-            if (userDataInfo.klass == elemKlass && userDataInfo.kind == UserDataKind::ByVal)
-                return ConversionKind::Identity;
-        }
-
-        MarshalMetaInfo elemMeta = {};
-        elemMeta.type = &elemKlass->byval_arg;
-        elemMeta.typeKlass = elemKlass;
-        elemMeta.marshalType = LuaMarshalType::Default;
-        elemMeta.stackSlots = 1;
-        return GetConversionKind(L, index, &elemMeta);
+        // Lua→C# non-out byref (ref/in T) exclusively accepts an OpaqueValue lightuserdata handle.
+        // Do not score plain Lua values/ByVal userdata as convertible or ref overloads will steal
+        // valid by-value overloads and fail in OpaqueValueMarshal::Pop.
+        return luaType == LUA_TLIGHTUSERDATA ? ConversionKind::Identity : ConversionKind::NotConvertible;
     }
     switch (paramType->type)
     {

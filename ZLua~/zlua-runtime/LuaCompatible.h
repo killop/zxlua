@@ -49,6 +49,7 @@ extern "C"
 #endif
 
 #include <stdint.h>
+#include <math.h>
 
 namespace zlua
 {
@@ -69,45 +70,78 @@ int ProtectedLuaDoString(lua_State* L, const char* chunk);
 #define LUA_MININTEGER ((lua_Integer)INTPTR_MIN)
 #endif
 
-/* Lua 5.3+: lua_isinteger. Approximate: number equal to its integer truncation. */
+/* Lua 5.3+: lua_isinteger. Approximate: finite number in integer range equal to its integer truncation. */
 #if ZLUA_USE_LUAJIT || (ZLUA_LUA_API_FAMILY < 503)
 #if !defined(lua_isinteger)
 inline int zlua_lua_isinteger(lua_State* L, int idx)
 {
     if (lua_type(L, idx) != LUA_TNUMBER)
         return 0;
-    const lua_Number n = lua_tonumber(L, idx);
-    return n == (lua_Number)(lua_Integer)n;
+    const double n = static_cast<double>(lua_tonumber(L, idx));
+    if (!isfinite(n) || n < -9223372036854775808.0 || n >= 9223372036854775808.0)
+        return 0;
+    return trunc(n) == n;
 }
 #define lua_isinteger(L, i) zlua_lua_isinteger((L), (i))
 #endif
 #endif
 
 /*
- * Read a Lua number as int64/uint64.
- * Lua 5.1/5.2: lua_tointeger uses lua_number2integer; with LUA_IEEE754TRICK that
- * macro only materializes a 32-bit lane even when lua_Integer is 64-bit (Win64/LP64).
- * Values outside int32 then become 0 / garbage. Use tonumber cast instead.
- * Lua 5.3+ has a real integer subtype; lua_tointeger is correct there.
+ * Read a Lua number as int64/uint64 without silent 0 on fractional/overflow floats or float-to-int UB.
+ * Returns false if the value is NaN, Inf, or outside [INT64_MIN, INT64_MAX] / [0, UINT64_MAX].
  */
+inline bool zlua_try_to_int64(lua_State* L, int idx, int64_t* out)
+{
+#if !ZLUA_USE_LUAJIT && (ZLUA_LUA_API_FAMILY >= 503)
+    int isint = 0;
+    const lua_Integer iv = lua_tointegerx(L, idx, &isint);
+    if (isint != 0)
+    {
+        *out = static_cast<int64_t>(iv);
+        return true;
+    }
+#endif
+    const double n = static_cast<double>(lua_tonumber(L, idx));
+    if (!isfinite(n) || n < -9223372036854775808.0 || n >= 9223372036854775808.0)
+        return false;
+    *out = static_cast<int64_t>(n);
+    return true;
+}
+
+inline bool zlua_try_to_uint64(lua_State* L, int idx, uint64_t* out)
+{
+#if !ZLUA_USE_LUAJIT && (ZLUA_LUA_API_FAMILY >= 503)
+    int isint = 0;
+    const lua_Integer iv = lua_tointegerx(L, idx, &isint);
+    if (isint != 0)
+    {
+        if (iv < 0)
+            return false;
+        *out = static_cast<uint64_t>(iv);
+        return true;
+    }
+#endif
+    const double n = static_cast<double>(lua_tonumber(L, idx));
+    if (!isfinite(n) || n < 0.0 || n >= 18446744073709551616.0)
+        return false;
+    *out = static_cast<uint64_t>(n);
+    return true;
+}
+
 inline int64_t zlua_to_int64(lua_State* L, int idx)
 {
-#if ZLUA_USE_LUAJIT || (ZLUA_LUA_API_FAMILY < 503)
-    return (int64_t)lua_tonumber(L, idx);
-#else
-    return (int64_t)lua_tointeger(L, idx);
-#endif
+    int64_t v = 0;
+    if (zlua_try_to_int64(L, idx, &v))
+        return v;
+    return 0;
 }
 
 inline uint64_t zlua_to_uint64(lua_State* L, int idx)
 {
-#if ZLUA_USE_LUAJIT || (ZLUA_LUA_API_FAMILY < 503)
-    return (uint64_t)lua_tonumber(L, idx);
-#else
-    if (lua_isinteger(L, idx))
-        return (uint64_t)lua_tointeger(L, idx);
-    return (uint64_t)lua_tonumber(L, idx);
-#endif
+    uint64_t v = 0;
+    if (zlua_try_to_uint64(L, idx, &v))
+        return v;
+    return 0;
 }
 
 /* Lua 5.2+: lua_absindex. */
@@ -157,7 +191,8 @@ inline int zlua_lua_getglobal(lua_State* L, const char* name)
 #endif
 #endif
 
-/* Lua 5.2+: luaL_tolstring (used by print). */
+/* Lua 5.2+: luaL_tolstring (used by print). Only polyfill on Lua 5.1 / LuaJIT where it is absent. */
+#if ZLUA_USE_LUAJIT || (ZLUA_LUA_API_FAMILY < 502)
 #if !defined(luaL_tolstring)
 inline const char* zlua_luaL_tolstring(lua_State* L, int idx, size_t* len)
 {
@@ -183,6 +218,7 @@ inline const char* zlua_luaL_tolstring(lua_State* L, int idx, size_t* len)
     return lua_tolstring(L, -1, len);
 }
 #define luaL_tolstring(L, i, len) zlua_luaL_tolstring((L), (i), (len))
+#endif
 #endif
 
 /*

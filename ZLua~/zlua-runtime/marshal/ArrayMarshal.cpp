@@ -25,6 +25,7 @@
 
 #include "../mt/InstanceTarget.h"
 #include "../utils/LuaException.h"
+#include "../utils/LuaStackGuard.h"
 #include "../utils/MetadataUtil.h"
 #include "ObjectRegistry.h"
 #include "ObjectMarshal.h"
@@ -32,6 +33,7 @@
 #include "StringMarshal.h"
 
 #include "gc/GarbageCollector.h"
+#include "gc/WriteBarrier.h"
 #include "vm/Array.h"
 #include "vm/Class.h"
 
@@ -137,21 +139,24 @@ void PushAsPrimitiveTable(lua_State* L, Il2CppArray* array)
     }
 }
 
-/// Length known: Pop each element directly into the managed array (GC-safe; no native staging of refs).
+/// Length known: Pop each element directly into the managed array with immediate per-element write barrier (Incremental GC safe).
 template <typename T, bool kNeedsWriteBarrier>
 Il2CppArray* PopFromPrimitiveTable(lua_State* L, int arrayIndex, Il2CppClass* klass, int32_t length)
 {
+    LuaStackGuard guard(L);
+    const int absIdx = lua_absindex(L, arrayIndex);
     Il2CppArray* newArray = (Il2CppArray*)il2cpp::vm::Array::NewSpecific(klass, (il2cpp_array_size_t)length);
     T* startAddr = (T*)il2cpp_array_addr(newArray, T, 0);
     for (int32_t i = 0; i < length; ++i)
     {
-        lua_rawgeti(L, arrayIndex, i + 1);
-        startAddr[i] = DefaultTypedMarshal<T>::Pop(L, -1);
+        lua_rawgeti(L, absIdx, i + 1);
+        T val = DefaultTypedMarshal<T>::Pop(L, -1);
         lua_pop(L, 1);
-    }
-    if (kNeedsWriteBarrier && length > 0)
-    {
-        il2cpp::gc::GarbageCollector::SetWriteBarrier(reinterpret_cast<void**>(startAddr), (size_t)length * sizeof(T));
+        startAddr[i] = val;
+        if (kNeedsWriteBarrier)
+        {
+            il2cpp::gc::GarbageCollector::SetWriteBarrier(reinterpret_cast<void**>(&startAddr[i]), sizeof(T));
+        }
     }
     return newArray;
 }
@@ -277,19 +282,17 @@ Il2CppArray* ArrayMarshal::PopFromTable(lua_State* L, int arrayIndex, Il2CppClas
         return PopFromPrimitiveTable<Il2CppString*, true>(L, arrayIndex, klass, length);
     default:
     {
+        LuaStackGuard guard(L);
+        const int absIdx = lua_absindex(L, arrayIndex);
         const int elementSize = il2cpp_array_element_size(klass);
         Il2CppArray* newArray = (Il2CppArray*)il2cpp::vm::Array::NewSpecific(klass, (il2cpp_array_size_t)length);
         const bool needsWriteBarrier = klass->has_references;
         for (int32_t i = 0; i < length; ++i)
         {
-            lua_rawgeti(L, arrayIndex, i + 1);
+            lua_rawgeti(L, absIdx, i + 1);
             void* valueAddr = il2cpp_array_addr_with_size(newArray, i, elementSize);
-            TypedMarshal::PopByType(L, -1, valueAddr, elementType);
+            TypedMarshal::PopByType(L, -1, valueAddr, elementType, needsWriteBarrier);
             lua_pop(L, 1);
-            if (needsWriteBarrier)
-            {
-                il2cpp::gc::GarbageCollector::SetWriteBarrier(reinterpret_cast<void**>(valueAddr), (size_t)elementSize);
-            }
         }
         return newArray;
     }
@@ -338,10 +341,12 @@ static Il2CppArray* PopParamsExpandPrimitive(lua_State* L, int firstSlot, int co
     Il2CppArray* newArray = (Il2CppArray*)il2cpp::vm::Array::NewSpecific(klass, (il2cpp_array_size_t)count);
     T* startAddr = (T*)il2cpp_array_addr(newArray, T, 0);
     for (int i = 0; i < count; ++i)
-        startAddr[i] = DefaultTypedMarshal<T>::Pop(L, firstSlot + i);
-    if (kNeedsWriteBarrier && count > 0)
     {
-        il2cpp::gc::GarbageCollector::SetWriteBarrier(reinterpret_cast<void**>(startAddr), (size_t)count * sizeof(T));
+        startAddr[i] = DefaultTypedMarshal<T>::Pop(L, firstSlot + i);
+        if (kNeedsWriteBarrier)
+        {
+            il2cpp::gc::GarbageCollector::SetWriteBarrier(reinterpret_cast<void**>(&startAddr[i]), sizeof(T));
+        }
     }
     return newArray;
 }
@@ -393,11 +398,7 @@ Il2CppArray* ArrayMarshal::PopParamsExpand(lua_State* L, int firstSlot, int coun
         for (int i = 0; i < count; ++i)
         {
             void* valueAddr = il2cpp_array_addr_with_size(newArray, i, elementSize);
-            TypedMarshal::PopByType(L, firstSlot + i, valueAddr, elementType);
-            if (needsWriteBarrier)
-            {
-                il2cpp::gc::GarbageCollector::SetWriteBarrier(reinterpret_cast<void**>(valueAddr), (size_t)elementSize);
-            }
+            TypedMarshal::PopByType(L, firstSlot + i, valueAddr, elementType, needsWriteBarrier);
         }
         return newArray;
     }

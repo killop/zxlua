@@ -18,6 +18,10 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
 
+#include <string>
+#include <unordered_set>
+#include <vector>
+
 #include "StructMarshal.h"
 #include "StructRegistry.h"
 #include "TypedMarshal.h"
@@ -105,6 +109,7 @@ void StructMarshal::PopFromLuaTable(lua_State* L, int index, Il2CppClass* klass,
     const size_t payloadSize = (size_t)MetadataUtil::GetInstanceSizeWithoutHeader(klass);
     std::memset(outDataAddr, 0, payloadSize);
 
+    LuaStackGuard guard(L);
     const int absIdx = lua_absindex(L, index);
     MetadataUtil::EnsureFields(klass);
     for (uint16_t i = 0; i < klass->field_count; ++i)
@@ -112,18 +117,22 @@ void StructMarshal::PopFromLuaTable(lua_State* L, int index, Il2CppClass* klass,
         FieldInfo* field = klass->fields + i;
         if (!il2cpp::vm::Field::IsInstance(field))
             continue;
-        if ((il2cpp::vm::Field::GetFlags(field) & FIELD_ATTRIBUTE_FIELD_ACCESS_MASK) != FIELD_ATTRIBUTE_PUBLIC)
+        const int flags = il2cpp::vm::Field::GetFlags(field);
+        if ((flags & FIELD_ATTRIBUTE_FIELD_ACCESS_MASK) != FIELD_ATTRIBUTE_PUBLIC)
+            continue;
+        if ((flags & (FIELD_ATTRIBUTE_INIT_ONLY | FIELD_ATTRIBUTE_LITERAL)) != 0)
             continue;
 
         lua_getfield(L, absIdx, field->name);
         if (!lua_isnil(L, -1))
         {
             void* fieldAddr = reinterpret_cast<uint8_t*>(outDataAddr) + (field->offset - sizeof(Il2CppObject));
-            TypedMarshal::PopByType(L, -1, fieldAddr, field->type);
+            TypedMarshal::PopByType(L, -1, fieldAddr, field->type, needsWriteBarrierOnWriteReference);
         }
         lua_pop(L, 1);
     }
 
+    std::vector<uint8_t> propScratch;
     void* propIter = nullptr;
     while (const PropertyInfo* prop = il2cpp::vm::Class::GetProperties(klass, &propIter))
     {
@@ -136,26 +145,19 @@ void StructMarshal::PopFromLuaTable(lua_State* L, int index, Il2CppClass* klass,
         if (!lua_isnil(L, -1))
         {
             const Il2CppType* valType = prop->set->parameters[0];
-            int32_t valSize = MetadataUtil::GetValueSize(valType);
-            void* valStorage = alloca(valSize > 0 ? (size_t)valSize : sizeof(void*));
-            std::memset(valStorage, 0, valSize > 0 ? (size_t)valSize : sizeof(void*));
+            const int32_t valSize = MetadataUtil::GetValueSize(valType);
+            const size_t allocSize = valSize > 0 ? static_cast<size_t>(valSize) : sizeof(void*);
+            propScratch.assign(allocSize, 0);
+            void* valStorage = propScratch.data();
             TypedMarshal::PopByType(L, -1, valStorage, valType);
             void* argPtr = MetadataUtil::IsReferenceType(valType) ? *(void**)valStorage : valStorage;
             void* params[1] = { argPtr };
             Il2CppException* exc = nullptr;
             il2cpp::vm::Runtime::Invoke(prop->set, outDataAddr, params, &exc);
             if (exc != nullptr)
-            {
-                lua_pop(L, 1);
                 LuaException::Throw(exc);
-            }
         }
         lua_pop(L, 1);
-    }
-
-    if (klass->has_references && needsWriteBarrierOnWriteReference)
-    {
-        il2cpp::gc::GarbageCollector::SetWriteBarrier((void**)outDataAddr, payloadSize);
     }
 }
 
@@ -164,7 +166,11 @@ void StructMarshal::PopulateObjectFromLuaTable(lua_State* L, int index, Il2CppOb
     if (obj == nullptr)
         return;
 
+    LuaStackGuard guard(L);
     const int absIdx = lua_absindex(L, index);
+    std::unordered_set<std::string> visitedFields;
+    std::unordered_set<std::string> visitedProps;
+    std::vector<uint8_t> propScratch;
     for (Il2CppClass* walk = obj->klass; walk != nullptr && walk != il2cpp_defaults.object_class; walk = walk->parent)
     {
         MetadataUtil::EnsureFields(walk);
@@ -173,20 +179,19 @@ void StructMarshal::PopulateObjectFromLuaTable(lua_State* L, int index, Il2CppOb
             FieldInfo* field = walk->fields + i;
             if (!il2cpp::vm::Field::IsInstance(field))
                 continue;
-            if ((il2cpp::vm::Field::GetFlags(field) & FIELD_ATTRIBUTE_FIELD_ACCESS_MASK) != FIELD_ATTRIBUTE_PUBLIC)
+            const int flags = il2cpp::vm::Field::GetFlags(field);
+            if ((flags & FIELD_ATTRIBUTE_FIELD_ACCESS_MASK) != FIELD_ATTRIBUTE_PUBLIC)
+                continue;
+            if ((flags & (FIELD_ATTRIBUTE_INIT_ONLY | FIELD_ATTRIBUTE_LITERAL)) != 0)
+                continue;
+            if (!visitedFields.insert(field->name).second)
                 continue;
 
             lua_getfield(L, absIdx, field->name);
             if (!lua_isnil(L, -1))
             {
                 void* fieldAddr = reinterpret_cast<uint8_t*>(obj) + field->offset;
-                TypedMarshal::PopByType(L, -1, fieldAddr, field->type);
-                Il2CppClass* fieldKlass = il2cpp::vm::Class::FromIl2CppType(field->type, false);
-                if (fieldKlass != nullptr && MetadataUtil::NeedsWriteBarrier(fieldKlass))
-                {
-                    int32_t sz = MetadataUtil::GetValueSize(field->type);
-                    il2cpp::gc::GarbageCollector::SetWriteBarrier((void**)fieldAddr, (size_t)sz);
-                }
+                TypedMarshal::PopByType(L, -1, fieldAddr, field->type, true);
             }
             lua_pop(L, 1);
         }
@@ -198,14 +203,17 @@ void StructMarshal::PopulateObjectFromLuaTable(lua_State* L, int index, Il2CppOb
                 continue;
             if (prop->set->parameters_count != 1)
                 continue;
+            if (!visitedProps.insert(prop->name).second)
+                continue;
 
             lua_getfield(L, absIdx, prop->name);
             if (!lua_isnil(L, -1))
             {
                 const Il2CppType* valType = prop->set->parameters[0];
-                int32_t valSize = MetadataUtil::GetValueSize(valType);
-                void* valStorage = alloca(valSize > 0 ? (size_t)valSize : sizeof(void*));
-                std::memset(valStorage, 0, valSize > 0 ? (size_t)valSize : sizeof(void*));
+                const int32_t valSize = MetadataUtil::GetValueSize(valType);
+                const size_t allocSize = valSize > 0 ? static_cast<size_t>(valSize) : sizeof(void*);
+                propScratch.assign(allocSize, 0);
+                void* valStorage = propScratch.data();
                 TypedMarshal::PopByType(L, -1, valStorage, valType);
                 void* argPtr = MetadataUtil::IsReferenceType(valType) ? *(void**)valStorage : valStorage;
                 void* params[1] = { argPtr };
@@ -213,10 +221,7 @@ void StructMarshal::PopulateObjectFromLuaTable(lua_State* L, int index, Il2CppOb
                 Il2CppException* exc = nullptr;
                 il2cpp::vm::Runtime::Invoke(setter, obj, params, &exc);
                 if (exc != nullptr)
-                {
-                    lua_pop(L, 1);
                     LuaException::Throw(exc);
-                }
             }
             lua_pop(L, 1);
         }
@@ -286,13 +291,9 @@ void StructMarshal::PopNullableValue(lua_State* L, int index, Il2CppClass* klass
     }
     Il2CppClass* elementClass = klass->element_class;
     void* valueAddr = MetadataUtil::GetNullableValue(outDataAddr, klass);
-    TypedMarshal::PopByType(L, index, valueAddr, elementClass->enumtype ? il2cpp::vm::Class::GetEnumBaseType(elementClass) : &elementClass->byval_arg);
+    TypedMarshal::PopByType(L, index, valueAddr, elementClass->enumtype ? il2cpp::vm::Class::GetEnumBaseType(elementClass) : &elementClass->byval_arg,
+                            needsWriteBarrierOnWriteReference);
     MetadataUtil::NullableSetHasValue(outDataAddr, klass);
-    if (needsWriteBarrierOnWriteReference && elementClass->has_references)
-    {
-        const size_t payloadSize = MetadataUtil::GetInstanceSizeWithoutHeader(elementClass);
-        il2cpp::gc::GarbageCollector::SetWriteBarrier((void**)valueAddr, payloadSize);
-    }
 }
 
 } // namespace zlua

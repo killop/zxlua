@@ -22,6 +22,7 @@
 
 #include "../bridge/FieldBridge.h"
 #include "../utils/LuaException.h"
+#include "../utils/LuaStackGuard.h"
 #include "../utils/MetadataUtil.h"
 
 #include "gc/GarbageCollector.h"
@@ -29,6 +30,7 @@
 #include "vm/Object.h"
 
 #include <cstring>
+#include <vector>
 
 namespace zlua
 {
@@ -132,19 +134,50 @@ void PopOneMember(lua_State* L, int valueIdx, void* structAddress, const Composi
 {
     const MarshalMetaInfo* memberMeta = member.memberMeta;
     void* tempStorage = nullptr;
-    void* storage = memberMeta->passByValue ? &tempStorage : alloca(static_cast<size_t>(memberMeta->size));
+    uint64_t inlineBuf[8];
+    std::vector<uint8_t> heapBuf;
+    void* storage = &tempStorage;
+    if (!memberMeta->passByValue)
+    {
+        const size_t sz = memberMeta->size > 0 ? static_cast<size_t>(memberMeta->size) : sizeof(void*);
+        if (sz <= sizeof(inlineBuf))
+        {
+            std::memset(inlineBuf, 0, sz);
+            storage = inlineBuf;
+        }
+        else
+        {
+            heapBuf.assign(sz, 0);
+            storage = heapBuf.data();
+        }
+    }
     memberMeta->lua2csWriter(L, valueIdx, storage, false, memberMeta);
-    void* valuePtr = memberMeta->passByValue ? &tempStorage : storage;
-    WriteMember(structAddress, member, valuePtr, needsWriteBarrierOnWriteReference);
+    WriteMember(structAddress, member, storage, needsWriteBarrierOnWriteReference);
 }
 
 void PushOneMember(lua_State* L, void* structAddress, const CompositeMember& member)
 {
     const MarshalMetaInfo* memberMeta = member.memberMeta;
     void* tempStorage = nullptr;
-    void* storage = memberMeta->passByValue ? &tempStorage : alloca(static_cast<size_t>(memberMeta->size));
-    ReadMember(structAddress, member, memberMeta->passByValue ? &tempStorage : storage);
-    memberMeta->cs2luaWriter(L, memberMeta->passByValue ? &tempStorage : storage, memberMeta);
+    uint64_t inlineBuf[8];
+    std::vector<uint8_t> heapBuf;
+    void* storage = &tempStorage;
+    if (!memberMeta->passByValue)
+    {
+        const size_t sz = memberMeta->size > 0 ? static_cast<size_t>(memberMeta->size) : sizeof(void*);
+        if (sz <= sizeof(inlineBuf))
+        {
+            std::memset(inlineBuf, 0, sz);
+            storage = inlineBuf;
+        }
+        else
+        {
+            heapBuf.assign(sz, 0);
+            storage = heapBuf.data();
+        }
+    }
+    ReadMember(structAddress, member, storage);
+    memberMeta->cs2luaWriter(L, storage, memberMeta);
 }
 
 void PopTableIntoStruct(lua_State* L, int valueIdx, void* address, Il2CppClass* structKlass, bool needsWriteBarrierOnWriteReference,
@@ -156,11 +189,13 @@ void PopTableIntoStruct(lua_State* L, int valueIdx, void* address, Il2CppClass* 
                                   lua_typename(L, lua_type(L, valueIdx)));
     }
 
+    LuaStackGuard guard(L);
+    const int absIdx = lua_absindex(L, valueIdx);
     ZeroInitStruct(address, structKlass);
     for (uint16_t i = 0; i < meta->memberCount; ++i)
     {
         const CompositeMember& member = meta->members[i];
-        const int fieldType = lua_getfield(L, valueIdx, member.clrName);
+        const int fieldType = lua_getfield(L, absIdx, member.clrName);
         if (fieldType == LUA_TNIL)
         {
             lua_pop(L, 1);

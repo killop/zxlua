@@ -43,20 +43,22 @@ NORETURN IL2CPP_NO_INLINE void PrimitiveMarshal::ThrowIntegerOutOfRange(
         idx);
 }
 
+NORETURN IL2CPP_NO_INLINE void PrimitiveMarshal::ThrowNumberOutOfRange(int idx, double value, const char* typeName)
+{
+    LuaException::ThrowFormat(
+        "zlua argument mismatch: number %g out of %s range at index %d",
+        value,
+        typeName,
+        idx);
+}
+
 uint64_t PrimitiveMarshal::PopUInt64(lua_State* L, int idx)
 {
     ExpectLuaType(L, idx, LUA_TNUMBER, "number");
-    if (lua_isinteger(L, idx))
-    {
-        const int64_t signedValue = zlua_to_int64(L, idx);
-        if (ZLUA_UNLIKELY(signedValue < 0))
-            ThrowIntegerOutOfRange(idx, signedValue, 0, INT64_MAX, "System.UInt64");
-        return static_cast<uint64_t>(signedValue);
-    }
-    const lua_Number number = lua_tonumber(L, idx);
-    if (ZLUA_UNLIKELY(number < 0))
-        ThrowIntegerOutOfRange(idx, static_cast<int64_t>(number), 0, INT64_MAX, "System.UInt64");
-    return static_cast<uint64_t>(number);
+    uint64_t value = 0;
+    if (ZLUA_UNLIKELY(!zlua_try_to_uint64(L, idx, &value)))
+        ThrowNumberOutOfRange(idx, static_cast<double>(lua_tonumber(L, idx)), "System.UInt64");
+    return value;
 }
 
 void* PrimitiveMarshal::PopPointer(lua_State* L, int idx)

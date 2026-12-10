@@ -41,6 +41,16 @@ class PrimitiveMarshal
     NORETURN IL2CPP_NO_INLINE static void ThrowTypeMismatch(int idx, const char* expectedName);
     NORETURN IL2CPP_NO_INLINE static void ThrowIntegerOutOfRange(
         int idx, int64_t value, int64_t minV, int64_t maxV, const char* typeName);
+    NORETURN IL2CPP_NO_INLINE static void ThrowNumberOutOfRange(int idx, double value, const char* typeName);
+
+    static inline int64_t PopCheckedInt64(lua_State* L, int idx, const char* typeName)
+    {
+        ExpectLuaType(L, idx, LUA_TNUMBER, "number");
+        int64_t value = 0;
+        if (ZLUA_UNLIKELY(!zlua_try_to_int64(L, idx, &value)))
+            ThrowNumberOutOfRange(idx, static_cast<double>(lua_tonumber(L, idx)), typeName);
+        return value;
+    }
 
     static inline void ExpectLuaType(lua_State* L, int idx, int expectedType, const char* expectedName)
     {
@@ -66,8 +76,7 @@ class PrimitiveMarshal
 
     static inline int8_t PopInt8(lua_State* L, int idx)
     {
-        ExpectLuaType(L, idx, LUA_TNUMBER, "number");
-        const int64_t value = zlua_to_int64(L, idx);
+        const int64_t value = PopCheckedInt64(L, idx, "System.SByte");
         if (ZLUA_UNLIKELY(value < INT8_MIN || value > INT8_MAX))
             ThrowIntegerOutOfRange(idx, value, INT8_MIN, INT8_MAX, "System.SByte");
         return static_cast<int8_t>(value);
@@ -80,8 +89,7 @@ class PrimitiveMarshal
 
     static inline uint8_t PopUInt8(lua_State* L, int idx)
     {
-        ExpectLuaType(L, idx, LUA_TNUMBER, "number");
-        const int64_t value = zlua_to_int64(L, idx);
+        const int64_t value = PopCheckedInt64(L, idx, "System.Byte");
         if (ZLUA_UNLIKELY(value < 0 || value > static_cast<int64_t>(UINT8_MAX)))
             ThrowIntegerOutOfRange(idx, value, 0, UINT8_MAX, "System.Byte");
         return static_cast<uint8_t>(value);
@@ -94,8 +102,7 @@ class PrimitiveMarshal
 
     static inline int16_t PopInt16(lua_State* L, int idx)
     {
-        ExpectLuaType(L, idx, LUA_TNUMBER, "number");
-        const int64_t value = zlua_to_int64(L, idx);
+        const int64_t value = PopCheckedInt64(L, idx, "System.Int16");
         if (ZLUA_UNLIKELY(value < INT16_MIN || value > INT16_MAX))
             ThrowIntegerOutOfRange(idx, value, INT16_MIN, INT16_MAX, "System.Int16");
         return static_cast<int16_t>(value);
@@ -108,8 +115,7 @@ class PrimitiveMarshal
 
     static inline uint16_t PopUInt16(lua_State* L, int idx)
     {
-        ExpectLuaType(L, idx, LUA_TNUMBER, "number");
-        const int64_t value = zlua_to_int64(L, idx);
+        const int64_t value = PopCheckedInt64(L, idx, "System.UInt16");
         if (ZLUA_UNLIKELY(value < 0 || value > static_cast<int64_t>(UINT16_MAX)))
             ThrowIntegerOutOfRange(idx, value, 0, UINT16_MAX, "System.UInt16");
         return static_cast<uint16_t>(value);
@@ -127,8 +133,7 @@ class PrimitiveMarshal
         if (ZLUA_LIKELY(zlua_fast_pop_i32(L, idx, &fastVal)))
             return fastVal;
 #endif
-        ExpectLuaType(L, idx, LUA_TNUMBER, "number");
-        const int64_t value = zlua_to_int64(L, idx);
+        const int64_t value = PopCheckedInt64(L, idx, "System.Int32");
         if (ZLUA_UNLIKELY(value < INT32_MIN || value > INT32_MAX))
             ThrowIntegerOutOfRange(idx, value, INT32_MIN, INT32_MAX, "System.Int32");
         return static_cast<int32_t>(value);
@@ -146,8 +151,7 @@ class PrimitiveMarshal
         if (ZLUA_LIKELY(zlua_fast_pop_i64(L, idx, &fastVal)))
             return fastVal;
 #endif
-        ExpectLuaType(L, idx, LUA_TNUMBER, "number");
-        return zlua_to_int64(L, idx);
+        return PopCheckedInt64(L, idx, "System.Int64");
     }
 
     static inline void PushUInt32(lua_State* L, uint32_t v)
@@ -157,8 +161,7 @@ class PrimitiveMarshal
 
     static inline uint32_t PopUInt32(lua_State* L, int idx)
     {
-        ExpectLuaType(L, idx, LUA_TNUMBER, "number");
-        const int64_t value = zlua_to_int64(L, idx);
+        const int64_t value = PopCheckedInt64(L, idx, "System.UInt32");
         if (ZLUA_UNLIKELY(value < 0 || value > static_cast<int64_t>(UINT32_MAX)))
             ThrowIntegerOutOfRange(idx, value, 0, static_cast<int64_t>(UINT32_MAX), "System.UInt32");
         return static_cast<uint32_t>(value);
@@ -213,19 +216,23 @@ class PrimitiveMarshal
 
     static inline intptr_t PopIntPtr(lua_State* L, int idx)
     {
-        ExpectLuaType(L, idx, LUA_TNUMBER, "number");
-        return (intptr_t)zlua_to_int64(L, idx);
+        const int64_t value = PopCheckedInt64(L, idx, "System.IntPtr");
+        if (ZLUA_UNLIKELY(value < static_cast<int64_t>(INTPTR_MIN) || value > static_cast<int64_t>(INTPTR_MAX)))
+            ThrowIntegerOutOfRange(idx, value, static_cast<int64_t>(INTPTR_MIN), static_cast<int64_t>(INTPTR_MAX), "System.IntPtr");
+        return static_cast<intptr_t>(value);
     }
 
     static inline void PushUIntPtr(lua_State* L, uintptr_t v)
     {
-        lua_pushinteger(L, (lua_Integer)v);
+        PushUInt64(L, static_cast<uint64_t>(v));
     }
 
     static inline uintptr_t PopUIntPtr(lua_State* L, int idx)
     {
-        ExpectLuaType(L, idx, LUA_TNUMBER, "number");
-        return (uintptr_t)zlua_to_uint64(L, idx);
+        const uint64_t value = PopUInt64(L, idx);
+        if (ZLUA_UNLIKELY(value > static_cast<uint64_t>(UINTPTR_MAX)))
+            ThrowNumberOutOfRange(idx, static_cast<double>(value), "System.UIntPtr");
+        return static_cast<uintptr_t>(value);
     }
 
     static inline void PushPointer(lua_State* L, void* p)

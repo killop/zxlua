@@ -138,7 +138,35 @@ static int InvokeStructDefault(lua_State* L)
     ZLUA_TRY_END(L);
 }
 
-void AttachNullableStaticTypeMetatable(lua_State* L, int typeTableIndex, lua_CFunction callFn, TypeBinding* elementBinding)
+static int CreateNullableInstance(lua_State* L)
+{
+    ZLUA_TRY_BEGIN()
+    TypeBinding* nullableBinding = (TypeBinding*)lua_touserdata(L, lua_upvalueindex(1));
+    Il2CppClass* nullableKlass = nullableBinding->klass;
+    IL2CPP_ASSERT(nullableKlass != nullptr && nullableKlass->nullabletype);
+
+    const int argCount = lua_gettop(L) - 1;
+    if (argCount == 0 || (argCount == 1 && lua_isnil(L, 2)))
+    {
+        lua_pushnil(L);
+        return 1;
+    }
+    if (argCount != 1)
+    {
+        LuaException::ThrowFormat("zlua: Nullable<%s> constructor expects 0 or 1 argument, got %d",
+                                  MetadataUtil::GetTypeFullName(nullableKlass->element_class), argCount);
+    }
+
+    const int32_t nullableSize = MetadataUtil::GetValueSize(&nullableKlass->byval_arg);
+    void* buf = alloca(static_cast<size_t>(nullableSize > 0 ? nullableSize : sizeof(void*)));
+    std::memset(buf, 0, static_cast<size_t>(nullableSize > 0 ? nullableSize : sizeof(void*)));
+    StructMarshal::PopNullableValue(L, 2, nullableKlass, buf);
+    StructMarshal::PushNullableValue(L, buf, nullableKlass, LUA_NOREF);
+    return 1;
+    ZLUA_TRY_END(L)
+}
+
+void AttachNullableStaticTypeMetatable(lua_State* L, int typeTableIndex, lua_CFunction callFn, TypeBinding* nullableBinding)
 {
     lua_newtable(L);
 
@@ -147,7 +175,7 @@ void AttachNullableStaticTypeMetatable(lua_State* L, int typeTableIndex, lua_CFu
 
     if (callFn != nullptr)
     {
-        lua_pushlightuserdata(L, elementBinding);
+        lua_pushlightuserdata(L, nullableBinding);
         lua_pushcclosure(L, callFn, 1);
         lua_setfield(L, smtIndex, LuaConsts::MetaCall);
     }
@@ -257,8 +285,7 @@ void TypeRegistryValueType::CreateNullableTypeTable(lua_State* L, Il2CppClass* k
 
     lua_pushboolean(L, 1);
     lua_setfield(L, typeTableIndex, LuaConsts::Nullable);
-    TypeBinding* elementBinding = MetaBinding::EnsureBinding(L, klass->element_class);
-    AttachNullableStaticTypeMetatable(L, typeTableIndex, CreateValueTypeInstance, elementBinding);
+    AttachNullableStaticTypeMetatable(L, typeTableIndex, CreateNullableInstance, binding);
 }
 
 void TypeRegistryValueType::CreateEnumTypeTable(lua_State* L, Il2CppClass* klass)
