@@ -21,6 +21,7 @@
 #pragma once
 
 #include "../ZLuaCommon.h"
+#include "../marshal/StructRegistry.h"
 
 #include <string>
 
@@ -31,19 +32,37 @@ class LuaUtil
   public:
     // Lua number is integer-valued (integer tag, or number with no fractional part).
     static bool IsStrictLuaInteger(lua_State* L, int index, lua_Integer& value);
-    static int PushRef(lua_State* L, int refIndex);
+
+    static inline int PushRef(lua_State* L, int refIndex)
+    {
+        IL2CPP_ASSERT(refIndex != LUA_NOREF);
+        lua_rawgeti(L, LUA_REGISTRYINDEX, refIndex);
+        return 1;
+    }
+
     static int PCallClosureRefAt(lua_State* L, int closureRef, const int* argStackIndices, int argCount, int resultCount);
 
-    static void PCall(lua_State* L, int nargs, int nresults, int errfunc);
+    NORETURN IL2CPP_NO_INLINE static void ThrowPCallError(lua_State* L);
+    NORETURN IL2CPP_NO_INLINE static void ThrowPCallErrorAndPop(lua_State* L, int popCount);
+
+    static inline void PCall(lua_State* L, int nargs, int nresults, int errfunc)
+    {
+        const size_t savedDepth = StructRegistry::GetCallDepth();
+        const int status = lua_pcall(L, nargs, nresults, errfunc);
+        StructRegistry::RestoreCallDepth(savedDepth);
+        if (ZLUA_UNLIKELY(status != LUA_OK))
+            ThrowPCallError(L);
+    }
+
     /// Convert the Lua error object at index to a non-empty message string.
     static std::string FormatErrorObject(lua_State* L, int index);
 
-    static int ToLuaRef(lua_State* L)
+    static inline int ToLuaRef(lua_State* L)
     {
         return luaL_ref(L, LUA_REGISTRYINDEX);
     }
 
-    static int ToLuaRef(lua_State* L, int index)
+    static inline int ToLuaRef(lua_State* L, int index)
     {
         lua_pushvalue(L, index);
         return luaL_ref(L, LUA_REGISTRYINDEX);

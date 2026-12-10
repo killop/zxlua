@@ -28,7 +28,9 @@
 #include "LuaGlobalRefs.h"
 #include "LuaLoader.h"
 #include "ZLuaLib.h"
+#include "XLuaCompatLib.h"
 
+#include "../marshal/DelegateMarshal.h"
 #include "../marshal/ObjectRegistry.h"
 #include "../marshal/StringMarshal.h"
 #include "../marshal/StructRegistry.h"
@@ -53,20 +55,31 @@ namespace zlua
 
 #include "../generated/BuiltinScripts.inc"
 
-static lua_State* s_L = nullptr;
-static uintptr_t s_domainId = 0;
-static int s_errorHandlerRef = LUA_NOREF;
+lua_State* LuaEnv::g_state = nullptr;
+uintptr_t LuaEnv::g_domainId = 0;
+int LuaEnv::g_errorHandlerRef = LUA_NOREF;
+
 static std::vector<int> s_pendingRefReleases;
 static baselib::ReentrantLock s_pendingRefReleasesMutex;
 static const MethodInfo* s_debugLogMethod = nullptr;
 
-void LuaEnv::EnsureMainThread()
+void LuaEnv::EnsureMainThreadSlow(int8_t& cachedFlag)
 {
-    // IL2CPP sets its main thread before managed code runs. Cache per native
-    // thread, not per domain, so delegate calls need no locks or managed calls.
-    static thread_local const bool isMainThread = il2cpp::vm::Thread::Current() != nullptr && il2cpp::vm::Thread::Current() == il2cpp::vm::Thread::Main();
-    if (!isMainThread)
+    if (cachedFlag < 0)
+    {
+        const bool isMain = il2cpp::vm::Thread::Current() != nullptr && il2cpp::vm::Thread::Current() == il2cpp::vm::Thread::Main();
+        cachedFlag = isMain ? 1 : 0;
+    }
+    if (cachedFlag != 1)
         il2cpp::vm::Exception::Raise(il2cpp::vm::Exception::GetInvalidOperationException("ZLua can only be called from the Unity main thread."));
+}
+
+void LuaEnv::ThrowInvokeStateError(const LuaMethod* luaMethod)
+{
+    if (g_state == nullptr)
+        LuaException::Throw("ZLua is not initialized. Call LuaAppDomain.Initialize first.");
+    if (luaMethod->domainId != g_domainId)
+        LuaException::Throw("ZLua domain was Reset; discard old GetFunction delegates and re-bind.");
 }
 
 void LuaEnv::RegisterGlobals()
@@ -122,19 +135,21 @@ static int ZLuaPrint(lua_State* L)
 void LuaEnv::RegisterPrintCallback()
 {
     InitDebugLogMethod();
-    lua_pushcfunction(s_L, ZLuaPrint);
-    lua_setglobal(s_L, "print");
+    lua_pushcfunction(g_state, ZLuaPrint);
+    lua_setglobal(g_state, "print");
 }
 
 void LuaEnv::RegisterZLuaApi()
 {
-    ZLuaLib::RegisterGlobals(s_L);
+    ZLuaLib::RegisterGlobals(g_state);
     DoStringIgnoreResult(kZLuaLibLua);
+    XLuaCompatLib::RegisterGlobals(g_state);
+    DoStringIgnoreResult(kZLuaXLuaCompatLua);
 }
 
 void LuaEnv::RegisterLibs()
 {
-    luaL_openlibs(s_L);
+    luaL_openlibs(g_state);
     RegisterPrintCallback();
     RegisterZLuaApi();
 }
@@ -142,30 +157,30 @@ void LuaEnv::RegisterLibs()
 void LuaEnv::Initialize()
 {
     EnsureMainThread();
-    IL2CPP_ASSERT(s_L == nullptr);
+    IL2CPP_ASSERT(g_state == nullptr);
     // Refuse to wrap: even a pointer-sized counter must never revive an old domain.
-    if (s_domainId == UINTPTR_MAX)
+    if (g_domainId == UINTPTR_MAX)
         LuaException::Throw("ZLua domain identity space exhausted.");
     lua_State* L = luaL_newstate();
     IL2CPP_ASSERT(L != nullptr);
     {
         il2cpp::os::FastAutoLock lock(&s_pendingRefReleasesMutex);
-        ++s_domainId;
-        s_L = L;
+        ++g_domainId;
+        g_state = L;
     }
     RegisterGlobals();
     RegisterLibs();
-    ObjectRegistry::Initialize(s_L);
-    StructRegistry::Initialize(s_L);
-    MetaTableCache::Initialize(s_L);
+    ObjectRegistry::Initialize(g_state);
+    StructRegistry::Initialize(g_state);
+    MetaTableCache::Initialize(g_state);
     LuaLoader::InstallHooks();
-    AssemblyRegistry::InitializeCSharpRoot(s_L);
+    AssemblyRegistry::InitializeCSharpRoot(g_state);
 }
 
 void LuaEnv::Shutdown()
 {
     EnsureMainThread();
-    IL2CPP_ASSERT(s_L != nullptr);
+    IL2CPP_ASSERT(g_state != nullptr);
 
     ProcessPendingRefReleases();
     StructRegistry::BeginShutdown();
@@ -174,16 +189,18 @@ void LuaEnv::Shutdown()
     // lua_close has run every closing callback.
     {
         StructPayloadProtectedCallScope scope;
-        lua_close(s_L);
+        lua_close(g_state);
     }
     {
         il2cpp::os::FastAutoLock lock(&s_pendingRefReleasesMutex);
-        s_L = nullptr;
+        g_state = nullptr;
         s_pendingRefReleases.clear();
     }
 
     // The registry no longer exists: clear native caches without luaL_unref.
     LuaLoader::Clear();
+    XLuaCompatLib::ShutdownState();
+    DelegateMarshal::ShutdownState();
     MetaTableCache::Shutdown(nullptr);
     ObjectRegistry::Shutdown(nullptr);
     LuaGlobalRefs::Clear();
@@ -191,75 +208,35 @@ void LuaEnv::Shutdown()
     MetaBinding::ShutdownState();
     MarshalMeta::InvalidateStateRefs();
     OpaqueValueMarshal::ShutdownState();
-    s_errorHandlerRef = LUA_NOREF;
+    g_errorHandlerRef = LUA_NOREF;
     StructRegistry::Shutdown(nullptr);
     StringMarshal::ClearScratch();
 }
 
-lua_State* LuaEnv::GetState()
-{
-    return s_L;
-}
-
-uintptr_t LuaEnv::GetDomainId()
-{
-    return s_domainId;
-}
-
-lua_State* LuaEnv::GetStateForInvoke(Il2CppObject* target)
-{
-    EnsureMainThread();
-    if (s_L == nullptr)
-    {
-        LuaException::Throw("ZLua is not initialized. Call LuaAppDomain.Initialize first.");
-    }
-
-    LuaMethod* luaMethod = reinterpret_cast<LuaMethod*>(target);
-    if (luaMethod->domainId != s_domainId)
-    {
-        LuaException::Throw("ZLua domain was Reset; discard old GetFunction delegates and re-bind.");
-    }
-
-    return s_L;
-}
-
 void LuaEnv::InitErrorHandlerRef()
 {
-    const int oldTop = lua_gettop(s_L);
-    if (lua_getglobal(s_L, "__zluaErrorHandler") != LUA_TFUNCTION)
+    const int oldTop = lua_gettop(g_state);
+    if (lua_getglobal(g_state, "__zluaErrorHandler") != LUA_TFUNCTION)
     {
-        lua_settop(s_L, oldTop);
+        lua_settop(g_state, oldTop);
         LuaException::Throw("Lua global '__zluaErrorHandler' is not available.");
     }
 
-    s_errorHandlerRef = luaL_ref(s_L, LUA_REGISTRYINDEX);
-    lua_settop(s_L, oldTop);
-}
-
-int LuaEnv::GetErrorHandlerRef()
-{
-    IL2CPP_ASSERT(s_errorHandlerRef != LUA_NOREF);
-    return s_errorHandlerRef;
-}
-
-int LuaEnv::PushErrorHandler()
-{
-    IL2CPP_ASSERT(s_errorHandlerRef != LUA_NOREF);
-    lua_rawgeti(s_L, LUA_REGISTRYINDEX, s_errorHandlerRef);
-    return lua_gettop(s_L);
+    g_errorHandlerRef = luaL_ref(g_state, LUA_REGISTRYINDEX);
+    lua_settop(g_state, oldTop);
 }
 
 void LuaEnv::DoStringIgnoreResult(const char* chunk)
 {
     EnsureMainThread();
-    const int oldTop = lua_gettop(s_L);
-    if (ProtectedLuaDoString(s_L, chunk) != LUA_OK)
+    const int oldTop = lua_gettop(g_state);
+    if (ProtectedLuaDoString(g_state, chunk) != LUA_OK)
     {
-        const std::string err = LuaUtil::FormatErrorObject(s_L, -1);
-        lua_settop(s_L, oldTop);
+        const std::string err = LuaUtil::FormatErrorObject(g_state, -1);
+        lua_settop(g_state, oldTop);
         LuaException::Throw(err);
     }
-    lua_settop(s_L, oldTop);
+    lua_settop(g_state, oldTop);
 }
 
 void LuaEnv::AddPendingRef(uintptr_t domainId, int refIndex)
@@ -267,7 +244,7 @@ void LuaEnv::AddPendingRef(uintptr_t domainId, int refIndex)
     IL2CPP_ASSERT(refIndex != LUA_NOREF);
     il2cpp::os::FastAutoLock lock(&s_pendingRefReleasesMutex);
     // Finalizer threads must check state ownership under the same lock as enqueue.
-    if (s_L == nullptr || s_domainId != domainId)
+    if (g_state == nullptr || g_domainId != domainId)
         return;
     s_pendingRefReleases.push_back(refIndex);
 }
@@ -276,7 +253,7 @@ void LuaEnv::ProcessPendingRefReleases()
 {
     EnsureMainThread();
     il2cpp::os::FastAutoLock lock(&s_pendingRefReleasesMutex);
-    if (s_L == nullptr)
+    if (g_state == nullptr)
     {
         s_pendingRefReleases.clear();
         return;
@@ -285,7 +262,7 @@ void LuaEnv::ProcessPendingRefReleases()
         return;
 
     for (int refIndex : s_pendingRefReleases)
-        luaL_unref(s_L, LUA_REGISTRYINDEX, refIndex);
+        luaL_unref(g_state, LUA_REGISTRYINDEX, refIndex);
     s_pendingRefReleases.clear();
 }
 } // namespace zlua

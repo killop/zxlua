@@ -64,13 +64,6 @@ bool LuaUtil::IsStrictLuaInteger(lua_State* L, int index, lua_Integer& value)
     return true;
 }
 
-int LuaUtil::PushRef(lua_State* L, int refIndex)
-{
-    IL2CPP_ASSERT(refIndex != LUA_NOREF);
-    lua_rawgeti(L, LUA_REGISTRYINDEX, refIndex);
-    return 1;
-}
-
 // int LuaUtil::PCallClosureRefAt(lua_State* L, int closureRef, const int* argStackIndices, int argCount, int resultCount)
 // {
 //     IL2CPP_ASSERT(closureRef != LUA_NOREF);
@@ -110,11 +103,15 @@ std::string LuaUtil::FormatErrorObject(lua_State* L, int index)
     return std::string("lua pcall failed (error object is ") + luaL_typename(L, index) + ")";
 }
 
-void LuaUtil::PCall(lua_State* L, int nargs, int nresults, int errfunc)
+void LuaUtil::ThrowPCallError(lua_State* L)
 {
-    if (ProtectedLuaCall(L, nargs, nresults, errfunc) != LUA_OK)
-    {
-        LuaException::Throw(FormatErrorObject(L, -1));
-    }
+    LuaException::Throw(FormatErrorObject(L, -1));
+}
+
+void LuaUtil::ThrowPCallErrorAndPop(lua_State* L, int popCount)
+{
+    std::string msg = FormatErrorObject(L, -1);
+    lua_pop(L, popCount);
+    LuaException::Throw(msg);
 }
 } // namespace zlua

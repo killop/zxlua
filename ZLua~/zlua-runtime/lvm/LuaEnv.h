@@ -21,24 +21,64 @@
 #pragma once
 
 #include "../ZLuaCommon.h"
+#include "../marshal/MarshalDefs.h"
 
 namespace zlua
 {
 class LuaEnv
 {
 public:
-    static void EnsureMainThread();
+    static lua_State* g_state;
+    static uintptr_t g_domainId;
+    static int g_errorHandlerRef;
+
+    static void EnsureMainThreadSlow(int8_t& cachedFlag);
+    static void ThrowInvokeStateError(const LuaMethod* luaMethod);
+
+    static inline void EnsureMainThread()
+    {
+        static thread_local int8_t s_isMainThread = -1;
+        if (ZLUA_UNLIKELY(s_isMainThread != 1))
+            EnsureMainThreadSlow(s_isMainThread);
+    }
+
     static void Initialize();
     static void Shutdown();
 
-    static lua_State* GetState();
-    // Main-thread only. Never reused, even if lua_State allocations reuse addresses.
-    static uintptr_t GetDomainId();
-    /// Validate that <paramref name="target"/> (LuaMethod) still belongs to the active state.
-    static lua_State* GetStateForInvoke(Il2CppObject* target);
-    static int GetErrorHandlerRef();
+    static inline lua_State* GetState()
+    {
+        return g_state;
+    }
 
-    static int PushErrorHandler();
+    // Main-thread only. Never reused, even if lua_State allocations reuse addresses.
+    static inline uintptr_t GetDomainId()
+    {
+        return g_domainId;
+    }
+
+    /// Validate that <paramref name="target"/> (LuaMethod) still belongs to the active state.
+    static inline lua_State* GetStateForInvoke(Il2CppObject* target)
+    {
+        EnsureMainThread();
+        lua_State* L = g_state;
+        const LuaMethod* luaMethod = reinterpret_cast<const LuaMethod*>(target);
+        if (ZLUA_UNLIKELY(L == nullptr || luaMethod->domainId != g_domainId))
+            ThrowInvokeStateError(luaMethod);
+        return L;
+    }
+
+    static inline int GetErrorHandlerRef()
+    {
+        IL2CPP_ASSERT(g_errorHandlerRef != LUA_NOREF);
+        return g_errorHandlerRef;
+    }
+
+    static inline int PushErrorHandler()
+    {
+        IL2CPP_ASSERT(g_errorHandlerRef != LUA_NOREF);
+        lua_rawgeti(g_state, LUA_REGISTRYINDEX, g_errorHandlerRef);
+        return lua_gettop(g_state);
+    }
 
     static void DoStringIgnoreResult(const char* chunk);
 
