@@ -29,12 +29,52 @@
 #include "../utils/LuaUtil.h"
 #include "../marshal/StringMarshal.h"
 #include "../marshal/ArrayMarshal.h"
+#include "../marshal/StructMarshal.h"
+#include "../marshal/TypedMarshal.h"
 
 #include "vm/Class.h"
 #include "vm/Object.h"
+#include "vm/Runtime.h"
 
 namespace zlua
 {
+
+static bool TryPushXLuaCompatObject(lua_State* L, Il2CppObject* obj)
+{
+    if (MetadataUtil::IsXLuaBaseObject(obj))
+    {
+        int32_t luaRef = MetadataUtil::GetXLuaBaseLuaReference(obj);
+        if (luaRef > 0)
+            lua_rawgeti(L, LUA_REGISTRYINDEX, luaRef);
+        else
+            lua_pushnil(L);
+        return true;
+    }
+
+    if (MetadataUtil::IsXLuaRawObject(obj))
+    {
+        Il2CppObject* target = MetadataUtil::UnwrapXLuaRawObject(obj);
+        if (target == nullptr)
+        {
+            lua_pushnil(L);
+            return true;
+        }
+        if (MetadataUtil::IsValueTypeClass(target->klass))
+        {
+            TypedMarshal::PushByType(L, ZLuaObjectUnbox(target), &target->klass->byval_arg);
+            return true;
+        }
+        if (target->klass == il2cpp_defaults.string_class)
+        {
+            StringMarshal::Push(L, reinterpret_cast<Il2CppString*>(target));
+            return true;
+        }
+        ObjectMarshal::Push(L, target);
+        return true;
+    }
+
+    return false;
+}
 
 void ObjectMarshal::Push(lua_State* L, Il2CppObject* obj, const MarshalMetaInfo* meta)
 {
@@ -43,6 +83,8 @@ void ObjectMarshal::Push(lua_State* L, Il2CppObject* obj, const MarshalMetaInfo*
         lua_pushnil(L);
         return;
     }
+    if (TryPushXLuaCompatObject(L, obj))
+        return;
     IL2CPP_ASSERT(meta != nullptr);
     /* ActualTypeUserData: ByObj with viewKlass = runtime actual type (string stays ByObj). */
     if (meta->marshalType == LuaMarshalType::ActualTypeUserData)
@@ -64,6 +106,8 @@ void ObjectMarshal::Push(lua_State* L, Il2CppObject* obj, Il2CppClass* viewKlass
         lua_pushnil(L);
         return;
     }
+    if (TryPushXLuaCompatObject(L, obj))
+        return;
     IL2CPP_ASSERT(viewKlass != nullptr);
     ObjectRegistry::Push(L, obj, viewKlass, LUA_NOREF);
 }
@@ -75,12 +119,31 @@ void ObjectMarshal::Push(lua_State* L, Il2CppObject* obj)
         lua_pushnil(L);
         return;
     }
+    if (TryPushXLuaCompatObject(L, obj))
+        return;
     /* No MarshalMeta: facade is the instance runtime class (ctors / zlua helpers). */
     ObjectRegistry::Push(L, obj, obj->klass, LUA_NOREF);
 }
 
 Il2CppObject* ObjectMarshal::Pop(lua_State* L, int objIndex, Il2CppClass* klass)
 {
+    // Ultra-fast path for the 99% case: ByObj userdata matching declared class.
+    UserDataHeader* fastHdr = static_cast<UserDataHeader*>(lua_touserdata(L, objIndex));
+    if (ZLUA_LIKELY(fastHdr != nullptr && fastHdr->kind == UserDataKind::ByObj))
+    {
+        Il2CppObject* obj = reinterpret_cast<ZLuaObjectUserData*>(fastHdr)->obj;
+        if (ZLUA_LIKELY(obj != nullptr && obj->klass == klass))
+        {
+            return obj;
+        }
+        if (ZLUA_LIKELY(klass != MetadataUtil::GetXLuaUserDataClass() && klass != MetadataUtil::GetXLuaBaseClass()))
+        {
+            if (obj == nullptr || il2cpp::vm::Class::IsAssignableFrom(klass, obj->klass))
+                return obj;
+            LuaException::ThrowFormat("zlua argument mismatch: object is not of type: %s.%s", klass->namespaze, klass->name);
+        }
+    }
+
     int type = lua_type(L, objIndex);
     switch (type)
     {
@@ -90,6 +153,23 @@ Il2CppObject* ObjectMarshal::Pop(lua_State* L, int objIndex, Il2CppClass* klass)
     }
     case LUA_TUSERDATA:
     {
+        if (klass == MetadataUtil::GetXLuaUserDataClass() || klass == MetadataUtil::GetXLuaBaseClass())
+        {
+            int luaRef = LuaUtil::ToLuaRef(L, objIndex);
+            return MetadataUtil::CreateXLuaUserData(luaRef);
+        }
+
+        ByValUserDataHeader* byVal = StructMarshal::GetByValHeader(L, objIndex);
+        if (byVal != nullptr)
+        {
+            if (!il2cpp::vm::Class::IsAssignableFrom(klass, byVal->klass))
+            {
+                LuaException::ThrowFormat("zlua argument mismatch: struct %s.%s is not assignable to %s.%s",
+                                          byVal->klass->namespaze, byVal->klass->name, klass->namespaze, klass->name);
+            }
+            return il2cpp::vm::Object::Box(byVal->klass, byVal->Payload());
+        }
+
         Il2CppObject* obj = ObjectRegistry::Pop(L, objIndex);
         if (obj != nullptr && !il2cpp::vm::Class::IsAssignableFrom(klass, obj->klass))
         {
@@ -102,6 +182,11 @@ Il2CppObject* ObjectMarshal::Pop(lua_State* L, int objIndex, Il2CppClass* klass)
         if (MetadataUtil::IsDelegateClass(klass))
         {
             return (Il2CppObject*)DelegateMarshal::Pop(L, objIndex, klass);
+        }
+        if (klass == MetadataUtil::GetXLuaFunctionClass() || klass == MetadataUtil::GetXLuaBaseClass() || klass == il2cpp_defaults.object_class)
+        {
+            int luaRef = LuaUtil::ToLuaRef(L, objIndex);
+            return MetadataUtil::CreateXLuaFunction(luaRef);
         }
         break;
     }
@@ -151,6 +236,10 @@ Il2CppObject* ObjectMarshal::Pop(lua_State* L, int objIndex, Il2CppClass* klass)
     }
     case LUA_TSTRING:
     {
+        if (klass == MetadataUtil::GetByteArrayClass())
+        {
+            return (Il2CppObject*)ArrayMarshal::PopFromBytes(L, objIndex, klass);
+        }
         Il2CppClass* stringClass = il2cpp_defaults.string_class;
         if (!il2cpp::vm::Class::IsAssignableFrom(klass, stringClass))
         {
@@ -160,15 +249,36 @@ Il2CppObject* ObjectMarshal::Pop(lua_State* L, int objIndex, Il2CppClass* klass)
     }
     case LUA_TTABLE:
     {
-        if (klass->rank == 0)
+        if (klass == MetadataUtil::GetXLuaTableClass() || klass == MetadataUtil::GetXLuaBaseClass() || klass == il2cpp_defaults.object_class)
         {
-            LuaException::ThrowFormat("zlua argument mismatch: table value can only be assigned to array type");
+            int luaRef = LuaUtil::ToLuaRef(L, objIndex);
+            return MetadataUtil::CreateXLuaTable(luaRef);
         }
-        return (Il2CppObject*)ArrayMarshal::PopFromTable(L, objIndex, klass);
+        if (klass->rank != 0)
+        {
+            return (Il2CppObject*)ArrayMarshal::PopFromTable(L, objIndex, klass);
+        }
+        if (!il2cpp::vm::Class::IsAbstract(klass) && !il2cpp::vm::Class::IsInterface(klass) && !MetadataUtil::IsValueTypeClass(klass))
+        {
+            const MethodInfo* defaultCtor = MetadataUtil::FindMethod(klass, ".ctor", 0, false);
+            if (defaultCtor != nullptr && MetadataUtil::IsPublicMethod(defaultCtor))
+            {
+                Il2CppObject* obj = il2cpp::vm::Object::New(klass);
+                Il2CppException* exc = nullptr;
+                il2cpp::vm::Runtime::Invoke(defaultCtor, obj, nullptr, &exc);
+                if (exc != nullptr)
+                    LuaException::Throw(exc);
+                StructMarshal::PopulateObjectFromLuaTable(L, objIndex, obj);
+                return obj;
+            }
+        }
+        LuaException::ThrowFormat("zlua argument mismatch: table value cannot be assigned to type: %s.%s", klass->namespaze, klass->name);
+        return nullptr;
     }
     default:
         break;
     }
     LuaException::ThrowFormat("zlua argument mismatch: unsupported object type: %s", lua_typename(L, type));
+    return nullptr;
 }
 } // namespace zlua

@@ -339,15 +339,60 @@ Il2CppObject* ObjectRegistry::Pop(lua_State* L, int idx)
     return ud->obj;
 }
 
-int ObjectRegistry::OnReleaseObjectUserData(lua_State* L)
+bool ObjectRegistry::CastInPlace(lua_State* L, int idx, Il2CppClass* targetKlass)
 {
-    ZLuaObjectUserData* ud = (ZLuaObjectUserData*)lua_touserdata(L, 1);
-    IL2CPP_ASSERT(ud != nullptr);
-    IL2CPP_ASSERT(ud->slotIndex != kInvalidSlotIndex);
+    if (targetKlass == nullptr || lua_type(L, idx) != LUA_TUSERDATA)
+        return false;
+
+    ZLuaObjectUserData* ud = (ZLuaObjectUserData*)lua_touserdata(L, idx);
+    if (ud == nullptr || ud->header.kind != UserDataKind::ByObj || ud->obj == nullptr || ud->slotIndex == kInvalidSlotIndex)
+        return false;
+
+    if (!il2cpp::vm::Class::IsAssignableFrom(targetKlass, ud->obj->klass))
+        return false;
+
+    if (ud->viewKlass != targetKlass)
+    {
+        const int absIdx = lua_absindex(L, idx);
+        RemoveFromObjectCache(L, ud->obj, ud->viewKlass);
+        ud->viewKlass = targetKlass;
+        lua_pushvalue(L, absIdx);
+        AttachObjectMetatable(L, targetKlass, LUA_NOREF);
+        lua_pop(L, 1);
+        AddToObjectCache(L, ud->obj, targetKlass, absIdx);
+    }
+
+    return true;
+}
+
+void ObjectRegistry::ReleaseObject(lua_State* L, int idx)
+{
+    if (lua_type(L, idx) != LUA_TUSERDATA)
+        return;
+
+    ZLuaObjectUserData* ud = (ZLuaObjectUserData*)lua_touserdata(L, idx);
+    if (ud == nullptr || ud->header.kind != UserDataKind::ByObj || ud->slotIndex == kInvalidSlotIndex)
+        return;
 
     Il2CppObject* obj = ud->obj;
     Il2CppClass* viewKlass = ud->viewKlass;
     s_objectSlots.UnregisterObject(ud->slotIndex);
+    ud->slotIndex = kInvalidSlotIndex;
+    ud->obj = nullptr;
+    RemoveFromObjectCache(L, obj, viewKlass);
+}
+
+int ObjectRegistry::OnReleaseObjectUserData(lua_State* L)
+{
+    ZLuaObjectUserData* ud = (ZLuaObjectUserData*)lua_touserdata(L, 1);
+    if (ud == nullptr || ud->slotIndex == kInvalidSlotIndex)
+        return 0;
+
+    Il2CppObject* obj = ud->obj;
+    Il2CppClass* viewKlass = ud->viewKlass;
+    s_objectSlots.UnregisterObject(ud->slotIndex);
+    ud->slotIndex = kInvalidSlotIndex;
+    ud->obj = nullptr;
     RemoveFromObjectCache(L, obj, viewKlass);
     return 0;
 }

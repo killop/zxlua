@@ -305,10 +305,16 @@ Il2CppArray* ArrayMarshal::PopFromArrayObjectOrTable(lua_State* L, int arrayInde
         return nullptr;
     case LUA_TTABLE:
         return PopFromTable(L, arrayIndex, klass);
+    case LUA_TSTRING:
+        if (klass == MetadataUtil::GetByteArrayClass())
+            return PopFromBytes(L, arrayIndex, klass);
+        LuaException::ThrowFormat("zlua argument mismatch: expected array or table, got: %s", lua_typename(L, type));
+        return nullptr;
     case LUA_TUSERDATA:
         return PopFromArrayObject(L, arrayIndex, klass);
     default:
         LuaException::ThrowFormat("zlua argument mismatch: expected array or table, got: %s", lua_typename(L, type));
+        return nullptr;
     }
 }
 

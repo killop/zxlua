@@ -43,6 +43,9 @@ class ObjectRegistry
         return ud->obj;
     }
 
+    static bool CastInPlace(lua_State* L, int idx, Il2CppClass* targetKlass);
+    static void ReleaseObject(lua_State* L, int idx);
+
     static int OnReleaseObjectUserData(lua_State* L);
 };
 } // namespace zlua
