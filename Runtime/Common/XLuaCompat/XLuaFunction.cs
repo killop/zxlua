@@ -2,6 +2,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Reflection;
 using System.Runtime.CompilerServices;
 using ZLua;
 
@@ -9,6 +10,8 @@ namespace XLua
 {
     public partial class LuaFunction : LuaBase
     {
+        private static readonly Delegate s_unavailableDelegate = new Action(() => { });
+
         private Delegate _cachedDelegate;
         private Dictionary<Type, Delegate> _extraDelegates;
 
@@ -27,24 +30,31 @@ namespace XLua
         public void Action()
         {
             EnsureNotDisposed();
-            try
+            if (TryGetOrCreateDelegate<Action>(out Action del))
             {
-                GetOrCreateDelegate<Action>()();
+                try
+                {
+                    del();
+                    return;
+                }
+                catch (LuaScriptException ex)
+                {
+                    throw WrapLuaException(ex);
+                }
             }
-            catch (LuaScriptException ex)
-            {
-                throw WrapLuaException(ex);
-            }
+
+            InvokeFallback(Array.Empty<object>(), Array.Empty<Type>());
         }
 
         public void Action<T>(T a)
         {
             EnsureNotDisposed();
-            if (_cachedDelegate is Action<T> cached)
+            Delegate cachedDel = _cachedDelegate;
+            if (cachedDel != null && cachedDel.GetType() == typeof(Action<T>))
             {
                 try
                 {
-                    cached(a);
+                    ((Action<T>)cachedDel)(a);
                     return;
                 }
                 catch (LuaScriptException ex)
@@ -52,11 +62,11 @@ namespace XLua
                     throw WrapLuaException(ex);
                 }
             }
-            if (FastDelegateEligibility<T>.ParamEligible)
+            if (FastDelegateEligibility<T>.ParamEligible && TryGetOrCreateDelegate<Action<T>>(out Action<T> del))
             {
                 try
                 {
-                    GetOrCreateDelegate<Action<T>>()(a);
+                    del(a);
                     return;
                 }
                 catch (LuaScriptException ex)
@@ -65,49 +75,18 @@ namespace XLua
                 }
             }
 
-            Runtime.FunctionCall(luaReference, new object[] { a }, Array.Empty<Type>());
+            InvokeFallback(new object[] { a }, Array.Empty<Type>());
         }
 
         public void Action<T1, T2>(T1 a1, T2 a2)
         {
             EnsureNotDisposed();
-            if (_cachedDelegate is Action<T1, T2> cached)
+            Delegate cachedDel = _cachedDelegate;
+            if (cachedDel != null && cachedDel.GetType() == typeof(Action<T1, T2>))
             {
                 try
                 {
-                    cached(a1, a2);
-                    return;
-                }
-                catch (LuaScriptException ex)
-                {
-                    throw WrapLuaException(ex);
-                }
-            }
-            if (FastDelegateEligibility<T1>.ParamEligible
-                && FastDelegateEligibility<T2>.ParamEligible)
-            {
-                try
-                {
-                    GetOrCreateDelegate<Action<T1, T2>>()(a1, a2);
-                    return;
-                }
-                catch (LuaScriptException ex)
-                {
-                    throw WrapLuaException(ex);
-                }
-            }
-
-            Runtime.FunctionCall(luaReference, new object[] { a1, a2 }, Array.Empty<Type>());
-        }
-
-        public void Action<T1, T2, T3>(T1 a1, T2 a2, T3 a3)
-        {
-            EnsureNotDisposed();
-            if (_cachedDelegate is Action<T1, T2, T3> cached)
-            {
-                try
-                {
-                    cached(a1, a2, a3);
+                    ((Action<T1, T2>)cachedDel)(a1, a2);
                     return;
                 }
                 catch (LuaScriptException ex)
@@ -117,11 +96,11 @@ namespace XLua
             }
             if (FastDelegateEligibility<T1>.ParamEligible
                 && FastDelegateEligibility<T2>.ParamEligible
-                && FastDelegateEligibility<T3>.ParamEligible)
+                && TryGetOrCreateDelegate<Action<T1, T2>>(out Action<T1, T2> del))
             {
                 try
                 {
-                    GetOrCreateDelegate<Action<T1, T2, T3>>()(a1, a2, a3);
+                    del(a1, a2);
                     return;
                 }
                 catch (LuaScriptException ex)
@@ -130,17 +109,18 @@ namespace XLua
                 }
             }
 
-            Runtime.FunctionCall(luaReference, new object[] { a1, a2, a3 }, Array.Empty<Type>());
+            InvokeFallback(new object[] { a1, a2 }, Array.Empty<Type>());
         }
 
-        public void Action<T1, T2, T3, T4>(T1 a1, T2 a2, T3 a3, T4 a4)
+        public void Action<T1, T2, T3>(T1 a1, T2 a2, T3 a3)
         {
             EnsureNotDisposed();
-            if (_cachedDelegate is Action<T1, T2, T3, T4> cached)
+            Delegate cachedDel = _cachedDelegate;
+            if (cachedDel != null && cachedDel.GetType() == typeof(Action<T1, T2, T3>))
             {
                 try
                 {
-                    cached(a1, a2, a3, a4);
+                    ((Action<T1, T2, T3>)cachedDel)(a1, a2, a3);
                     return;
                 }
                 catch (LuaScriptException ex)
@@ -151,11 +131,11 @@ namespace XLua
             if (FastDelegateEligibility<T1>.ParamEligible
                 && FastDelegateEligibility<T2>.ParamEligible
                 && FastDelegateEligibility<T3>.ParamEligible
-                && FastDelegateEligibility<T4>.ParamEligible)
+                && TryGetOrCreateDelegate<Action<T1, T2, T3>>(out Action<T1, T2, T3> del))
             {
                 try
                 {
-                    GetOrCreateDelegate<Action<T1, T2, T3, T4>>()(a1, a2, a3, a4);
+                    del(a1, a2, a3);
                     return;
                 }
                 catch (LuaScriptException ex)
@@ -164,28 +144,66 @@ namespace XLua
                 }
             }
 
-            Runtime.FunctionCall(luaReference, new object[] { a1, a2, a3, a4 }, Array.Empty<Type>());
+            InvokeFallback(new object[] { a1, a2, a3 }, Array.Empty<Type>());
+        }
+
+        public void Action<T1, T2, T3, T4>(T1 a1, T2 a2, T3 a3, T4 a4)
+        {
+            EnsureNotDisposed();
+            Delegate cachedDel = _cachedDelegate;
+            if (cachedDel != null && cachedDel.GetType() == typeof(Action<T1, T2, T3, T4>))
+            {
+                try
+                {
+                    ((Action<T1, T2, T3, T4>)cachedDel)(a1, a2, a3, a4);
+                    return;
+                }
+                catch (LuaScriptException ex)
+                {
+                    throw WrapLuaException(ex);
+                }
+            }
+            if (FastDelegateEligibility<T1>.ParamEligible
+                && FastDelegateEligibility<T2>.ParamEligible
+                && FastDelegateEligibility<T3>.ParamEligible
+                && FastDelegateEligibility<T4>.ParamEligible
+                && TryGetOrCreateDelegate<Action<T1, T2, T3, T4>>(out Action<T1, T2, T3, T4> del))
+            {
+                try
+                {
+                    del(a1, a2, a3, a4);
+                    return;
+                }
+                catch (LuaScriptException ex)
+                {
+                    throw WrapLuaException(ex);
+                }
+            }
+
+            InvokeFallback(new object[] { a1, a2, a3, a4 }, Array.Empty<Type>());
         }
 
         public TResult Func<TResult>()
         {
             EnsureNotDisposed();
-            if (_cachedDelegate is Func<TResult> cached)
+            Delegate cachedDel = _cachedDelegate;
+            if (cachedDel != null && cachedDel.GetType() == typeof(Func<TResult>))
             {
                 try
                 {
-                    return cached();
+                    return ((Func<TResult>)cachedDel)();
                 }
                 catch (LuaScriptException ex)
                 {
                     throw WrapLuaException(ex);
                 }
             }
-            if (FastDelegateEligibility<TResult>.ReturnEligible)
+            if (FastDelegateEligibility<TResult>.ReturnEligible
+                && TryGetOrCreateDelegate<Func<TResult>>(out Func<TResult> del))
             {
                 try
                 {
-                    return GetOrCreateDelegate<Func<TResult>>()();
+                    return del();
                 }
                 catch (LuaScriptException ex)
                 {
@@ -193,18 +211,19 @@ namespace XLua
                 }
             }
 
-            object[] rets = Runtime.FunctionCall(luaReference, Array.Empty<object>(), new[] { typeof(TResult) });
+            object[] rets = InvokeFallback(Array.Empty<object>(), new[] { typeof(TResult) });
             return ExtractFirstResult<TResult>(rets);
         }
 
         public TResult Func<T, TResult>(T a)
         {
             EnsureNotDisposed();
-            if (_cachedDelegate is Func<T, TResult> cached)
+            Delegate cachedDel = _cachedDelegate;
+            if (cachedDel != null && cachedDel.GetType() == typeof(Func<T, TResult>))
             {
                 try
                 {
-                    return cached(a);
+                    return ((Func<T, TResult>)cachedDel)(a);
                 }
                 catch (LuaScriptException ex)
                 {
@@ -212,11 +231,12 @@ namespace XLua
                 }
             }
             if (FastDelegateEligibility<T>.ParamEligible
-                && FastDelegateEligibility<TResult>.ReturnEligible)
+                && FastDelegateEligibility<TResult>.ReturnEligible
+                && TryGetOrCreateDelegate<Func<T, TResult>>(out Func<T, TResult> del))
             {
                 try
                 {
-                    return GetOrCreateDelegate<Func<T, TResult>>()(a);
+                    return del(a);
                 }
                 catch (LuaScriptException ex)
                 {
@@ -224,18 +244,19 @@ namespace XLua
                 }
             }
 
-            object[] rets = Runtime.FunctionCall(luaReference, new object[] { a }, new[] { typeof(TResult) });
+            object[] rets = InvokeFallback(new object[] { a }, new[] { typeof(TResult) });
             return ExtractFirstResult<TResult>(rets);
         }
 
         public TResult Func<T1, T2, TResult>(T1 a1, T2 a2)
         {
             EnsureNotDisposed();
-            if (_cachedDelegate is Func<T1, T2, TResult> cached)
+            Delegate cachedDel = _cachedDelegate;
+            if (cachedDel != null && cachedDel.GetType() == typeof(Func<T1, T2, TResult>))
             {
                 try
                 {
-                    return cached(a1, a2);
+                    return ((Func<T1, T2, TResult>)cachedDel)(a1, a2);
                 }
                 catch (LuaScriptException ex)
                 {
@@ -244,11 +265,12 @@ namespace XLua
             }
             if (FastDelegateEligibility<T1>.ParamEligible
                 && FastDelegateEligibility<T2>.ParamEligible
-                && FastDelegateEligibility<TResult>.ReturnEligible)
+                && FastDelegateEligibility<TResult>.ReturnEligible
+                && TryGetOrCreateDelegate<Func<T1, T2, TResult>>(out Func<T1, T2, TResult> del))
             {
                 try
                 {
-                    return GetOrCreateDelegate<Func<T1, T2, TResult>>()(a1, a2);
+                    return del(a1, a2);
                 }
                 catch (LuaScriptException ex)
                 {
@@ -256,18 +278,19 @@ namespace XLua
                 }
             }
 
-            object[] rets = Runtime.FunctionCall(luaReference, new object[] { a1, a2 }, new[] { typeof(TResult) });
+            object[] rets = InvokeFallback(new object[] { a1, a2 }, new[] { typeof(TResult) });
             return ExtractFirstResult<TResult>(rets);
         }
 
         public TResult Func<T1, T2, T3, TResult>(T1 a1, T2 a2, T3 a3)
         {
             EnsureNotDisposed();
-            if (_cachedDelegate is Func<T1, T2, T3, TResult> cached)
+            Delegate cachedDel = _cachedDelegate;
+            if (cachedDel != null && cachedDel.GetType() == typeof(Func<T1, T2, T3, TResult>))
             {
                 try
                 {
-                    return cached(a1, a2, a3);
+                    return ((Func<T1, T2, T3, TResult>)cachedDel)(a1, a2, a3);
                 }
                 catch (LuaScriptException ex)
                 {
@@ -277,11 +300,12 @@ namespace XLua
             if (FastDelegateEligibility<T1>.ParamEligible
                 && FastDelegateEligibility<T2>.ParamEligible
                 && FastDelegateEligibility<T3>.ParamEligible
-                && FastDelegateEligibility<TResult>.ReturnEligible)
+                && FastDelegateEligibility<TResult>.ReturnEligible
+                && TryGetOrCreateDelegate<Func<T1, T2, T3, TResult>>(out Func<T1, T2, T3, TResult> del))
             {
                 try
                 {
-                    return GetOrCreateDelegate<Func<T1, T2, T3, TResult>>()(a1, a2, a3);
+                    return del(a1, a2, a3);
                 }
                 catch (LuaScriptException ex)
                 {
@@ -289,14 +313,14 @@ namespace XLua
                 }
             }
 
-            object[] rets = Runtime.FunctionCall(luaReference, new object[] { a1, a2, a3 }, new[] { typeof(TResult) });
+            object[] rets = InvokeFallback(new object[] { a1, a2, a3 }, new[] { typeof(TResult) });
             return ExtractFirstResult<TResult>(rets);
         }
 
         public object[] Call(object[] args, Type[] returnTypes)
         {
             EnsureNotDisposed();
-            return Runtime.FunctionCall(luaReference, args, returnTypes);
+            return InvokeFallback(args, returnTypes);
         }
 
         public object[] Call(params object[] args)
@@ -307,13 +331,20 @@ namespace XLua
         public T Cast<T>()
         {
             EnsureNotDisposed();
-            if (!typeof(T).IsSubclassOf(typeof(Delegate)))
+            if (typeof(T).IsAbstract || !typeof(T).IsSubclassOf(typeof(MulticastDelegate)))
             {
-                throw new InvalidOperationException(typeof(T).Name + " is not a delegate type");
+                throw new InvalidOperationException(typeof(T).Name + " is not a concrete delegate type");
             }
 
-            Delegate del = Runtime.FunctionCastDelegate(luaReference, typeof(T));
-            return (T)(object)del;
+            try
+            {
+                Delegate del = Runtime.FunctionCastDelegate(luaReference, typeof(T));
+                return (T)(object)del;
+            }
+            catch (LuaScriptException ex)
+            {
+                throw WrapLuaException(ex);
+            }
         }
 
         public void SetEnv(LuaTable env)
@@ -326,31 +357,79 @@ namespace XLua
 
             _cachedDelegate = null;
             _extraDelegates = null;
-            Runtime.FunctionSetEnv(luaReference, env.GetValidatedLuaReference());
-        }
-
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private TDelegate GetOrCreateDelegate<TDelegate>() where TDelegate : Delegate
-        {
-            Delegate cached = _cachedDelegate;
-            if (cached is TDelegate direct)
+            try
             {
-                return direct;
+                Runtime.FunctionSetEnv(luaReference, env.GetValidatedLuaReference());
             }
-
-            return GetOrCreateDelegateSlow<TDelegate>();
+            catch (LuaScriptException ex)
+            {
+                throw WrapLuaException(ex);
+            }
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
-        private TDelegate GetOrCreateDelegateSlow<TDelegate>() where TDelegate : Delegate
+        private object[] InvokeFallback(object[] args, Type[] returnTypes)
+        {
+            try
+            {
+                return Runtime.FunctionCall(luaReference, args, returnTypes);
+            }
+            catch (LuaScriptException ex)
+            {
+                throw WrapLuaException(ex);
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private bool TryGetOrCreateDelegate<TDelegate>(out TDelegate del) where TDelegate : Delegate
+        {
+            Delegate cached = _cachedDelegate;
+            if (cached != null && cached.GetType() == typeof(TDelegate))
+            {
+                del = (TDelegate)cached;
+                return true;
+            }
+
+            return TryGetOrCreateDelegateSlow(out del);
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private bool TryGetOrCreateDelegateSlow<TDelegate>(out TDelegate del) where TDelegate : Delegate
         {
             Type delType = typeof(TDelegate);
             if (_extraDelegates != null && _extraDelegates.TryGetValue(delType, out Delegate existing))
             {
-                return (TDelegate)existing;
+                if (ReferenceEquals(existing, s_unavailableDelegate))
+                {
+                    del = null;
+                    return false;
+                }
+
+                del = (TDelegate)existing;
+                return true;
             }
 
-            TDelegate created = (TDelegate)Runtime.FunctionCastDelegate(luaReference, delType);
+            TDelegate created;
+            try
+            {
+                created = (TDelegate)Runtime.FunctionCastDelegate(luaReference, delType);
+            }
+            catch (LuaScriptException ex) when (IsMissingDelegateBridge(ex))
+            {
+                if (_extraDelegates == null)
+                {
+                    _extraDelegates = new Dictionary<Type, Delegate>(2);
+                }
+
+                _extraDelegates[delType] = s_unavailableDelegate;
+                del = null;
+                return false;
+            }
+            catch (LuaScriptException ex)
+            {
+                throw WrapLuaException(ex);
+            }
+
             if (_cachedDelegate == null)
             {
                 _cachedDelegate = created;
@@ -365,7 +444,15 @@ namespace XLua
                 _extraDelegates[delType] = created;
             }
 
-            return created;
+            del = created;
+            return true;
+        }
+
+        private static bool IsMissingDelegateBridge(LuaScriptException ex)
+        {
+            return ex != null
+                && ex.Message != null
+                && ex.Message.IndexOf("Delegate bridge not found", StringComparison.OrdinalIgnoreCase) >= 0;
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
@@ -404,27 +491,70 @@ namespace XLua
                 Type t = typeof(T);
                 return t != typeof(object)
                     && t != typeof(byte[])
+                    && t != typeof(decimal)
                     && Nullable.GetUnderlyingType(t) == null;
             }
 
             private static bool ComputeReturnEligible()
             {
                 Type t = typeof(T);
-                if (t == typeof(object) || t == typeof(byte[]) || Nullable.GetUnderlyingType(t) != null)
+                if (t == typeof(object)
+                    || t == typeof(byte[])
+                    || t == typeof(decimal)
+                    || Nullable.GetUnderlyingType(t) != null)
                 {
                     return false;
                 }
 
-                if (t.IsGenericType)
+                if (IsCollectionType(t))
                 {
-                    Type def = t.GetGenericTypeDefinition();
-                    if (def == typeof(Dictionary<,>) || def == typeof(List<>))
+                    return false;
+                }
+
+                // User POCOs containing List<>/Dictionary<,> fields/properties need CastToType.
+                if (!t.IsPrimitive && !t.IsEnum && t != typeof(string) && !typeof(LuaBase).IsAssignableFrom(t) && !typeof(Delegate).IsAssignableFrom(t))
+                {
+                    if (HasNestedCollectionMember(t))
                     {
                         return false;
                     }
                 }
 
                 return true;
+            }
+
+            private static bool IsCollectionType(Type t)
+            {
+                if (!t.IsGenericType)
+                {
+                    return false;
+                }
+
+                Type def = t.GetGenericTypeDefinition();
+                return def == typeof(Dictionary<,>) || def == typeof(List<>);
+            }
+
+            private static bool HasNestedCollectionMember(Type t)
+            {
+                FieldInfo[] fields = t.GetFields(BindingFlags.Public | BindingFlags.Instance);
+                for (int i = 0; i < fields.Length; i++)
+                {
+                    if (IsCollectionType(fields[i].FieldType))
+                    {
+                        return true;
+                    }
+                }
+
+                PropertyInfo[] props = t.GetProperties(BindingFlags.Public | BindingFlags.Instance);
+                for (int i = 0; i < props.Length; i++)
+                {
+                    if (props[i].CanWrite && IsCollectionType(props[i].PropertyType))
+                    {
+                        return true;
+                    }
+                }
+
+                return false;
             }
         }
     }
