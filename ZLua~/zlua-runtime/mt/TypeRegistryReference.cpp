@@ -24,12 +24,15 @@
 #include "TypeRegistryCommon.h"
 
 #include "../LuaConsts.h"
+#include "../marshal/DelegateMarshal.h"
 #include "../marshal/ObjectMarshal.h"
 #include "../marshal/MethodOverloadResolver.h"
 #include "../bridge/MethodBridge.h"
 #include "../utils/LuaStackGuard.h"
 #include "../utils/LuaException.h"
+#include "../utils/MetadataUtil.h"
 
+#include "vm/Class.h"
 #include "vm/Type.h"
 #include "vm/Object.h"
 
@@ -43,8 +46,35 @@ int CreateReferenceTypeInstance(lua_State* L)
     TypeBinding* binding = (TypeBinding*)lua_touserdata(L, lua_upvalueindex(1));
     Il2CppClass* klass = binding->klass;
 
+    if (ZLuaIsGenericTypeDefinition(klass))
+    {
+        return TypeRegistryCommon::InvokeOpenGenericTypeCall(L, klass);
+    }
+
     int argStartIdx = 2;
     int argCount = lua_gettop(L) - argStartIdx + 1;
+    if (argCount < 0)
+        argCount = 0;
+
+    // Delegate constructor: CS.System.Action(luaFunc) OR CS.System.Action(CS.System.Int32) for Action<int>
+    if (MetadataUtil::IsDelegateClass(klass) && !il2cpp::vm::Class::IsAbstract(klass))
+    {
+        if (TypeRegistryCommon::TryInvokeSiblingGenericTypeCall(L, klass))
+        {
+            return 1;
+        }
+        if (argCount != 1)
+        {
+            LuaException::ThrowFormat("zlua: delegate constructor %s expects 1 argument (function or delegate), got %d",
+                                      MetadataUtil::GetTypeFullName(klass), argCount);
+        }
+        Il2CppDelegate* del = DelegateMarshal::Pop(L, 2, klass);
+        if (del == nullptr)
+            lua_pushnil(L);
+        else
+            ObjectMarshal::Push(L, reinterpret_cast<Il2CppObject*>(del), klass);
+        return 1;
+    }
 
     const MethodMarshalCtx* targetMethodCtx = nullptr;
     if (binding->uniqueCtorMethod != nullptr)
@@ -54,6 +84,8 @@ int CreateReferenceTypeInstance(lua_State* L)
         const int32_t maxArity = GetMaxLuaArity(ctx);
         if (argCount < minArity || argCount > maxArity)
         {
+            if (TypeRegistryCommon::TryInvokeSiblingGenericTypeCall(L, klass))
+                return 1;
             if (!HasParamsArray(ctx) && minArity == ctx->luaArity)
                 LuaException::ThrowFormat("zlua: argument mismatch: constructor expects %d argument(s), but %d were given", ctx->luaArity, argCount);
             if (HasParamsArray(ctx))
@@ -75,6 +107,10 @@ int CreateReferenceTypeInstance(lua_State* L)
 
     if (targetMethodCtx == nullptr)
     {
+        if (TypeRegistryCommon::TryInvokeSiblingGenericTypeCall(L, klass))
+        {
+            return 1;
+        }
         LuaException::ThrowFormat("zlua: no constructor found for type: %s", klass->name);
     }
     // Construct first, then push the instance. Pushing before InvokeLua2Cs leaves a

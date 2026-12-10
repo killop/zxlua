@@ -34,11 +34,19 @@ class TypeRegistryCommon
     static void RegisterNativeInstanceMethod(lua_State* L, TypeBinding* binding, const char* name, lua_CFunction fn);
     static int TypeTableToString(lua_State* L);
     static int ObjectInstanceToString(lua_State* L);
+    static int ByValInstanceToString(lua_State* L);
+    static Il2CppClass* ResolveTypeArg(lua_State* L, int index);
+    static int InvokeOpenGenericTypeCall(lua_State* L, Il2CppClass* genericDef);
+    static bool TryInvokeSiblingGenericTypeCall(lua_State* L, Il2CppClass* klass);
+    static int DispatchReferenceInstanceIndex(lua_State* L);
+    static int DispatchReferenceInstanceNewIndex(lua_State* L);
     static void WriteCommonTypeFields(lua_State* L, Il2CppClass* klass, int typeTableIndex, TypeBinding* binding);
     static void RegisterStaticLiteralFields(lua_State* L, Il2CppClass* klass, int typeTableIndex);
     static void AttachStaticTypeMetatable(lua_State* L, Il2CppClass* klass, int typeTableIndex, lua_CFunction callFn, lua_CFunction extraFn,
                                           const char* extraFieldName, TypeBinding* binding);
     static void AttachReferenceInstanceMetatable(lua_State* L, Il2CppClass* klass, int typeTableIndex, TypeBinding* binding);
+    static void AttachArrayInstanceMetatable(lua_State* L, Il2CppClass* klass, int typeTableIndex, TypeBinding* binding,
+                                             lua_CFunction arrayIndex, lua_CFunction arrayNewIndex);
     static void AttachByValInstanceMetatable(lua_State* L, Il2CppClass* klass, int typeTableIndex, lua_CFunction tostring, TypeBinding* binding);
     static void AttachByObjInstanceMetatable(lua_State* L, Il2CppClass* klass, int typeTableIndex, lua_CFunction tostring, TypeBinding* binding);
 };

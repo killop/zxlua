@@ -27,6 +27,7 @@
 #include "TypeRegistryCommon.h"
 
 #include "../LuaConsts.h"
+#include "../utils/LuaException.h"
 #include "../utils/LuaStackGuard.h"
 #include "../utils/LuaUtil.h"
 #include "../marshal/TypedMarshal.h"
@@ -260,6 +261,36 @@ static int ArrayInstanceSet(lua_State* L)
     return 0;
 }
 
+static int ArrayInstanceIndex(lua_State* L)
+{
+    ZLUA_TRY_BEGIN()
+    if (lua_type(L, 2) == LUA_TNUMBER)
+    {
+        Il2CppArray* array = GetArrayThis(L, 1);
+        int32_t idx = 0;
+        if (!TryReadIntIndex(L, 2, &idx))
+            return luaL_error(L, "zlua: expected integer array index");
+        return PushArrayElement(L, array, (il2cpp_array_size_t)idx);
+    }
+    return TypeRegistryCommon::DispatchReferenceInstanceIndex(L);
+    ZLUA_TRY_END(L)
+}
+
+static int ArrayInstanceNewIndex(lua_State* L)
+{
+    ZLUA_TRY_BEGIN()
+    if (lua_type(L, 2) == LUA_TNUMBER)
+    {
+        Il2CppArray* array = GetArrayThis(L, 1);
+        int32_t idx = 0;
+        if (!TryReadIntIndex(L, 2, &idx))
+            return luaL_error(L, "zlua: expected integer array index");
+        return SetArrayElement(L, array, (il2cpp_array_size_t)idx, 3);
+    }
+    return TypeRegistryCommon::DispatchReferenceInstanceNewIndex(L);
+    ZLUA_TRY_END(L)
+}
+
 static void RegisterArrayElementAccessMethods(lua_State* L, Il2CppClass* klass)
 {
     TypeBinding* binding = MetaBinding::EnsureBinding(L, klass);
@@ -277,7 +308,7 @@ void TypeRegistryArray::CreateTypeTable(lua_State* L, Il2CppClass* klass)
     TypeRegistryCommon::WriteCommonTypeFields(L, klass, typeTableIndex, binding);
     RegisterArrayElementAccessMethods(L, klass);
 
-    TypeRegistryCommon::AttachReferenceInstanceMetatable(L, klass, typeTableIndex, binding);
+    TypeRegistryCommon::AttachArrayInstanceMetatable(L, klass, typeTableIndex, binding, ArrayInstanceIndex, ArrayInstanceNewIndex);
     // both szarray and mdarray support __len
     lua_getfield(L, typeTableIndex, LuaConsts::ByObjInstanceMt);
     lua_pushcfunction(L, ArrayInstanceLen);

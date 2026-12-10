@@ -24,6 +24,7 @@
 
 #include "MetaBinding.h"
 #include "InstanceTarget.h"
+#include "TypeRegistry.h"
 
 #include "../LuaConsts.h"
 #include "../utils/LuaStackGuard.h"
@@ -34,6 +35,7 @@
 #include "../bridge/MethodBridge.h"
 #include "../bridge/DelegateBridge.h"
 #include "../marshal/ObjectMarshal.h"
+#include "../marshal/DelegateMarshal.h"
 #include "../marshal/StructMarshal.h"
 #include "../marshal/StructRegistry.h"
 #include "../marshal/StringMarshal.h"
@@ -46,7 +48,11 @@
 
 #include "il2cpp-api-types.h"
 #include "il2cpp-blob.h"
+#include "vm/Class.h"
 #include "vm/Field.h"
+#include "vm/MetadataCache.h"
+#include "vm/Object.h"
+#include "vm/Reflection.h"
 #include "vm/Runtime.h"
 
 namespace zlua
@@ -80,16 +86,339 @@ int TypeRegistryCommon::TypeTableToString(lua_State* L)
 
 int TypeRegistryCommon::ObjectInstanceToString(lua_State* L)
 {
+    ZLUA_TRY_BEGIN()
     Il2CppObject* obj = ObjectMarshal::PopByObjThis(L, 1);
     IL2CPP_ASSERT(obj != nullptr);
+    const MethodInfo* toStringMethod = il2cpp::vm::Object::GetVirtualMethod(obj, MetadataUtil::GetObjectToStringMethod());
     Il2CppException* ex = nullptr;
-    Il2CppObject* str = il2cpp::vm::Runtime::Invoke(MetadataUtil::GetObjectToStringMethod(), obj, nullptr, &ex);
+    Il2CppObject* str = il2cpp::vm::Runtime::Invoke(toStringMethod, obj, nullptr, &ex);
     if (ex != nullptr)
-    {
-        return luaL_error(L, "zlua: failed to invoke ToString method");
-    }
+        LuaException::Throw(ex);
     StringMarshal::Push(L, (Il2CppString*)str);
     return 1;
+    ZLUA_TRY_END(L)
+}
+
+int TypeRegistryCommon::ByValInstanceToString(lua_State* L)
+{
+    ZLUA_TRY_BEGIN()
+    ByValUserDataHeader* header = StructMarshal::GetByValHeader(L, 1);
+    if (header == nullptr || header->klass == nullptr)
+        return luaL_error(L, "zlua: expected struct userdata for __tostring");
+    Il2CppObject* boxed = il2cpp::vm::Object::Box(header->klass, header->Payload());
+    const MethodInfo* toStringMethod = il2cpp::vm::Object::GetVirtualMethod(boxed, MetadataUtil::GetObjectToStringMethod());
+    Il2CppException* ex = nullptr;
+    Il2CppObject* str = il2cpp::vm::Runtime::Invoke(toStringMethod, boxed, nullptr, &ex);
+    if (ex != nullptr)
+        LuaException::Throw(ex);
+    StringMarshal::Push(L, (Il2CppString*)str);
+    return 1;
+    ZLUA_TRY_END(L)
+}
+
+static int ObjectInstanceEquals(lua_State* L)
+{
+    ZLUA_TRY_BEGIN()
+    if (lua_type(L, 1) != LUA_TUSERDATA || lua_type(L, 2) != LUA_TUSERDATA)
+    {
+        lua_pushboolean(L, 0);
+        return 1;
+    }
+
+    ZLuaObjectUserData* ud1 = (ZLuaObjectUserData*)lua_touserdata(L, 1);
+    ZLuaObjectUserData* ud2 = (ZLuaObjectUserData*)lua_touserdata(L, 2);
+    if (ud1 == nullptr || ud2 == nullptr || ud1->header.kind != UserDataKind::ByObj || ud2->header.kind != UserDataKind::ByObj)
+    {
+        lua_pushboolean(L, 0);
+        return 1;
+    }
+
+    if (ud1->obj == ud2->obj)
+    {
+        lua_pushboolean(L, 1);
+        return 1;
+    }
+
+    if (ud1->obj == nullptr || ud2->obj == nullptr)
+    {
+        lua_pushboolean(L, 0);
+        return 1;
+    }
+
+    static const MethodInfo* s_objectEqualsMethod = nullptr;
+    if (s_objectEqualsMethod == nullptr)
+        s_objectEqualsMethod = il2cpp::vm::Class::GetMethodFromName(il2cpp_defaults.object_class, "Equals", 1);
+
+    if (s_objectEqualsMethod != nullptr)
+    {
+        const MethodInfo* eqMethod = il2cpp::vm::Object::GetVirtualMethod(ud1->obj, s_objectEqualsMethod);
+        void* params[1] = { ud2->obj };
+        Il2CppException* ex = nullptr;
+        Il2CppObject* res = il2cpp::vm::Runtime::Invoke(eqMethod, ud1->obj, params, &ex);
+        if (ex != nullptr)
+            LuaException::Throw(ex);
+        bool eq = res != nullptr && *reinterpret_cast<bool*>(ZLuaObjectUnbox(res));
+        lua_pushboolean(L, eq ? 1 : 0);
+        return 1;
+    }
+
+    lua_pushboolean(L, 0);
+    return 1;
+    ZLUA_TRY_END(L)
+}
+
+Il2CppClass* TypeRegistryCommon::ResolveTypeArg(lua_State* L, int index)
+{
+    int t = lua_type(L, index);
+    if (t == LUA_TSTRING)
+    {
+        const char* typeName = lua_tostring(L, index);
+        return MetadataUtil::FindTypeAcrossAssemblies(typeName);
+    }
+
+    if (t == LUA_TTABLE)
+    {
+        lua_pushstring(L, LuaConsts::Klass);
+        lua_rawget(L, index);
+        Il2CppClass* klass = (Il2CppClass*)lua_touserdata(L, -1);
+        lua_pop(L, 1);
+        return klass;
+    }
+
+    if (t == LUA_TUSERDATA)
+    {
+        ZLuaObjectUserData* ud = (ZLuaObjectUserData*)lua_touserdata(L, index);
+        if (ud != nullptr && ud->header.kind == UserDataKind::ByObj && ud->obj != nullptr &&
+            il2cpp::vm::Object::IsInst(ud->obj, il2cpp_defaults.systemtype_class) != nullptr)
+        {
+            return il2cpp::vm::Class::FromSystemType(reinterpret_cast<Il2CppReflectionType*>(ud->obj));
+        }
+    }
+
+    return nullptr;
+}
+
+int TypeRegistryCommon::InvokeOpenGenericTypeCall(lua_State* L, Il2CppClass* genericDef)
+{
+    const Il2CppMetadataGenericContainerHandle container = il2cpp::vm::Class::GetGenericContainer(genericDef);
+    const uint32_t expectedCount = il2cpp::vm::MetadataCache::GetGenericContainerCount(container);
+    const int argCount = lua_gettop(L) - 1;
+    if ((uint32_t)argCount != expectedCount)
+        LuaException::ThrowFormat("zlua: generic arg count mismatch for %s: expected %u, got %d",
+                                  MetadataUtil::GetTypeFullName(genericDef), expectedCount, argCount);
+    if (argCount > 32)
+        LuaException::Throw("zlua: too many generic type arguments");
+
+    const Il2CppType* typeArgs[32];
+    for (int i = 0; i < argCount; ++i)
+    {
+        Il2CppClass* argClass = ResolveTypeArg(L, i + 2);
+        if (argClass == nullptr)
+            LuaException::ThrowFormat("zlua: generic arg %d is not a type", i + 1);
+        typeArgs[i] = &argClass->byval_arg;
+    }
+
+    Il2CppClass* closedType = il2cpp::vm::MetadataCache::GetGenericInstanceType(genericDef, typeArgs, (uint32_t)argCount);
+    if (closedType == nullptr)
+        LuaException::ThrowFormat("zlua: failed to construct closed generic type from %s", MetadataUtil::GetTypeFullName(genericDef));
+
+    TypeRegistry::PushInternedTypeTable(L, closedType);
+    return 1;
+}
+
+bool TypeRegistryCommon::TryInvokeSiblingGenericTypeCall(lua_State* L, Il2CppClass* klass)
+{
+    if (klass == nullptr || il2cpp::vm::Class::IsGeneric(klass) || il2cpp::vm::Class::IsInflated(klass))
+        return false;
+
+    const int argCount = lua_gettop(L) - 1;
+    if (argCount < 1 || argCount > 32)
+        return false;
+
+    const Il2CppType* typeArgs[32];
+    for (int i = 0; i < argCount; ++i)
+    {
+        Il2CppClass* argClass = ResolveTypeArg(L, i + 2);
+        if (argClass == nullptr)
+            return false;
+        typeArgs[i] = &argClass->byval_arg;
+    }
+
+    std::string siblingName = MetadataUtil::GetLuaFullName(klass);
+    siblingName.push_back('`');
+    siblingName += std::to_string(argCount);
+    Il2CppClass* siblingGeneric = MetadataUtil::FindTypeAcrossAssemblies(siblingName.c_str());
+    if (siblingGeneric == nullptr || !ZLuaIsGenericTypeDefinition(siblingGeneric))
+        return false;
+
+    Il2CppClass* closedType = il2cpp::vm::MetadataCache::GetGenericInstanceType(siblingGeneric, typeArgs, (uint32_t)argCount);
+    if (closedType == nullptr)
+        return false;
+
+    TypeRegistry::PushInternedTypeTable(L, closedType);
+    return true;
+}
+
+static bool TryResolveStaticExtra(lua_State* L, TypeBinding* binding, const char* key)
+{
+    if (binding == nullptr || binding->klass == nullptr || key == nullptr || key[0] == '\0')
+        return false;
+
+    if (std::strcmp(key, "UnderlyingSystemType") == 0)
+    {
+        Il2CppReflectionType* rt = il2cpp::vm::Reflection::GetTypeObject(&binding->klass->byval_arg);
+        ObjectMarshal::Push(L, reinterpret_cast<Il2CppObject*>(rt));
+        return true;
+    }
+
+    const size_t keyLen = std::strlen(key);
+    bool hasNestedGeneric = false;
+    for (Il2CppClass* walk = binding->klass; walk != nullptr; walk = walk->parent)
+    {
+        il2cpp::vm::Class::Init(walk);
+        void* iter = nullptr;
+        while (Il2CppClass* nested = il2cpp::vm::Class::GetNestedTypes(walk, &iter))
+        {
+            if (nested->name == nullptr)
+                continue;
+            if (std::strcmp(nested->name, key) == 0)
+            {
+                TypeRegistry::PushInternedTypeTable(L, nested);
+                return true;
+            }
+            if (!hasNestedGeneric && std::strncmp(nested->name, key, keyLen) == 0 && nested->name[keyLen] == '`')
+            {
+                hasNestedGeneric = true;
+            }
+        }
+    }
+
+    if (hasNestedGeneric)
+    {
+        if (lua_getglobal(L, "__zlua_xlua_make_ns_table") == LUA_TFUNCTION)
+        {
+            std::string nestedFqn = MetadataUtil::GetLuaFullName(binding->klass);
+            nestedFqn.push_back('+');
+            nestedFqn += key;
+            lua_pushstring(L, nestedFqn.c_str());
+            lua_call(L, 1, 1);
+            return true;
+        }
+        lua_pop(L, 1);
+    }
+
+    return false;
+}
+
+static int UnaryOperatorWrapper(lua_State* L)
+{
+    // Lua 5.2+ passes (a, a) to __unm / __bnot; forward only the first argument to the 1-arg C# operator.
+    lua_pushvalue(L, lua_upvalueindex(1));
+    lua_pushvalue(L, 1);
+    lua_call(L, 1, 1);
+    return 1;
+}
+
+static void BindOperatorsToInstanceMetatable(lua_State* L, TypeBinding* binding, int mtIndex)
+{
+    if (binding == nullptr)
+        return;
+
+    struct OpMapping
+    {
+        const char* csName;
+        const char* luaMeta;
+        bool isUnary;
+    };
+
+    static const OpMapping kOpMappings[] = {
+        { "op_Addition", LuaConsts::MetaAdd, false },
+        { "op_Subtraction", LuaConsts::MetaSub, false },
+        { "op_Multiply", LuaConsts::MetaMul, false },
+        { "op_Division", LuaConsts::MetaDiv, false },
+        { "op_Modulus", LuaConsts::MetaMod, false },
+        { "op_UnaryNegation", LuaConsts::MetaUnm, true },
+        { "op_Equality", LuaConsts::MetaEq, false },
+        { "op_LessThan", LuaConsts::MetaLt, false },
+        { "op_LessThanOrEqual", LuaConsts::MetaLe, false },
+#if !ZLUA_USE_LUAJIT && (ZLUA_LUA_API_FAMILY >= 503)
+        { "op_BitwiseAnd", LuaConsts::MetaBand, false },
+        { "op_BitwiseOr", LuaConsts::MetaBor, false },
+        { "op_ExclusiveOr", LuaConsts::MetaBxor, false },
+        { "op_OnesComplement", LuaConsts::MetaBnot, true },
+        { "op_LeftShift", LuaConsts::MetaShl, false },
+        { "op_RightShift", LuaConsts::MetaShr, false },
+#endif
+    };
+
+    for (size_t i = 0; i < sizeof(kOpMappings) / sizeof(kOpMappings[0]); ++i)
+    {
+        auto it = binding->staticMap.find(kOpMappings[i].csName);
+        if (it == binding->staticMap.end() || it->second.kind != MetaKind::Method)
+            continue;
+
+        LuaUtil::PushRef(L, it->second.closureRef);
+        if (kOpMappings[i].isUnary)
+        {
+            lua_pushcclosure(L, UnaryOperatorWrapper, 1);
+        }
+        lua_setfield(L, mtIndex, kOpMappings[i].luaMeta);
+    }
+}
+
+static void BindEnumerablePairs(lua_State* L, Il2CppClass* klass, int mtIndex)
+{
+    Il2CppClass* iEnumerable = MetadataUtil::GetIEnumerableClass();
+    if (iEnumerable == nullptr || klass == nullptr)
+        return;
+    if (!il2cpp::vm::Class::IsAssignableFrom(iEnumerable, klass))
+        return;
+
+    if (lua_getglobal(L, "__zlua_xlua_enumerable_pairs") == LUA_TFUNCTION)
+    {
+        lua_setfield(L, mtIndex, LuaConsts::MetaPairs);
+    }
+    else
+    {
+        lua_pop(L, 1);
+    }
+}
+
+static int DelegateCombineOrRemove(lua_State* L, bool isAdd)
+{
+    ZLUA_TRY_BEGIN()
+    Il2CppClass* delegateClass = (Il2CppClass*)lua_touserdata(L, lua_upvalueindex(1));
+    IL2CPP_ASSERT(delegateClass != nullptr);
+
+    Il2CppDelegate* d1 = DelegateMarshal::Pop(L, 1, delegateClass);
+    Il2CppDelegate* d2 = DelegateMarshal::Pop(L, 2, delegateClass);
+
+    const MethodInfo* method = isAdd ? MetadataUtil::GetDelegateCombineMethod() : MetadataUtil::GetDelegateRemoveMethod();
+    if (method == nullptr)
+        LuaException::Throw("zlua: System.Delegate Combine/Remove method not found");
+
+    void* params[2] = { d1, d2 };
+    Il2CppException* ex = nullptr;
+    Il2CppObject* res = il2cpp::vm::Runtime::Invoke(method, nullptr, params, &ex);
+    if (ex != nullptr)
+        LuaException::Throw(ex);
+
+    if (res == nullptr)
+        lua_pushnil(L);
+    else
+        ObjectMarshal::Push(L, res, delegateClass);
+    return 1;
+    ZLUA_TRY_END(L)
+}
+
+static int DelegateInstanceAdd(lua_State* L)
+{
+    return DelegateCombineOrRemove(L, true);
+}
+
+static int DelegateInstanceSub(lua_State* L)
+{
+    return DelegateCombineOrRemove(L, false);
 }
 
 void TypeRegistryCommon::WriteCommonTypeFields(lua_State* L, Il2CppClass* klass, int typeTableIndex, TypeBinding* binding)
@@ -152,7 +481,7 @@ void TypeRegistryCommon::RegisterStaticLiteralFields(lua_State* L, Il2CppClass* 
 }
 
 static void FillInstanceMetatable(lua_State* L, TypeBinding* binding, int typeTableIndex, int mtIndex, const char* userDataKind, lua_CFunction gc, lua_CFunction tostring,
-                                  lua_CFunction instanceIndex, lua_CFunction instanceNewIndex)
+                                  lua_CFunction instanceIndex, lua_CFunction instanceNewIndex, bool forceSlowDispatch)
 {
     lua_pushvalue(L, typeTableIndex);
     lua_setfield(L, mtIndex, LuaConsts::Type);
@@ -164,9 +493,18 @@ static void FillInstanceMetatable(lua_State* L, TypeBinding* binding, int typeTa
     }
 
 #if ZLUA_FAST_METATABLE
-    (void)instanceIndex;
-    (void)instanceNewIndex;
+    if (forceSlowDispatch)
+    {
+        lua_pushlightuserdata(L, binding);
+        lua_pushcclosure(L, instanceIndex, 1);
+        lua_setfield(L, mtIndex, LuaConsts::MetaIndex);
+
+        lua_pushlightuserdata(L, binding);
+        lua_pushcclosure(L, instanceNewIndex, 1);
+        lua_setfield(L, mtIndex, LuaConsts::MetaNewIndex);
+    }
 #else
+    (void)forceSlowDispatch;
     lua_pushlightuserdata(L, binding);
     lua_pushcclosure(L, instanceIndex, 1);
     lua_setfield(L, mtIndex, LuaConsts::MetaIndex);
@@ -193,15 +531,29 @@ static void FillInstanceMetatable(lua_State* L, TypeBinding* binding, int typeTa
 /// When __index is a table, Lua only returns nil on miss unless the table has its own __index.
 static int FastMemberTableIndexMiss(lua_State* L)
 {
+    ZLUA_TRY_BEGIN()
     TypeBinding* binding = (TypeBinding*)lua_touserdata(L, lua_upvalueindex(1));
     const FastInstanceKind kind = (FastInstanceKind)(int)lua_tonumber(L, lua_upvalueindex(2));
     const char* key = lua_tostring(L, 2);
-    if (key == nullptr || std::strchr(key, '(') == nullptr)
+    if (key == nullptr)
         return 0;
 
     const bool isStatic = kind == FastInstanceKind::Static;
+    if (isStatic && TryResolveStaticExtra(L, binding, key))
+    {
+        // Cache on the static member table (arg 1) for O(1) subsequent lookups.
+        lua_pushvalue(L, 2);
+        lua_pushvalue(L, -2);
+        lua_rawset(L, 1);
+        return 1;
+    }
+
+    if (std::strchr(key, '(') == nullptr)
+        return 0;
+
     const bool isByVal = kind == FastInstanceKind::StructByVal;
     return MetaBinding::TryResolveSignatureMethodAndPush(L, binding, key, isStatic, isByVal);
+    ZLUA_TRY_END(L)
 }
 
 static void AttachMemberTableSignatureMiss(lua_State* L, TypeBinding* binding, FastInstanceKind kind, int memberTableIndex)
@@ -299,47 +651,60 @@ template <ResolveInstanceMethodTargetFn resolveMethodTarget, MetaTableKind kind>
 static int DispatchInstanceIndex(lua_State* L)
 {
     TypeBinding* binding = (TypeBinding*)lua_touserdata(L, lua_upvalueindex(1));
-    const char* key = luaL_checkstring(L, 2);
-    const MetaInfo* info = LookupMeta(kind == MetaTableKind::StructByVal ? &binding->byvalInstanceMap : &binding->byobjInstanceMap, key);
-    if (info != nullptr)
+    const NameMetaMap* map = kind == MetaTableKind::StructByVal ? &binding->byvalInstanceMap : &binding->byobjInstanceMap;
+    const char* key = lua_type(L, 2) == LUA_TSTRING ? lua_tostring(L, 2) : nullptr;
+    if (key != nullptr)
     {
-        switch (info->kind)
+        const MetaInfo* info = LookupMeta(map, key);
+        if (info != nullptr)
         {
-        case MetaKind::Method:
-            return LuaUtil::PushRef(L, info->closureRef);
-        case MetaKind::Field:
-        {
-            const FieldMarshalCtx& field = *info->field;
-            const MarshalMetaInfo* meta = field.meta;
-            FnMarshalCs2Lua writer = meta->cs2luaWriter;
-            if (writer == nullptr)
-                return luaL_error(L, "zlua: field is read-only: %s.%s", BindingTypeName(binding), key);
-            void* fieldPtr = ResolveInstanceFieldAddress<kind>(L, 1, field);
-            IL2CPP_ASSERT(fieldPtr != nullptr);
-            writer(L, fieldPtr, meta);
-            return 1;
+            switch (info->kind)
+            {
+            case MetaKind::Method:
+                return LuaUtil::PushRef(L, info->closureRef);
+            case MetaKind::Field:
+            {
+                const FieldMarshalCtx& field = *info->field;
+                const MarshalMetaInfo* meta = field.meta;
+                FnMarshalCs2Lua writer = meta->cs2luaWriter;
+                if (writer == nullptr)
+                    return luaL_error(L, "zlua: field is read-only: %s.%s", BindingTypeName(binding), key);
+                void* fieldPtr = ResolveInstanceFieldAddress<kind>(L, 1, field);
+                IL2CPP_ASSERT(fieldPtr != nullptr);
+                writer(L, fieldPtr, meta);
+                return 1;
+            }
+            case MetaKind::Property:
+            {
+                if (info->property->getter == nullptr)
+                    return luaL_error(L, "zlua: property has no getter: %s.%s", BindingTypeName(binding), key);
+                void* target = resolveMethodTarget(L, 1);
+                IL2CPP_ASSERT(target != nullptr);
+                PropertyBridge::InvokeGetter(L, target, info->property);
+                return 1;
+            }
+            default:
+                break;
+            }
         }
-        case MetaKind::Property:
+
+        if (std::strchr(key, '(') != nullptr)
         {
-            if (info->property->getter == nullptr)
-                return luaL_error(L, "zlua: property has no getter: %s.%s", BindingTypeName(binding), key);
-            void* target = resolveMethodTarget(L, 1);
-            IL2CPP_ASSERT(target != nullptr);
-            PropertyBridge::InvokeGetter(L, target, info->property);
-            return 1;
-        }
-        // case MetaKind::Event:
-        //     return PushEventTable(L, *info);
-        default:
-            break;
+            const bool isByVal = kind == MetaTableKind::StructByVal;
+            if (MetaBinding::TryResolveSignatureMethodAndPush(L, binding, key, /*isStatic*/ false, isByVal) == 1)
+                return 1;
         }
     }
 
-    if (key != nullptr && std::strchr(key, '(') != nullptr)
+    // xLua indexer fallback: obj[key] -> get_Item(self, key)
+    const MetaInfo* getItem = LookupMeta(map, "get_Item");
+    if (getItem != nullptr && getItem->kind == MetaKind::Method)
     {
-        const bool isByVal = kind == MetaTableKind::StructByVal;
-        if (MetaBinding::TryResolveSignatureMethodAndPush(L, binding, key, /*isStatic*/ false, isByVal) == 1)
-            return 1;
+        LuaUtil::PushRef(L, getItem->closureRef);
+        lua_pushvalue(L, 1);
+        lua_pushvalue(L, 2);
+        lua_call(L, 2, 1);
+        return 1;
     }
 
     return ErrorMemberNotFound(L, binding, key);
@@ -349,10 +714,24 @@ template <ResolveInstanceMethodTargetFn resolveMethodTarget, MetaTableKind kind>
 static int DispatchInstanceNewIndex(lua_State* L)
 {
     TypeBinding* binding = (TypeBinding*)lua_touserdata(L, lua_upvalueindex(1));
-    const char* key = lua_tostring(L, 2);
-    const MetaInfo* info = LookupMeta(kind == MetaTableKind::StructByVal ? &binding->byvalInstanceMap : &binding->byobjInstanceMap, key);
+    const NameMetaMap* map = kind == MetaTableKind::StructByVal ? &binding->byvalInstanceMap : &binding->byobjInstanceMap;
+    const char* key = lua_type(L, 2) == LUA_TSTRING ? lua_tostring(L, 2) : nullptr;
+    const MetaInfo* info = key != nullptr ? LookupMeta(map, key) : nullptr;
     if (info == nullptr)
+    {
+        // xLua indexer fallback: obj[key] = value -> set_Item(self, key, value)
+        const MetaInfo* setItem = LookupMeta(map, "set_Item");
+        if (setItem != nullptr && setItem->kind == MetaKind::Method)
+        {
+            LuaUtil::PushRef(L, setItem->closureRef);
+            lua_pushvalue(L, 1);
+            lua_pushvalue(L, 2);
+            lua_pushvalue(L, 3);
+            lua_call(L, 3, 0);
+            return 0;
+        }
         return ErrorMemberNotFound(L, binding, key);
+    }
 
     switch (info->kind)
     {
@@ -377,13 +756,6 @@ static int DispatchInstanceNewIndex(lua_State* L)
         PropertyBridge::InvokeSetter(L, target, 3, info->property);
         return 0;
     }
-    // case MetaKind::Event:
-    // {
-    //     if (info->event.setterRef == LUA_NOREF)
-    //         return luaL_error(L, "zlua: event does not support assignment: %s", key);
-    //     const int args[] = {1, 3};
-    //     return LuaUtil::PCallClosureRefAt(L, info->event.setterRef, args, 2, 0);
-    // }
     default:
         return luaL_error(L, "zlua: cannot assign to method: %s.%s", BindingTypeName(binding), key);
     }
@@ -420,12 +792,13 @@ int StaticIndex(lua_State* L)
             PropertyBridge::InvokeGetter(L, nullptr, info->property);
             return 1;
         }
-        // case MetaKind::Event:
-        //     return PushEventTable(L, *info);
         default:
             break;
         }
     }
+
+    if (TryResolveStaticExtra(L, binding, key))
+        return 1;
 
     if (key != nullptr && std::strchr(key, '(') != nullptr)
     {
@@ -494,9 +867,23 @@ int InstanceByObjIndex(lua_State* L)
     return DispatchInstanceIndex<InstanceTarget::ResolveByObjValueTypeMethodTarget, MetaTableKind::ReferenceByObj>(L);
 }
 
+int TypeRegistryCommon::DispatchReferenceInstanceIndex(lua_State* L)
+{
+    ZLUA_TRY_BEGIN()
+    return DispatchInstanceIndex<InstanceTarget::ResolveByObjReferenceMethodTarget, MetaTableKind::ReferenceByObj>(L);
+    ZLUA_TRY_END(L)
+}
+
+int TypeRegistryCommon::DispatchReferenceInstanceNewIndex(lua_State* L)
+{
+    ZLUA_TRY_BEGIN()
+    return DispatchInstanceNewIndex<InstanceTarget::ResolveByObjReferenceMethodTarget, MetaTableKind::ReferenceByObj>(L);
+    ZLUA_TRY_END(L)
+}
+
 int InstanceReferenceIndex(lua_State* L)
 {
-    return DispatchInstanceIndex<InstanceTarget::ResolveByObjReferenceMethodTarget, MetaTableKind::ReferenceByObj>(L);
+    return TypeRegistryCommon::DispatchReferenceInstanceIndex(L);
 }
 
 int InstanceByValNewIndex(lua_State* L)
@@ -508,12 +895,14 @@ int InstanceByValNewIndex(lua_State* L)
 
 int InstanceByObjNewIndex(lua_State* L)
 {
+    ZLUA_TRY_BEGIN()
     return DispatchInstanceNewIndex<InstanceTarget::ResolveByObjValueTypeMethodTarget, MetaTableKind::ReferenceByObj>(L);
+    ZLUA_TRY_END(L);
 }
 
 int InstanceReferenceNewIndex(lua_State* L)
 {
-    return DispatchInstanceNewIndex<InstanceTarget::ResolveByObjReferenceMethodTarget, MetaTableKind::ReferenceByObj>(L);
+    return TypeRegistryCommon::DispatchReferenceInstanceNewIndex(L);
 }
 
 int StaticNewIndex(lua_State* L)
@@ -528,10 +917,36 @@ void TypeRegistryCommon::AttachByValInstanceMetatable(lua_State* L, Il2CppClass*
 
     LuaStackGuard stackGuard(L);
     const int mtIndex = stackGuard.GetTop();
-    FillInstanceMetatable(L, binding, typeTableIndex, mtIndex, LuaConsts::UdKindByVal, klass->has_references ? StructRegistry::OnReleaseByValUserData : nullptr, tostring,
-                          InstanceByValIndex, InstanceByValNewIndex);
+    const bool hasIndexer = MetaBinding::HasIndexer(binding);
+    FillInstanceMetatable(L, binding, typeTableIndex, mtIndex, LuaConsts::UdKindByVal, klass->has_references ? StructRegistry::OnReleaseByValUserData : nullptr,
+                          tostring != nullptr ? tostring : ByValInstanceToString, InstanceByValIndex, InstanceByValNewIndex, hasIndexer);
+    BindOperatorsToInstanceMetatable(L, binding, mtIndex);
+    BindEnumerablePairs(L, klass, mtIndex);
 #if ZLUA_FAST_METATABLE
+#if defined(ZLUA_FASTMT_V2)
     AttachFastInstanceIndexTables(L, binding, &binding->byvalInstanceMap, FastInstanceKind::StructByVal, mtIndex);
+    if (hasIndexer)
+    {
+        auto getIt = binding->byvalInstanceMap.find("get_Item");
+        if (getIt != binding->byvalInstanceMap.end() && getIt->second.kind == MetaKind::Method)
+        {
+            LuaUtil::PushRef(L, getIt->second.closureRef);
+            lua_rawseti(L, mtIndex, 1);
+        }
+        auto setIt = binding->byvalInstanceMap.find("set_Item");
+        if (setIt != binding->byvalInstanceMap.end() && setIt->second.kind == MetaKind::Method)
+        {
+            LuaUtil::PushRef(L, setIt->second.closureRef);
+            lua_rawseti(L, mtIndex, 2);
+        }
+        FastMetatable::SealMetatableWithKind(L, mtIndex, 2);
+    }
+#else
+    if (!hasIndexer)
+    {
+        AttachFastInstanceIndexTables(L, binding, &binding->byvalInstanceMap, FastInstanceKind::StructByVal, mtIndex);
+    }
+#endif
 #endif
 
     lua_setfield(L, typeTableIndex, LuaConsts::ByValInstanceMt);
@@ -543,10 +958,38 @@ void TypeRegistryCommon::AttachByObjInstanceMetatable(lua_State* L, Il2CppClass*
 
     LuaStackGuard stackGuard(L);
     const int mtIndex = stackGuard.GetTop();
-    FillInstanceMetatable(L, binding, typeTableIndex, mtIndex, LuaConsts::UdKindByObj, ObjectRegistry::OnReleaseObjectUserData, tostring, InstanceByObjIndex,
-                          InstanceByObjNewIndex);
+    const bool hasIndexer = MetaBinding::HasIndexer(binding);
+    FillInstanceMetatable(L, binding, typeTableIndex, mtIndex, LuaConsts::UdKindByObj, ObjectRegistry::OnReleaseObjectUserData,
+                          tostring != nullptr ? tostring : ObjectInstanceToString, InstanceByObjIndex, InstanceByObjNewIndex, hasIndexer);
+    lua_pushcfunction(L, ObjectInstanceEquals);
+    lua_setfield(L, mtIndex, LuaConsts::MetaEq);
+    BindOperatorsToInstanceMetatable(L, binding, mtIndex);
+    BindEnumerablePairs(L, klass, mtIndex);
 #if ZLUA_FAST_METATABLE
+#if defined(ZLUA_FASTMT_V2)
     AttachFastInstanceIndexTables(L, binding, &binding->byobjInstanceMap, FastInstanceKind::StructByObj, mtIndex);
+    if (hasIndexer)
+    {
+        auto getIt = binding->byobjInstanceMap.find("get_Item");
+        if (getIt != binding->byobjInstanceMap.end() && getIt->second.kind == MetaKind::Method)
+        {
+            LuaUtil::PushRef(L, getIt->second.closureRef);
+            lua_rawseti(L, mtIndex, 1);
+        }
+        auto setIt = binding->byobjInstanceMap.find("set_Item");
+        if (setIt != binding->byobjInstanceMap.end() && setIt->second.kind == MetaKind::Method)
+        {
+            LuaUtil::PushRef(L, setIt->second.closureRef);
+            lua_rawseti(L, mtIndex, 2);
+        }
+        FastMetatable::SealMetatableWithKind(L, mtIndex, 2);
+    }
+#else
+    if (!hasIndexer)
+    {
+        AttachFastInstanceIndexTables(L, binding, &binding->byobjInstanceMap, FastInstanceKind::StructByObj, mtIndex);
+    }
+#endif
 #endif
     lua_setfield(L, typeTableIndex, LuaConsts::ByObjInstanceMt);
 }
@@ -557,10 +1000,38 @@ void TypeRegistryCommon::AttachReferenceInstanceMetatable(lua_State* L, Il2CppCl
 
     LuaStackGuard stackGuard(L);
     const int mtIndex = stackGuard.GetTop();
-    FillInstanceMetatable(L, binding, typeTableIndex, mtIndex, LuaConsts::UdKindByObj, ObjectRegistry::OnReleaseObjectUserData, nullptr, InstanceReferenceIndex,
-                          InstanceReferenceNewIndex);
+    const bool hasIndexer = MetaBinding::HasIndexer(binding);
+    FillInstanceMetatable(L, binding, typeTableIndex, mtIndex, LuaConsts::UdKindByObj, ObjectRegistry::OnReleaseObjectUserData,
+                          ObjectInstanceToString, InstanceReferenceIndex, InstanceReferenceNewIndex, hasIndexer);
+    lua_pushcfunction(L, ObjectInstanceEquals);
+    lua_setfield(L, mtIndex, LuaConsts::MetaEq);
+    BindOperatorsToInstanceMetatable(L, binding, mtIndex);
+    BindEnumerablePairs(L, klass, mtIndex);
 #if ZLUA_FAST_METATABLE
+#if defined(ZLUA_FASTMT_V2)
     AttachFastInstanceIndexTables(L, binding, &binding->byobjInstanceMap, FastInstanceKind::ReferenceByObj, mtIndex);
+    if (hasIndexer)
+    {
+        auto getIt = binding->byobjInstanceMap.find("get_Item");
+        if (getIt != binding->byobjInstanceMap.end() && getIt->second.kind == MetaKind::Method)
+        {
+            LuaUtil::PushRef(L, getIt->second.closureRef);
+            lua_rawseti(L, mtIndex, 1);
+        }
+        auto setIt = binding->byobjInstanceMap.find("set_Item");
+        if (setIt != binding->byobjInstanceMap.end() && setIt->second.kind == MetaKind::Method)
+        {
+            LuaUtil::PushRef(L, setIt->second.closureRef);
+            lua_rawseti(L, mtIndex, 2);
+        }
+        FastMetatable::SealMetatableWithKind(L, mtIndex, 2);
+    }
+#else
+    if (!hasIndexer)
+    {
+        AttachFastInstanceIndexTables(L, binding, &binding->byobjInstanceMap, FastInstanceKind::ReferenceByObj, mtIndex);
+    }
+#endif
 #endif
     if (MetadataUtil::IsDelegateClass(klass))
     {
@@ -568,7 +1039,44 @@ void TypeRegistryCommon::AttachReferenceInstanceMetatable(lua_State* L, Il2CppCl
         lua_pushlightuserdata(L, (void*)invokeCtx);
         lua_pushcclosure(L, DelegateInstanceCall, 1);
         lua_setfield(L, mtIndex, LuaConsts::MetaCall);
+
+        lua_pushlightuserdata(L, klass);
+        lua_pushcclosure(L, DelegateInstanceAdd, 1);
+        lua_setfield(L, mtIndex, LuaConsts::MetaAdd);
+
+        lua_pushlightuserdata(L, klass);
+        lua_pushcclosure(L, DelegateInstanceSub, 1);
+        lua_setfield(L, mtIndex, LuaConsts::MetaSub);
     }
+    lua_setfield(L, typeTableIndex, LuaConsts::ByObjInstanceMt);
+}
+
+void TypeRegistryCommon::AttachArrayInstanceMetatable(lua_State* L, Il2CppClass* klass, int typeTableIndex, TypeBinding* binding,
+                                                      lua_CFunction arrayIndex, lua_CFunction arrayNewIndex)
+{
+    lua_newtable(L);
+
+    LuaStackGuard stackGuard(L);
+    const int mtIndex = stackGuard.GetTop();
+    // Arrays use unsealed C __index/__newindex so integer arr[i] / arr[i]=v work seamlessly alongside string members.
+    FillInstanceMetatable(L, binding, typeTableIndex, mtIndex, LuaConsts::UdKindByObj, ObjectRegistry::OnReleaseObjectUserData,
+                          ObjectInstanceToString, arrayIndex, arrayNewIndex, /*forceSlowDispatch*/ true);
+    lua_pushcfunction(L, ObjectInstanceEquals);
+    lua_setfield(L, mtIndex, LuaConsts::MetaEq);
+    BindEnumerablePairs(L, klass, mtIndex);
+#if ZLUA_FAST_METATABLE && defined(ZLUA_FASTMT_V2)
+    if (klass->rank == 1)
+    {
+        AttachFastInstanceIndexTables(L, binding, &binding->byobjInstanceMap, FastInstanceKind::ReferenceByObj, mtIndex);
+        lua_pushlightuserdata(L, binding);
+        lua_pushcclosure(L, arrayIndex, 1);
+        lua_rawseti(L, mtIndex, 1);
+        lua_pushlightuserdata(L, binding);
+        lua_pushcclosure(L, arrayNewIndex, 1);
+        lua_rawseti(L, mtIndex, 2);
+        FastMetatable::SealMetatableWithKind(L, mtIndex, 3);
+    }
+#endif
     lua_setfield(L, typeTableIndex, LuaConsts::ByObjInstanceMt);
 }
 
