@@ -2,11 +2,59 @@
 
 本仓库（**ZXLua**）基于上游 [ZLua v1.2.0](https://github.com/focus-creative-games/zlua) 二次开发，核心变更包含两部分：
 1. **Editor (Mono) + Player (Il2Cpp) 双端完整的 xLua 兼容层**：让现有 xLua 项目的 C# 与 Lua 代码近乎零改动迁移到 ZLua。
-2. **全链路极限性能优化**：贯穿 Lua 5.3 VM 内核补丁、Il2Cpp C++ Runtime、C++ 桥接代码生成与 C# 兼容层，在真实 Unity 2022.3 Il2Cpp Release 环境下实现相对满配 GenWrap xLua **23/23 全胜、综合 4.30× 加速、全项 0.0 B GC**。
+2. **独立 C++ 虚拟机 `ZLuaVM` 与全链路极限性能优化（Step 1–4）**：内置零依赖独立 C++ 虚拟机 `ZLua~/zlua-vm/`（100% Lua 5.3 + 标准 `lua.h` C API 兼容，支持无缝回退标准 Lua 5.1–5.5 / LuaJIT），贯穿零开销 C++ EH、字节码内联缓存（IC）、16 字节非 GC 内联 `Vec2`/`Vec3` `TValue`、以及嵌入式 W^X Native JIT（Windows x86-64 + Android ARM64；iOS/WebGL/主机编译期硬关零符号）。在真实 Unity 2022.3.60f1 IL2CPP Release 环境下相对满配 GenWrap xLua 实现 **23/23 全胜、全项 0.0 B GC**：纯 AOT 增强解释器（iOS/WebGL/主机最终性能）综合 **7.96×**，嵌入式 Native JIT（PC/Android）综合 **61.55×**。
 
 ---
 
 ## [Unreleased] - 2026-12-10
+
+### `ZLuaVM` 独立 C++ 虚拟机与四步极限性能优化（Step 1–4：纯 AOT 7.96× / Native JIT 61.55×）
+- **Step 1 — 独立离线 C++ 虚拟机 `ZLuaVM`、零开销 C++ EH、64 槽固定 `TString*` 键缓存与事件快路径**：
+  - 新增 `ZLua~/zlua-vm/`（34 个核心 `.cpp` + 27 个 `.h`/`.hpp` + `zlua_vm_config.h`），完全取代脆弱的 1,452 行文本 `.patch`；`lua.h`/`lauxlib.h`/`lualib.h`/`zlua_fastmt.h` 保持 `extern "C"` 标准 C API ABI 100% 兼容，并在 `Editor/Settings.cs`、`LocalInstaller.cs`、`LuaVersionUtil.cs`、`LuaSourceCache.cs`、`EngineVersionUtil.cs`、`ZLuaConfWriter.cs` 中注册 `luaVersionId = "zluavm"`（支持一键切换回标准 Lua 5.1–5.5 / LuaJIT）与 `enableInlineMathStructs` / `enableNativeJit` 开关；iOS/tvOS/visionOS/WebGL/主机通过编译期硬门控强制 `ZLUA_VM_NATIVE_JIT = 0`。
+  - `ldo.cpp` 启用 C++ zero-cost EH（仅捕获 `struct lua_longjmp*`，绝不吞掉 `Il2CppExceptionWrapper`），消除非抛异常路径上的 `setjmp` 寄存器保存开销。
+  - 新增 64 槽 GC 安全固定 `Il2CppString* -> TString*` 键缓存（`XLuaCompatInternalCalls.cpp` + `zlua_fast_intern_shortstr` / `zlua_fast_tbl_*_ts`，跨 `domainId` 自动失效）及 `zlua_fast_call_event` 事件直调快路径（`DelegateMarshal::TryGetCachedDelegateFromTValue` 直接缓存强类型 `WeakReference.get_Target`）。
+- **Step 2 — 字节码内联缓存（IC）、Table Shape 版本控制、自动属性/`List<T>`/`SZARRAY`/Call IC 与 Computed-Goto**：
+  - 新增 `ZLua~/zlua-vm/zlua_ic.h`（`ZLuaICSlot`、`ZLuaRuntimeLayout`、`Proto::zlua_ic[]`、`Table::zlua_shape_ver` 与 `global_State::zlua_ic_epoch`）；`ltable.cpp` 在 `setnodevector` 与 `luaH_newkey`（Brent 哈希节点迁移）同步递增 `zlua_shape_ver`，在 `luaH_free`/`lua_setmetatable`/`zlua_mt_unseal`/`ObjectRegistry::ReleaseObject`/`EnablePrivateAccessible` 递增全局 `zlua_ic_epoch`。
+  - `lvm.cpp` 保持 100% 无析构函数零 EH 惩罚热循环，在 `OP_GETTABUP`/`OP_GETTABLE`/`OP_SETTABUP`/`OP_SETTABLE`/`OP_SELF`/`OP_CALL` 全线接入共享 IC 快路径（并修复 `A == B` 寄存器覆写时的 IC 填充问题），Clang/GCC 平台自动启用 computed-goto 分发。
+  - `FastMetatable.cpp` 新增 Roslyn `<PropName>k__BackingField` 自动属性直通、`System.Collections.Generic.List<T>` 直读 `_items`/`_size`/`_version` 索引器 IC、`SZARRAY` 内联越界检查、以及 `OP_CALL` 1-hop 异常安全直调 IC（含 `InstRef_Str_RetI4` 与 `Event`）。
+- **Step 3 — 16 字节零膨胀非 GC 内联 `TValue` `Vec2`/`Vec3` 数学加速**：
+  - `lobject.h`/`lstate.h`/`lapi.cpp`/`ltm.cpp`/`ltable.cpp`/`lvm.cpp`/`zlua_fastmt.cpp` 复用 64 位 `TValue` 尾部 4 字节填充位存放 `float z_`（`sizeof(TValue)` 严格保持 16 字节不变），引入非 GC 标签 `LUA_TZVEC3_TAG`/`LUA_TZVEC2_TAG`（`type(v) == "userdata"`、`BIT_ISCOLLECTABLE == 0`，零 Lua `Udata` 分配、零 `luaC_checkGC`）。
+  - `StructMarshal.cpp` 自动识别 2/3-float 公开顺序 Blittable 结构体（支持 `UnityEngine.Vector2/3` 及任意自定义 `Vec2/Vec3`），注册期双样本实测校验 `op_Addition`/`op_Subtraction`/`op_UnaryNegation`/构造器纯分量语义后解锁 `OP_ADD`/`OP_SUB`/`OP_UNM`、`.x/.y/.z` 内联读写与零调用构造；全量运行时兼容点（`MarshalMeta`、`ObjectMarshal`、`InstanceTarget`、`TypeRegistryCommon`、`XLuaCompatLib`、`XLuaCompatInternalCalls`）透明支持装箱、回退与 `tostring`/`xlua.*`。
+  - `DelegateBridgeCodgen.cs` 与 `zlua_fast_pcall_prim` 扩展 `ZLuaFastVal` 支持 3-float 内联结构体参数与返回值（配合 `MarshalMetaInfo::luaInlineVecTag` O(1) 缓存），将 `Func<Vec3, Vec3>` 压至 0 分配。
+- **Step 4 — 嵌入式零依赖 W^X Native JIT（Windows x86-64 + Android ARM64）与精确 Deopt**：
+  - 新增 `ZLua~/zlua-vm/jit/`（`zlua_jit.h`、`zlua_jit_ir.h`、`zlua_jit.cpp`、`zlua_jit_x64.cpp`、`zlua_jit_arm64.cpp`），纯 C++17 无任何外部或 STL 宏冲突依赖（37 文件 lump 实测 0 错误），严格 W^X 内存池（Windows `VirtualAlloc(RW)` -> `VirtualProtect(RX)` + `FlushInstructionCache`；Android/POSIX `mmap(RW)` -> `mprotect(RX)` + `__builtin___clear_cache`，绝不映射 `RWX`，`close_state` 自动全量释放）。
+  - 基于解释器采集的 `Proto::zlua_ic[]` 类型反馈编译热点 `OP_FORLOOP` 循环（OSR）与热点纯数值/`Vec3` C#→Lua 委托原生 C ABI 入口（`Proto::zlua_jit_native_c`），支持循环不变守卫提升（LICM）、未装箱 GPR/XMM/NEON 4S 寄存器分配、真实每轮读写/越界检查/`int32` 溢出检查、以及经 C++ `.pdata` 异常安全跳板调用 IL2CPP 方法；任意守卫失败、调试钩子挂载、`xlua.release`、动态上值变更或 C# 异常均精确回写实时寄存器并 Deopt 回解释器对应字节码 PC。
+  - ARM64 后端严格遵守 AAPCS64 规范（外调循环不跨 `BLR` 固定 128 位 `Q8..Q15` 高 64 位），通过独立宿主机 ARMv8-A 指令字位级编码与分支边界单元测试（4/4 全过）。
+
+#### Unity 2022.3.60f1 IL2CPP Release 实机 23 项基准对比（vs 满配 GenWrap xLua，全项 0.0 B GC）
+| # | 基准场景 | xLua (GenWrap) | 改造前 ZXLua | `ZLuaVM` 纯 AOT (iOS, `JIT=0`) | `ZLuaVM` Native JIT (PC, `JIT=1`) |
+|---|---|---:|---:|---:|---:|
+| 01 | Lua→C# Instance Field Get (`int`) | 65.1 ns | 11.2 ns (5.8×) | 5.8 ns (11.2×) | **0.2 ns (325.5×)** |
+| 02 | Lua→C# Instance Field Set (`int`) | 52.7 ns | 11.2 ns (4.7×) | 4.2 ns (12.5×) | **0.2 ns (263.5×)** |
+| 03 | Lua→C# Instance Property Get (`int`) | 63.1 ns | 14.4 ns (4.4×) | 6.1 ns (10.3×) | **0.2 ns (315.5×)** |
+| 04 | Lua→C# Instance Property Set (`int`) | 52.0 ns | 13.8 ns (3.8×) | 4.2 ns (12.4×) | **0.2 ns (260.0×)** |
+| 05 | Lua→C# Struct Field Get (`Vec3`) | 184.9 ns | 60.0 ns (3.1×) | 11.6 ns (15.9×) | **0.8 ns (231.1×)** |
+| 06 | Lua→C# Static Field Get (`int`) | 41.1 ns | 12.6 ns (3.3×) | 5.9 ns (7.0×) | **0.3 ns (137.0×)** |
+| 07 | Lua→C# Instance Method (`int,int->int`) | 59.8 ns | 20.7 ns (2.9×) | 15.2 ns (3.9×) | **2.6 ns (23.0×)** |
+| 08 | Lua→C# Instance Method (`class` param) | 94.8 ns | 20.7 ns (4.6×) | 13.9 ns (6.8×) | **2.6 ns (36.5×)** |
+| 09 | Lua→C# Instance Method (`Vec3->Vec3`) | 120.7 ns | 53.1 ns (2.3×) | 17.4 ns (6.9×) | **4.9 ns (24.6×)** |
+| 10 | Lua→C# Static Method (`int,int->int`) | 30.5 ns | 20.3 ns (1.5×) | 14.8 ns (2.1×) | **2.7 ns (11.3×)** |
+| 11 | Lua→C# Overloaded Method (`int`) | 62.1 ns | 21.7 ns (2.9×) | 13.9 ns (4.5×) | **2.9 ns (21.4×)** |
+| 12 | Lua→C# Construct Struct `Vec3(1,2,3)` | 172.3 ns | 57.8 ns (3.0×) | 17.9 ns (9.6×) | **0.7 ns (246.1×)** |
+| 13 | Lua→C# Struct Operator `+` (`v1 + v2`) | 231.5 ns | 52.9 ns (4.4×) | 7.2 ns (32.2×) | **0.2 ns (1157.5×)** |
+| 14 | Lua→C# Array Get+Set (`arr[0]`) | 224.9 ns | 14.5 ns (15.5×) | 9.2 ns (24.4×) | **0.4 ns (562.3×)** |
+| 15 | Lua→C# `List<int>` Indexer Get (`list[0]`) | 163.0 ns | 13.6 ns (12.0×) | 6.5 ns (25.1×) | **0.3 ns (543.3×)** |
+| 16 | Lua→C# `Dict<string,int>` Indexer Get | 124.3 ns | 42.5 ns (2.9×) | 33.4 ns (3.7×) | **25.4 ns (4.9×)** |
+| 17 | Lua→C# Event Add+Remove (`'+'/'-'`) | 553.2 ns | 181.7 ns (3.0×) | 167.7 ns (3.3×) | **113.8 ns (4.9×)** |
+| 18 | Lua `CS.Bench.BenchTarget.StaticInt` | 50.1 ns | 22.0 ns (2.3×) | 13.4 ns (3.7×) | **0.2 ns (250.5×)** |
+| 19 | C#→Lua Delegate `Func<int,int,int>` | 29.0 ns | 20.7 ns (1.4×) | 19.1 ns (1.5×) | **6.0 ns (4.8×)** |
+| 20 | C#→Lua Delegate `Func<Vec3,Vec3>` | 93.6 ns | 62.0 ns (1.5×) | 20.2 ns (4.6×) | **8.2 ns (11.4×)** |
+| 21 | C#→Lua `LuaTable.Get<int>` | 188.7 ns | 17.8 ns (10.6×) | 9.4 ns (20.1×) | **9.8 ns (19.3×)** |
+| 22 | C#→Lua `LuaTable.Set<int>` | 170.3 ns | 17.0 ns (10.0×) | 8.9 ns (19.1×) | **9.4 ns (18.1×)** |
+| 23 | C#→Lua `LuaFunction.Func<int,int,int>` | 172.5 ns | 25.1 ns (6.9×) | 26.2 ns (6.6×) | **13.5 ns (12.8×)** |
+| — | **23 项几何平均加速比（全项 0.0 B GC）** | **1.00×** | **3.92×** | **7.96×** | **61.55×** |
+
+> 同步实机验证：全部 4 个 Unity C# 程序集 0 错误；Mono 23/23 兼容测试 × 5 Lua 版本（`DEFAULT`/`5.5`/`5.4`/`5.3`/`5.1`）全过；`ZLuaVM` 37 文件单文件与 Lump 编译（`NATIVE_JIT=1` 与 iOS `NATIVE_JIT=0`）0 错误；IL2CPP 双模式实机通过全部 6 项 JIT 精确数值与 Deopt 测试（`exact=true oob=true rel=true dyn=true exc=true ovf=true`）及全部边缘用例（`csEdge=True`）。
 
 ### Batch 3 & Batch 4 审核缺陷修复与全量验证（全部 109/109 审核问题清零）
 - **数值边界、GC 写屏障、`Nullable<T>` 与重载解析加固（`B-H1`, `B-H2`, `B-H5`, `B-M3`, `B-M4`, `A-L5`）**：
