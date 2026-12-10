@@ -34,11 +34,19 @@ LUA_API int zlua_fast_call_struct_ctor (lua_State *L);
 LUA_API int zlua_fast_call_event (lua_State *L);
 
 typedef struct ZLuaFastVal {
-  int tag; /* 0=void, 1=i64, 2=f64, 3=bool */
+  int tag; /* 0=void, 1=i64, 2=f64, 3=bool, 4=zvec3 */
   union {
     lua_Integer i;
     lua_Number n;
     int b;
+#if defined(ZLUA_VM) && ZLUA_VM_INLINE_VEC
+    struct {
+      int fullTt;
+      float x;
+      float y;
+      float z;
+    } v3;
+#endif
   } u;
 } ZLuaFastVal;
 
@@ -52,11 +60,19 @@ typedef struct ZLuaFastBlitInfo {
 
 typedef struct ZLuaFastCallResult {
   int status; /* 0=fallback to C closure, 1=handled */
-  int retTag; /* 0=void, 1=i64, 2=f64, 3=bool, 5=blittable_inline */
+  int retTag; /* 0=void, 1=i64, 2=f64, 3=bool, 5=blittable_inline, 6=zvec3, 7=zvec2 */
   union {
     lua_Integer i;
     lua_Number n;
     int b;
+#if defined(ZLUA_VM) && ZLUA_VM_INLINE_VEC
+    struct {
+      int fullTt;
+      float x;
+      float y;
+      float z;
+    } v3;
+#endif
     struct {
       uint8_t buf[96]; /* ByValUserDataHeader + inline payload */
       size_t totalSize;
@@ -137,6 +153,23 @@ LUA_API int zlua_fast_prepare_call (lua_State *L, int errRef, int funcRef, int n
 LUA_API void *zlua_fast_delegate_cache_get (lua_State *L, int cacheRef, int funcIdx, void *delegateClass);
 LUA_API void *zlua_fast_delegate_cache_get_tv (lua_State *L, int cacheRef, const TValue *funcv, void *delegateClass);
 LUA_API const TValue *zlua_tbl_getshortstr (const Table *t, const TString *key);
+
+#if defined(ZLUA_VM) && ZLUA_VM_INLINE_VEC
+#define ZLUA_VTYPE_COMP_ADD     1u
+#define ZLUA_VTYPE_COMP_SUB     2u
+#define ZLUA_VTYPE_COMP_NEG     4u
+#define ZLUA_VTYPE_TRIVIAL_CTOR 8u
+
+LUA_API int zlua_vtype_register (lua_State *L, void *klass, int mtRef, int dims,
+                                 unsigned int flags, char c0, char c1, char c2);
+LUA_API unsigned int zlua_vtype_get_flags (lua_State *L, int fullTt);
+LUA_API void zlua_push_zvec3 (lua_State *L, int fullTt, float x, float y, float z);
+LUA_API void zlua_push_zvec2 (lua_State *L, int fullTt, float x, float y);
+LUA_API int zlua_try_read_zvec (lua_State *L, int idx, const void *expectedKlass, float *outFloats, int *outDims);
+LUA_API int zlua_try_read_zvec_any (lua_State *L, int idx, void **outKlass, float *outFloats, int *outDims);
+LUA_API void *zlua_get_zvec_klass (lua_State *L, int idx);
+LUA_API void *zlua_box_zvec_to_udata (lua_State *L, int idx, const void *hdrTemplate, size_t hdrSize);
+#endif
 
 /* VM helpers: call tagged closures without going through __index / CallInfo. */
 LUA_API void zlua_vm_call_getter (lua_State *L, const TValue *f,

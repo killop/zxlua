@@ -74,6 +74,12 @@ const TValue *luaT_gettmbyobj (lua_State *L, const TValue *o, TMS event) {
       mt = hvalue(o)->metatable;
       break;
     case LUA_TUSERDATA:
+#if defined(ZLUA_VM) && ZLUA_VM_INLINE_VEC
+      if (ttis_zvec(o)) {
+        mt = G(L)->zlua_vtypes[zvec_id(o)].mt;
+        break;
+      }
+#endif
       mt = uvalue(o)->metatable;
       break;
     default:
@@ -90,7 +96,11 @@ const TValue *luaT_gettmbyobj (lua_State *L, const TValue *o, TMS event) {
 const char *luaT_objtypename (lua_State *L, const TValue *o) {
   Table *mt;
   if ((ttistable(o) && (mt = hvalue(o)->metatable) != NULL) ||
-      (ttisfulluserdata(o) && (mt = uvalue(o)->metatable) != NULL)) {
+      (ttisfulluserdata(o) && (mt = uvalue(o)->metatable) != NULL)
+#if defined(ZLUA_VM) && ZLUA_VM_INLINE_VEC
+      || (ttis_zvec(o) && (mt = G(L)->zlua_vtypes[zvec_id(o)].mt) != NULL)
+#endif
+      ) {
     const TValue *name = luaH_getshortstr(mt, luaS_new(L, "__name"));
     if (ttisstring(name))  /* is '__name' a string? */
       return getstr(tsvalue(name));  /* use it as type name */

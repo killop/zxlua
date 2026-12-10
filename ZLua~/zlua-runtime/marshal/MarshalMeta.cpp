@@ -307,6 +307,21 @@ static void CS2LuaMarshalStruct(lua_State* L, void* address, const MarshalMetaIn
 static void Lua2CSMarshalUnityVector2(lua_State* L, int valueIdx, void* address, bool needsWriteBarrierOnWriteReference, const MarshalMetaInfo* ctx)
 {
     (void)needsWriteBarrierOnWriteReference;
+#if defined(ZLUA_VM) && ZLUA_VM_INLINE_VEC
+    {
+        float f[3];
+        int rc = zlua_try_read_zvec(L, valueIdx, ctx->typeKlass, f, nullptr);
+        if (ZLUA_LIKELY(rc == 1))
+        {
+            UnityVector2* out = reinterpret_cast<UnityVector2*>(address);
+            out->x = f[0];
+            out->y = f[1];
+            return;
+        }
+        if (ZLUA_UNLIKELY(rc < 0))
+            LuaException::ThrowFormat("zlua argument mismatch: cannot convert inline struct to %s.%s", ctx->typeKlass->namespaze, ctx->typeKlass->name);
+    }
+#endif
     ByValUserDataHeader* header = StructMarshal::GetByValHeader(L, valueIdx);
     if (header == nullptr)
         LuaException::ThrowFormat("zlua argument mismatch: cannot convert non-by-val userdata to struct: %s.%s", ctx->typeKlass->namespaze, ctx->typeKlass->name);
@@ -324,6 +339,22 @@ static void CS2LuaMarshalUnityVector2(lua_State* L, void* address, const Marshal
 static void Lua2CSMarshalUnityVector3(lua_State* L, int valueIdx, void* address, bool needsWriteBarrierOnWriteReference, const MarshalMetaInfo* ctx)
 {
     (void)needsWriteBarrierOnWriteReference;
+#if defined(ZLUA_VM) && ZLUA_VM_INLINE_VEC
+    {
+        float f[3];
+        int rc = zlua_try_read_zvec(L, valueIdx, ctx->typeKlass, f, nullptr);
+        if (ZLUA_LIKELY(rc == 1))
+        {
+            UnityVector3* out = reinterpret_cast<UnityVector3*>(address);
+            out->x = f[0];
+            out->y = f[1];
+            out->z = f[2];
+            return;
+        }
+        if (ZLUA_UNLIKELY(rc < 0))
+            LuaException::ThrowFormat("zlua argument mismatch: cannot convert inline struct to %s.%s", ctx->typeKlass->namespaze, ctx->typeKlass->name);
+    }
+#endif
     ByValUserDataHeader* header = StructMarshal::GetByValHeader(L, valueIdx);
     if (header == nullptr)
         LuaException::ThrowFormat("zlua argument mismatch: cannot convert non-by-val userdata to struct: %s.%s", ctx->typeKlass->namespaze, ctx->typeKlass->name);
@@ -393,8 +424,13 @@ int MarshalMeta::EnsureByValMetatableRefSlow(lua_State* L, MarshalMetaInfo* meta
 {
     Il2CppClass* klass = GetMetatableKlass(meta);
     IL2CPP_ASSERT(klass != nullptr);
+    if (meta->luaMetatableRefEpoch != s_metatableRefEpoch)
+    {
+        meta->luaByObjRefIndex = LUA_NOREF;
+        meta->luaInlineVecTag = 0;
+        meta->luaMetatableRefEpoch = s_metatableRefEpoch;
+    }
     meta->luaByValRefIndex = MetaTableCache::GetOrCreateByValMetatableRef(L, klass);
-    meta->luaMetatableRefEpoch = s_metatableRefEpoch;
     return meta->luaByValRefIndex;
 }
 
@@ -402,10 +438,25 @@ int MarshalMeta::EnsureByObjMetatableRefSlow(lua_State* L, MarshalMetaInfo* meta
 {
     Il2CppClass* klass = GetMetatableKlass(meta);
     IL2CPP_ASSERT(klass != nullptr);
+    if (meta->luaMetatableRefEpoch != s_metatableRefEpoch)
+    {
+        meta->luaByValRefIndex = LUA_NOREF;
+        meta->luaInlineVecTag = 0;
+        meta->luaMetatableRefEpoch = s_metatableRefEpoch;
+    }
     meta->luaByObjRefIndex = MetaTableCache::GetOrCreateByObjMetatableRef(L, klass);
-    meta->luaMetatableRefEpoch = s_metatableRefEpoch;
     return meta->luaByObjRefIndex;
 }
+
+#if defined(ZLUA_VM) && ZLUA_VM_INLINE_VEC
+int MarshalMeta::EnsureInlineVecTagSlow(lua_State* L, MarshalMetaInfo* meta)
+{
+    const int mtRef = EnsureByValMetatableRef(L, meta);
+    const int tag = StructMarshal::TryGetOrRegisterInlineVecTag(L, meta->typeKlass, mtRef);
+    meta->luaInlineVecTag = (tag > 0) ? tag : -1;
+    return meta->luaInlineVecTag;
+}
+#endif
 
 struct LuaMarshalAsData
 {

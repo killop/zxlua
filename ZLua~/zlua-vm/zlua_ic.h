@@ -65,7 +65,12 @@ typedef enum ZLuaICKind {
   ZLUA_IC_CALL_INST_I4_R4    = 26,
   ZLUA_IC_CALL_STATIC_I4_I4_R4 = 27,
   ZLUA_IC_CALL_INST_V3_RV3   = 28,
-  ZLUA_IC_CALL_CTOR_F3       = 29
+  ZLUA_IC_CALL_CTOR_F3       = 29,
+
+  /* ZLua Step 3 inline non-GC Vec2/Vec3 ICs. */
+  ZLUA_IC_OBJ_FIELD_ZVEC3    = 30,
+  ZLUA_IC_OBJ_FIELD_ZVEC2    = 31,
+  ZLUA_IC_ZVEC_FIELD         = 32
 } ZLuaICKind;
 
 /*
@@ -127,6 +132,14 @@ LUA_API int32_t zlua_rt_call_inst_i4_r4    (lua_State *L, const void *fnPtr, con
                                             void *self, int32_t a0);
 LUA_API int32_t zlua_rt_call_static_i4_i4_r4 (lua_State *L, const void *fnPtr, const void *methodInfo,
                                               int32_t a0, int32_t a1);
+#if ZLUA_VM_INLINE_VEC
+LUA_API void zlua_rt_call_inst_v3_rv3 (lua_State *L, const void *fnPtr, const void *methodInfo,
+                                       void *self, float x, float y, float z,
+                                       float *outX, float *outY, float *outZ);
+LUA_API void zlua_rt_call_ctor_f3 (lua_State *L, const void *fnPtr, const void *methodInfo,
+                                   float x, float y, float z,
+                                   float *outX, float *outY, float *outZ);
+#endif
 
 #if defined(__cplusplus)
 }

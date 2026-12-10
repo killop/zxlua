@@ -56,6 +56,16 @@ class MarshalMeta
         return EnsureByObjMetatableRefSlow(L, mutableMeta);
     }
 
+#if defined(ZLUA_VM) && ZLUA_VM_INLINE_VEC
+    static inline int EnsureInlineVecTag(lua_State* L, const MarshalMetaInfo* meta)
+    {
+        MarshalMetaInfo* mutableMeta = const_cast<MarshalMetaInfo*>(meta);
+        if (ZLUA_LIKELY(mutableMeta->luaInlineVecTag != 0 && mutableMeta->luaMetatableRefEpoch == MetatableRefEpoch()))
+            return mutableMeta->luaInlineVecTag;
+        return EnsureInlineVecTagSlow(L, mutableMeta);
+    }
+#endif
+
     /// Bump metatable-ref epoch so cached luaBy*RefIndex are treated as stale after Reset.
     static void InvalidateStateRefs();
 
@@ -63,5 +73,8 @@ class MarshalMeta
     static int MetatableRefEpoch();
     static int EnsureByValMetatableRefSlow(lua_State* L, MarshalMetaInfo* meta);
     static int EnsureByObjMetatableRefSlow(lua_State* L, MarshalMetaInfo* meta);
+#if defined(ZLUA_VM) && ZLUA_VM_INLINE_VEC
+    static int EnsureInlineVecTagSlow(lua_State* L, MarshalMetaInfo* meta);
+#endif
 };
 } // namespace zlua

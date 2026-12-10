@@ -341,6 +341,10 @@ LUA_API lua_State *lua_newstate (lua_Alloc f, void *ud) {
   g->zlua_ud_pool_count = 0;
 #if defined(ZLUA_VM)
   g->zlua_ic_epoch = 1;
+#if ZLUA_VM_INLINE_VEC
+  g->zlua_vtype_count = 1;
+  memset(g->zlua_vtypes, 0, sizeof(g->zlua_vtypes));
+#endif
 #endif
 #endif
   for (i=0; i < LUA_NUMTAGS; i++) g->mt[i] = NULL;

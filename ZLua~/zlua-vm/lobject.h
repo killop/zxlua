@@ -105,10 +105,17 @@ typedef union Value {
   lua_CFunction f; /* light C functions */
   lua_Integer i;   /* integer numbers */
   lua_Number n;    /* float numbers */
+#if defined(ZLUA_VM) && ZLUA_VM_INLINE_VEC
+  struct { float x; float y; } v2; /* inline 2-float/3-float value type (x, y) */
+#endif
 } Value;
 
 
+#if defined(ZLUA_VM) && ZLUA_VM_INLINE_VEC
+#define TValuefields	Value value_; int tt_; float z_
+#else
 #define TValuefields	Value value_; int tt_
+#endif
 
 
 typedef struct lua_TValue {
@@ -118,7 +125,11 @@ typedef struct lua_TValue {
 
 
 /* macro defining a nil value */
+#if defined(ZLUA_VM) && ZLUA_VM_INLINE_VEC
+#define NILCONSTANT	{NULL}, LUA_TNIL, 0.0f
+#else
 #define NILCONSTANT	{NULL}, LUA_TNIL
+#endif
 
 
 #define val_(o)		((o)->value_)
@@ -158,6 +169,21 @@ typedef struct lua_TValue {
 #define ttisfulluserdata(o)	checktag((o), ctb(LUA_TUSERDATA))
 #define ttisthread(o)		checktag((o), ctb(LUA_TTHREAD))
 #define ttisdeadkey(o)		checktag((o), LUA_TDEADKEY)
+
+#if defined(ZLUA_VM) && ZLUA_VM_INLINE_VEC
+/* Non-collectable inline value-type tags (ttnov == LUA_TUSERDATA, BIT_ISCOLLECTABLE == 0). */
+#define LUA_TZVEC3_TAG		(LUA_TUSERDATA | (1 << 4))
+#define LUA_TZVEC2_TAG		(LUA_TUSERDATA | (2 << 4))
+#define zvec_make_tt(tag, id)	((int)((unsigned int)(tag) | ((unsigned int)(id) << 8)))
+#define zvec_id(o)		((uint16_t)(((unsigned int)rttype(o)) >> 8))
+#define ttis_zvec3(o)		((rttype(o) & 0xFF) == LUA_TZVEC3_TAG)
+#define ttis_zvec2(o)		((rttype(o) & 0xFF) == LUA_TZVEC2_TAG)
+#define ttis_zvec(o)		(ttis_zvec3(o) || ttis_zvec2(o))
+#define setzvec3value(obj, fulltt, vx, vy, vz) \
+  { TValue *io_v=(obj); io_v->value_.v2.x=(vx); io_v->value_.v2.y=(vy); io_v->tt_=(fulltt); io_v->z_=(vz); }
+#define setzvec2value(obj, fulltt, vx, vy) \
+  { TValue *io_v=(obj); io_v->value_.v2.x=(vx); io_v->value_.v2.y=(vy); io_v->tt_=(fulltt); io_v->z_=0.0f; }
+#endif
 
 
 /* Macros to access values */
@@ -257,9 +283,16 @@ typedef struct lua_TValue {
 
 
 
+#if defined(ZLUA_VM) && ZLUA_VM_INLINE_VEC
+#define setobj(L,obj1,obj2) \
+	{ TValue *io1=(obj1); const TValue *io2=(obj2); \
+	  io1->value_ = io2->value_; io1->tt_ = io2->tt_; io1->z_ = io2->z_; \
+	  (void)L; checkliveness(L,io1); }
+#else
 #define setobj(L,obj1,obj2) \
 	{ TValue *io1=(obj1); *io1 = *(obj2); \
 	  (void)L; checkliveness(L,io1); }
+#endif
 
 
 /*
@@ -493,10 +526,17 @@ typedef union TKey {
 
 
 /* copy a value into a key without messing up field 'next' */
+#if defined(ZLUA_VM) && ZLUA_VM_INLINE_VEC
+#define setnodekey(L,key,obj) \
+	{ TKey *k_=(key); const TValue *io_=(obj); \
+	  k_->nk.value_ = io_->value_; k_->nk.tt_ = io_->tt_; k_->nk.z_ = io_->z_; \
+	  (void)L; checkliveness(L,io_); }
+#else
 #define setnodekey(L,key,obj) \
 	{ TKey *k_=(key); const TValue *io_=(obj); \
 	  k_->nk.value_ = io_->value_; k_->nk.tt_ = io_->tt_; \
 	  (void)L; checkliveness(L,io_); }
+#endif
 
 
 typedef struct Node {

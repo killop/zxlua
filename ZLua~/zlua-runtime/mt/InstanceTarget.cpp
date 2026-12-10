@@ -29,6 +29,10 @@ UserDataKind InstanceTarget::GetUserDataKind(lua_State* L, int index)
 {
     if (lua_type(L, index) != LUA_TUSERDATA)
         return UserDataKind::Unknown;
+#if defined(ZLUA_VM) && ZLUA_VM_INLINE_VEC
+    if (zlua_get_zvec_klass(L, index) != nullptr)
+        return UserDataKind::ByVal;
+#endif
     const size_t len = zlua_rawlen(L, index);
     if (len < sizeof(UserDataHeader))
         return UserDataKind::Unknown;
@@ -46,6 +50,10 @@ UserDataInfo InstanceTarget::GetUserDataInfo(lua_State* L, int index)
 {
     if (lua_type(L, index) != LUA_TUSERDATA)
         LuaException::Throw("zlua: full userdata expected");
+#if defined(ZLUA_VM) && ZLUA_VM_INLINE_VEC
+    if (void* rawKlass = zlua_get_zvec_klass(L, index))
+        return UserDataInfo{UserDataKind::ByVal, static_cast<Il2CppClass*>(rawKlass)};
+#endif
     const size_t len = zlua_rawlen(L, index);
     UserDataHeader* header = (UserDataHeader*)lua_touserdata(L, index);
     if (header != nullptr && header->IsByVal() && len >= sizeof(ByValUserDataHeader))
@@ -99,6 +107,19 @@ void* InstanceTarget::ResolveByValMethodTargetChecked(lua_State* L, int index, I
 {
     if (lua_type(L, index) != LUA_TUSERDATA)
         LuaException::Throw("zlua: invalid 'this' target (userdata expected)");
+#if defined(ZLUA_VM) && ZLUA_VM_INLINE_VEC
+    if (ByValUserDataHeader* boxed = StructMarshal::MaterializeInlineVecIfNeeded(L, index))
+    {
+        if (ZLUA_UNLIKELY(expectedKlass != nullptr && boxed->klass != expectedKlass &&
+                          !il2cpp::vm::Class::IsAssignableFrom(expectedKlass, boxed->klass)))
+        {
+            LuaException::ThrowFormat("zlua: invalid 'this' target: expected %s", MetadataUtil::GetTypeFullName(expectedKlass));
+        }
+        if (expectedKlass != nullptr && !MetadataUtil::IsValueTypeClass(expectedKlass))
+            return il2cpp::vm::Object::Box(boxed->klass, boxed->Payload());
+        return boxed->Payload();
+    }
+#endif
     const size_t len = zlua_rawlen(L, index);
     UserDataHeader* rawHdr = reinterpret_cast<UserDataHeader*>(lua_touserdata(L, index));
     if (ZLUA_LIKELY(rawHdr != nullptr && rawHdr->IsByVal() && len >= sizeof(ByValUserDataHeader)))
@@ -172,6 +193,14 @@ void* InstanceTarget::ResolveMethodTargetChecked(lua_State* L, int index, const 
 
 void* InstanceTarget::ResolveByValFieldAddressChecked(lua_State* L, int index, Il2CppClass* ownerKlass, int32_t payloadRelativeOffset)
 {
+#if defined(ZLUA_VM) && ZLUA_VM_INLINE_VEC
+    if (ByValUserDataHeader* boxed = StructMarshal::MaterializeInlineVecIfNeeded(L, index))
+    {
+        if (ZLUA_UNLIKELY(ownerKlass != nullptr && boxed->klass != ownerKlass))
+            LuaException::ThrowFormat("zlua: invalid 'this' target for field on %s", MetadataUtil::GetTypeFullName(ownerKlass));
+        return boxed->Payload() + payloadRelativeOffset;
+    }
+#endif
     ByValUserDataHeader* header = StructMarshal::GetByValHeaderUnchecked(L, index);
     if (ZLUA_UNLIKELY(ownerKlass != nullptr && header->klass != ownerKlass))
         LuaException::ThrowFormat("zlua: invalid 'this' target for field on %s", MetadataUtil::GetTypeFullName(ownerKlass));

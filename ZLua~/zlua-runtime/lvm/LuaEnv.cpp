@@ -252,6 +252,9 @@ void LuaEnv::Shutdown()
     MetaBinding::ShutdownState();
     MarshalMeta::InvalidateStateRefs();
     OpaqueValueMarshal::ShutdownState();
+#if defined(ZLUA_VM) && ZLUA_VM_INLINE_VEC
+    StructMarshal::ShutdownState();
+#endif
     g_errorHandlerRef = LUA_NOREF;
     StructRegistry::Shutdown(nullptr);
     StringMarshal::ClearScratch();

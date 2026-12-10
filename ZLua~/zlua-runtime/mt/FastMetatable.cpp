@@ -369,6 +369,15 @@ extern "C" LUA_API int zlua_fast_direct_get(lua_State* L, const void* rawCtx, vo
         if (ZLUA_UNLIKELY(mtRef <= 0))
             return 0;
         const void* fieldPtr = reinterpret_cast<const uint8_t*>(o) + ctx->directOffset;
+#if defined(ZLUA_VM) && ZLUA_VM_INLINE_VEC
+        const int fullTt = StructMarshal::TryGetOrRegisterInlineVecTag(L, ctx->directStructKlass, mtRef);
+        if (fullTt > 0)
+        {
+            outBlit->payload = fieldPtr;
+            outBlit->mtRef = fullTt;
+            return ((fullTt & 0xFF) == LUA_TZVEC3_TAG) ? 6 : 7;
+        }
+#endif
 #if defined(ZLUA_FASTMT_V3)
         static_assert(sizeof(ByValUserDataHeader) <= sizeof(outBlit->hdr), "ByValUserDataHeader exceeds ZLuaFastBlitInfo::hdr");
         ByValUserDataHeader* hdr = reinterpret_cast<ByValUserDataHeader*>(outBlit->hdr);
@@ -972,6 +981,53 @@ static inline const uint8_t* ExtractBlittablePayload(const TValue& a, Il2CppClas
     return hdr->InlinePayload();
 }
 
+static inline bool ExtractBlitF2(lua_State* L, const TValue& a, Il2CppClass* expectedKlass, BlitF2& out)
+{
+#if defined(ZLUA_VM) && ZLUA_VM_INLINE_VEC
+    if (ttis_zvec2(&a))
+    {
+        uint16_t vid = zvec_id(&a);
+        if (ZLUA_LIKELY(vid > 0 && vid < G(L)->zlua_vtype_count && G(L)->zlua_vtypes[vid].klass == expectedKlass))
+        {
+            out.a = a.value_.v2.x;
+            out.b = a.value_.v2.y;
+            return true;
+        }
+        return false;
+    }
+#endif
+    (void)L;
+    const uint8_t* p = ExtractBlittablePayload(a, expectedKlass, sizeof(BlitF2));
+    if (ZLUA_UNLIKELY(p == nullptr))
+        return false;
+    out = *reinterpret_cast<const BlitF2*>(p);
+    return true;
+}
+
+static inline bool ExtractBlitF3(lua_State* L, const TValue& a, Il2CppClass* expectedKlass, BlitF3& out)
+{
+#if defined(ZLUA_VM) && ZLUA_VM_INLINE_VEC
+    if (ttis_zvec3(&a))
+    {
+        uint16_t vid = zvec_id(&a);
+        if (ZLUA_LIKELY(vid > 0 && vid < G(L)->zlua_vtype_count && G(L)->zlua_vtypes[vid].klass == expectedKlass))
+        {
+            out.a = a.value_.v2.x;
+            out.b = a.value_.v2.y;
+            out.c = a.z_;
+            return true;
+        }
+        return false;
+    }
+#endif
+    (void)L;
+    const uint8_t* p = ExtractBlittablePayload(a, expectedKlass, sizeof(BlitF3));
+    if (ZLUA_UNLIKELY(p == nullptr))
+        return false;
+    out = *reinterpret_cast<const BlitF3*>(p);
+    return true;
+}
+
 static inline bool CanExtractStringArg(const TValue& a)
 {
     if (ZLUA_LIKELY(ttisshrstring(&a)))
@@ -996,8 +1052,26 @@ static inline Il2CppString* ExtractStringArgInTry(const TValue& a)
     return nullptr;
 }
 
-static inline void PackBlittableResult(ZLuaFastCallResult* outRes, Il2CppClass* klass, int mtRef, const void* payload, size_t payloadSize)
+static inline void PackBlittableResult(lua_State* L, ZLuaFastCallResult* outRes, Il2CppClass* klass, int mtRef, const void* payload, size_t payloadSize)
 {
+#if defined(ZLUA_VM) && ZLUA_VM_INLINE_VEC
+    if (payloadSize == 12 || payloadSize == 8)
+    {
+        const int fullTt = zlua::StructMarshal::TryGetOrRegisterInlineVecTag(L, klass, mtRef);
+        if (fullTt > 0)
+        {
+            const float* fp = reinterpret_cast<const float*>(payload);
+            outRes->u.v3.fullTt = fullTt;
+            outRes->u.v3.x = fp[0];
+            outRes->u.v3.y = fp[1];
+            outRes->u.v3.z = (payloadSize == 12) ? fp[2] : 0.0f;
+            outRes->retTag = (payloadSize == 12) ? 6 : 7;
+            outRes->status = 1;
+            return;
+        }
+    }
+#endif
+    (void)L;
     static_assert(sizeof(zlua::ByValUserDataHeader) + 64 <= sizeof(outRes->u.blit.buf), "Blit buf too small");
     zlua::ByValUserDataHeader* hdr = reinterpret_cast<zlua::ByValUserDataHeader*>(outRes->u.blit.buf);
     hdr->header.Init(zlua::UserDataKind::ByVal);
@@ -1125,35 +1199,48 @@ static void InvokeFastMethodCtx(lua_State* L, const zlua::MethodMarshalCtx* ctx,
     case FastCallSig::Static_F4S_F4S_RetF4S:
     {
         if (ZLUA_UNLIKELY(nargs != 2 || !ctx->method->klass->cctor_finished_or_no_cctor)) return;
-        const size_t expectedSize = (sig == FastCallSig::Static_F3_F3_RetF3) ? sizeof(BlitF3)
-            : (sig == FastCallSig::Static_F2_F2_RetF2 ? sizeof(BlitF2) : sizeof(BlitF4));
-        const uint8_t* p0 = ExtractBlittablePayload(args[0], ctx->fastArg0Klass, expectedSize);
-        const uint8_t* p1 = ExtractBlittablePayload(args[1], ctx->fastArg1Klass, expectedSize);
-        if (ZLUA_UNLIKELY(p0 == nullptr || p1 == nullptr)) return;
         const int mtRef = MarshalMeta::TryGetCachedByValMetatableRef(ctx->retMeta);
         if (ZLUA_UNLIKELY(mtRef <= 0)) return;
+        if (sig == FastCallSig::Static_F3_F3_RetF3)
+        {
+            BlitF3 a0, a1;
+            if (ZLUA_UNLIKELY(!ExtractBlitF3(L, args[0], ctx->fastArg0Klass, a0) || !ExtractBlitF3(L, args[1], ctx->fastArg1Klass, a1))) return;
+            Il2CppException* caught = nullptr;
+            try
+            {
+                StructPayloadCallScope scope;
+                BlitF3 r = reinterpret_cast<BlitF3 (*)(BlitF3, BlitF3, const MethodInfo*)>(ctx->fastFn)(a0, a1, ctx->method);
+                PackBlittableResult(L, outRes, ctx->fastRetKlass, mtRef, &r, sizeof(BlitF3));
+            }
+            catch (Il2CppExceptionWrapper& e) { caught = e.ex; }
+            if (ZLUA_UNLIKELY(caught != nullptr)) { LuaException::CallLuaError(L, caught); return; }
+            return;
+        }
+        if (sig == FastCallSig::Static_F2_F2_RetF2)
+        {
+            BlitF2 a0, a1;
+            if (ZLUA_UNLIKELY(!ExtractBlitF2(L, args[0], ctx->fastArg0Klass, a0) || !ExtractBlitF2(L, args[1], ctx->fastArg1Klass, a1))) return;
+            Il2CppException* caught = nullptr;
+            try
+            {
+                StructPayloadCallScope scope;
+                BlitF2 r = reinterpret_cast<BlitF2 (*)(BlitF2, BlitF2, const MethodInfo*)>(ctx->fastFn)(a0, a1, ctx->method);
+                PackBlittableResult(L, outRes, ctx->fastRetKlass, mtRef, &r, sizeof(BlitF2));
+            }
+            catch (Il2CppExceptionWrapper& e) { caught = e.ex; }
+            if (ZLUA_UNLIKELY(caught != nullptr)) { LuaException::CallLuaError(L, caught); return; }
+            return;
+        }
+        const uint8_t* p0 = ExtractBlittablePayload(args[0], ctx->fastArg0Klass, sizeof(BlitF4));
+        const uint8_t* p1 = ExtractBlittablePayload(args[1], ctx->fastArg1Klass, sizeof(BlitF4));
+        if (ZLUA_UNLIKELY(p0 == nullptr || p1 == nullptr)) return;
         Il2CppException* caught = nullptr;
         try
         {
             StructPayloadCallScope scope;
-            if (sig == FastCallSig::Static_F3_F3_RetF3)
-            {
-                BlitF3 r = reinterpret_cast<BlitF3 (*)(BlitF3, BlitF3, const MethodInfo*)>(ctx->fastFn)(
-                    *reinterpret_cast<const BlitF3*>(p0), *reinterpret_cast<const BlitF3*>(p1), ctx->method);
-                PackBlittableResult(outRes, ctx->fastRetKlass, mtRef, &r, sizeof(BlitF3));
-            }
-            else if (sig == FastCallSig::Static_F2_F2_RetF2)
-            {
-                BlitF2 r = reinterpret_cast<BlitF2 (*)(BlitF2, BlitF2, const MethodInfo*)>(ctx->fastFn)(
-                    *reinterpret_cast<const BlitF2*>(p0), *reinterpret_cast<const BlitF2*>(p1), ctx->method);
-                PackBlittableResult(outRes, ctx->fastRetKlass, mtRef, &r, sizeof(BlitF2));
-            }
-            else
-            {
-                BlitF4 r = reinterpret_cast<BlitF4 (*)(BlitF4, BlitF4, const MethodInfo*)>(ctx->fastFn)(
-                    *reinterpret_cast<const BlitF4*>(p0), *reinterpret_cast<const BlitF4*>(p1), ctx->method);
-                PackBlittableResult(outRes, ctx->fastRetKlass, mtRef, &r, sizeof(BlitF4));
-            }
+            BlitF4 r = reinterpret_cast<BlitF4 (*)(BlitF4, BlitF4, const MethodInfo*)>(ctx->fastFn)(
+                *reinterpret_cast<const BlitF4*>(p0), *reinterpret_cast<const BlitF4*>(p1), ctx->method);
+            PackBlittableResult(L, outRes, ctx->fastRetKlass, mtRef, &r, sizeof(BlitF4));
         }
         catch (Il2CppExceptionWrapper& e) { caught = e.ex; }
         if (ZLUA_UNLIKELY(caught != nullptr)) { LuaException::CallLuaError(L, caught); return; }
@@ -1395,37 +1482,50 @@ static void InvokeFastMethodCtx(lua_State* L, const zlua::MethodMarshalCtx* ctx,
         if (ZLUA_UNLIKELY(nargs != 2)) return;
         Il2CppObject* self = ExtractRefSelf(args[0], ctx->method->klass);
         if (ZLUA_UNLIKELY(self == nullptr)) return;
-        const size_t expectedSize = (sig == FastCallSig::InstRef_F3_RetF3) ? sizeof(BlitF3)
-            : (sig == FastCallSig::InstRef_F2_RetF2 ? sizeof(BlitF2) : sizeof(BlitF4));
-        const uint8_t* p0 = ExtractBlittablePayload(args[1], ctx->fastArg0Klass, expectedSize);
-        if (ZLUA_UNLIKELY(p0 == nullptr)) return;
         const int mtRef = MarshalMeta::TryGetCachedByValMetatableRef(ctx->retMeta);
         if (ZLUA_UNLIKELY(mtRef <= 0)) return;
         const MethodInfo* m;
         Il2CppMethodPointer fn;
         if (ZLUA_UNLIKELY(!ResolveVirtualIfNeeded(self, ctx, m, fn))) return;
+        if (sig == FastCallSig::InstRef_F3_RetF3)
+        {
+            BlitF3 a0;
+            if (ZLUA_UNLIKELY(!ExtractBlitF3(L, args[1], ctx->fastArg0Klass, a0))) return;
+            Il2CppException* caught = nullptr;
+            try
+            {
+                StructPayloadCallScope scope;
+                BlitF3 r = reinterpret_cast<BlitF3 (*)(void*, BlitF3, const MethodInfo*)>(fn)(self, a0, m);
+                PackBlittableResult(L, outRes, ctx->fastRetKlass, mtRef, &r, sizeof(BlitF3));
+            }
+            catch (Il2CppExceptionWrapper& e) { caught = e.ex; }
+            if (ZLUA_UNLIKELY(caught != nullptr)) { LuaException::CallLuaError(L, caught); return; }
+            return;
+        }
+        if (sig == FastCallSig::InstRef_F2_RetF2)
+        {
+            BlitF2 a0;
+            if (ZLUA_UNLIKELY(!ExtractBlitF2(L, args[1], ctx->fastArg0Klass, a0))) return;
+            Il2CppException* caught = nullptr;
+            try
+            {
+                StructPayloadCallScope scope;
+                BlitF2 r = reinterpret_cast<BlitF2 (*)(void*, BlitF2, const MethodInfo*)>(fn)(self, a0, m);
+                PackBlittableResult(L, outRes, ctx->fastRetKlass, mtRef, &r, sizeof(BlitF2));
+            }
+            catch (Il2CppExceptionWrapper& e) { caught = e.ex; }
+            if (ZLUA_UNLIKELY(caught != nullptr)) { LuaException::CallLuaError(L, caught); return; }
+            return;
+        }
+        const uint8_t* p0 = ExtractBlittablePayload(args[1], ctx->fastArg0Klass, sizeof(BlitF4));
+        if (ZLUA_UNLIKELY(p0 == nullptr)) return;
         Il2CppException* caught = nullptr;
         try
         {
             StructPayloadCallScope scope;
-            if (sig == FastCallSig::InstRef_F3_RetF3)
-            {
-                BlitF3 r = reinterpret_cast<BlitF3 (*)(void*, BlitF3, const MethodInfo*)>(fn)(
-                    self, *reinterpret_cast<const BlitF3*>(p0), m);
-                PackBlittableResult(outRes, ctx->fastRetKlass, mtRef, &r, sizeof(BlitF3));
-            }
-            else if (sig == FastCallSig::InstRef_F2_RetF2)
-            {
-                BlitF2 r = reinterpret_cast<BlitF2 (*)(void*, BlitF2, const MethodInfo*)>(fn)(
-                    self, *reinterpret_cast<const BlitF2*>(p0), m);
-                PackBlittableResult(outRes, ctx->fastRetKlass, mtRef, &r, sizeof(BlitF2));
-            }
-            else
-            {
-                BlitF4 r = reinterpret_cast<BlitF4 (*)(void*, BlitF4, const MethodInfo*)>(fn)(
-                    self, *reinterpret_cast<const BlitF4*>(p0), m);
-                PackBlittableResult(outRes, ctx->fastRetKlass, mtRef, &r, sizeof(BlitF4));
-            }
+            BlitF4 r = reinterpret_cast<BlitF4 (*)(void*, BlitF4, const MethodInfo*)>(fn)(
+                self, *reinterpret_cast<const BlitF4*>(p0), m);
+            PackBlittableResult(L, outRes, ctx->fastRetKlass, mtRef, &r, sizeof(BlitF4));
         }
         catch (Il2CppExceptionWrapper& e) { caught = e.ex; }
         if (ZLUA_UNLIKELY(caught != nullptr)) { LuaException::CallLuaError(L, caught); return; }
@@ -1507,6 +1607,23 @@ extern "C" LUA_API void zlua_fast_invoke_method(lua_State* L, int callKind, cons
         }
         catch (Il2CppExceptionWrapper& e) { caught = e.ex; }
         if (ZLUA_UNLIKELY(caught != nullptr)) { LuaException::CallLuaError(L, caught); return; }
+#if defined(ZLUA_VM) && ZLUA_VM_INLINE_VEC
+        if (binding->fastStructPayloadSize == 12 || binding->fastStructPayloadSize == 8)
+        {
+            const int fullTt = StructMarshal::TryGetOrRegisterInlineVecTag(L, binding->klass, binding->byValMetatableRef);
+            if (fullTt > 0)
+            {
+                const float* fp = reinterpret_cast<const float*>(payload);
+                outRes->u.v3.fullTt = fullTt;
+                outRes->u.v3.x = fp[0];
+                outRes->u.v3.y = fp[1];
+                outRes->u.v3.z = (binding->fastStructPayloadSize == 12) ? fp[2] : 0.0f;
+                outRes->retTag = (binding->fastStructPayloadSize == 12) ? 6 : 7;
+                outRes->status = 1;
+                return;
+            }
+        }
+#endif
         outRes->u.blit.totalSize = sizeof(ByValUserDataHeader) + binding->fastStructPayloadSize;
         outRes->u.blit.mtRef = binding->byValMetatableRef;
         outRes->retTag = 5;
@@ -1822,6 +1939,20 @@ extern "C" LUA_API int zlua_rt_populate_get_ic(lua_State* L, const void* mtOrTab
         case FastDirectKind::RefObjFieldBlittableStruct:
             if (fctx->directStructMtRef > 0 && fctx->directStructSize <= 64)
             {
+#if ZLUA_VM_INLINE_VEC
+                const int fullTt = StructMarshal::TryGetOrRegisterInlineVecTag(L, fctx->directStructKlass, fctx->directStructMtRef);
+                if (fullTt > 0)
+                {
+                    outSlot->kind = ((fullTt & 0xFF) == LUA_TZVEC3_TAG) ? ZLUA_IC_OBJ_FIELD_ZVEC3 : ZLUA_IC_OBJ_FIELD_ZVEC2;
+                    outSlot->flags = 1;
+                    outSlot->ptrA = mt;
+                    outSlot->u32A = static_cast<uint32_t>(fctx->directOffset);
+                    outSlot->u32B = static_cast<uint32_t>(fullTt);
+                    outSlot->ptrB = fctx;
+                    outSlot->ptrC = fctx->directStructKlass;
+                    return 1;
+                }
+#endif
                 outSlot->kind = ZLUA_IC_OBJ_FIELD_BLIT;
                 outSlot->flags = 1;
                 outSlot->ptrA = mt;
@@ -1916,6 +2047,23 @@ extern "C" LUA_API int zlua_rt_populate_set_ic(lua_State* L, const void* mtOrTab
         outSlot->kind = ZLUA_IC_OBJ_FIELD_F64; outSlot->flags = 1; outSlot->ptrA = mt; outSlot->u32A = static_cast<uint32_t>(fctx->directOffset); return 1;
     case FastDirectKind::RefObjFieldBool:
         outSlot->kind = ZLUA_IC_OBJ_FIELD_BOOL; outSlot->flags = 1; outSlot->ptrA = mt; outSlot->u32A = static_cast<uint32_t>(fctx->directOffset); return 1;
+#if ZLUA_VM_INLINE_VEC
+    case FastDirectKind::RefObjFieldBlittableStruct:
+        if (fctx->directStructMtRef > 0)
+        {
+            const int fullTt = StructMarshal::TryGetOrRegisterInlineVecTag(L, fctx->directStructKlass, fctx->directStructMtRef);
+            if (fullTt > 0)
+            {
+                outSlot->kind = ((fullTt & 0xFF) == LUA_TZVEC3_TAG) ? ZLUA_IC_OBJ_FIELD_ZVEC3 : ZLUA_IC_OBJ_FIELD_ZVEC2;
+                outSlot->flags = 1;
+                outSlot->ptrA = mt;
+                outSlot->u32A = static_cast<uint32_t>(fctx->directOffset);
+                outSlot->u32B = static_cast<uint32_t>(fullTt);
+                return 1;
+            }
+        }
+        return 0;
+#endif
     default:
         return 0;
     }
@@ -1954,17 +2102,27 @@ extern "C" LUA_API int zlua_rt_populate_call_ic(lua_State* L, const void* rawClo
         if (cl->nupvalues >= 1 && ttislightuserdata(&cl->upvalue[0]))
         {
             const TypeBinding* binding = static_cast<const TypeBinding*>(pvalue(&cl->upvalue[0]));
-            if (binding != nullptr && binding->fastStructCtorSig == 3 && binding->byValMetatableRef > 0 &&
+            if (binding != nullptr && binding->fastStructCtorSig == 3 &&
                 nargs == 4 && binding->klass->cctor_finished_or_no_cctor)
             {
-                outSlot->kind = ZLUA_IC_CALL_CTOR_F3;
-                outSlot->flags = 0;
-                outSlot->ptrB = reinterpret_cast<const void*>(binding->fastStructCtorFn);
-                outSlot->ptrC = binding->fastStructCtorMethod;
-                outSlot->ptrD = binding->klass;
-                outSlot->u32A = binding->fastStructPayloadSize;
-                outSlot->u32B = static_cast<uint32_t>(binding->byValMetatableRef);
-                return 1;
+#if ZLUA_VM_INLINE_VEC
+                const int mtRef = (binding->byValMetatableRef > 0)
+                                      ? binding->byValMetatableRef
+                                      : MetaTableCache::GetOrCreateByValMetatableRef(L, binding->klass);
+                const int fullTt = StructMarshal::TryGetOrRegisterInlineVecTag(L, binding->klass, mtRef);
+                if (fullTt > 0 && (fullTt & 0xFF) == LUA_TZVEC3_TAG)
+                {
+                    outSlot->kind = ZLUA_IC_CALL_CTOR_F3;
+                    outSlot->flags = 0;
+                    outSlot->aux16 = static_cast<uint16_t>(zlua_vtype_get_flags(L, fullTt));
+                    outSlot->ptrB = reinterpret_cast<const void*>(binding->fastStructCtorFn);
+                    outSlot->ptrC = binding->fastStructCtorMethod;
+                    outSlot->ptrD = binding->klass;
+                    outSlot->u32A = binding->fastStructPayloadSize;
+                    outSlot->u32B = static_cast<uint32_t>(fullTt);
+                    return 1;
+                }
+#endif
             }
         }
         return 0;
@@ -2026,20 +2184,26 @@ extern "C" LUA_API int zlua_rt_populate_call_ic(lua_State* L, const void* rawClo
         outSlot->ptrE = uvalue(&args[1])->metatable;
         return 1;
     }
-    if (mctx->fastSig == FastCallSig::InstRef_F3_RetF3 && nargs == 2 && ttisfulluserdata(&args[1]))
+#if ZLUA_VM_INLINE_VEC
+    if (mctx->fastSig == FastCallSig::InstRef_F3_RetF3 && nargs == 2 && ttis_zvec3(&args[1]))
     {
-        const int retMtRef = MarshalMeta::TryGetCachedByValMetatableRef(mctx->retMeta);
-        if (retMtRef <= 0 || ExtractBlittablePayload(args[1], mctx->fastArg0Klass, 12) == nullptr)
+        uint16_t argVid = zvec_id(&args[1]);
+        if (argVid == 0 || argVid >= G(L)->zlua_vtype_count || G(L)->zlua_vtypes[argVid].klass != mctx->fastArg0Klass)
+            return 0;
+        const int retMtRef = MarshalMeta::EnsureByValMetatableRef(L, mctx->retMeta);
+        const int retFullTt = StructMarshal::TryGetOrRegisterInlineVecTag(L, mctx->fastRetKlass, retMtRef);
+        if (retFullTt <= 0 || (retFullTt & 0xFF) != LUA_TZVEC3_TAG)
             return 0;
         outSlot->kind = ZLUA_IC_CALL_INST_V3_RV3;
         outSlot->flags = 0;
         outSlot->ptrB = reinterpret_cast<const void*>(fn);
         outSlot->ptrC = m;
         outSlot->ptrD = selfMt;
-        outSlot->ptrE = uvalue(&args[1])->metatable;
-        outSlot->u32B = static_cast<uint32_t>(retMtRef);
+        outSlot->u32A = static_cast<uint32_t>(rttype(&args[1]));
+        outSlot->u32B = static_cast<uint32_t>(retFullTt);
         return 1;
     }
+#endif
     return 0;
 }
 
@@ -2110,6 +2274,49 @@ extern "C" LUA_API int32_t zlua_rt_call_static_i4_i4_r4(lua_State* L, const void
     if (ZLUA_UNLIKELY(caught != nullptr)) { LuaException::CallLuaError(L, caught); }
     return r;
 }
+
+#if ZLUA_VM_INLINE_VEC
+extern "C" LUA_API void zlua_rt_call_inst_v3_rv3(lua_State* L, const void* fnPtr, const void* methodInfo,
+                                                 void* self, float x, float y, float z,
+                                                 float* outX, float* outY, float* outZ)
+{
+    using namespace zlua;
+    BlitF3 in{ x, y, z };
+    BlitF3 r{ 0.0f, 0.0f, 0.0f };
+    Il2CppException* caught = nullptr;
+    try
+    {
+        StructPayloadCallScope scope;
+        r = reinterpret_cast<BlitF3 (*)(void*, BlitF3, const MethodInfo*)>(fnPtr)(
+            self, in, static_cast<const MethodInfo*>(methodInfo));
+    }
+    catch (Il2CppExceptionWrapper& e) { caught = e.ex; }
+    if (ZLUA_UNLIKELY(caught != nullptr)) { LuaException::CallLuaError(L, caught); return; }
+    *outX = r.a;
+    *outY = r.b;
+    *outZ = r.c;
+}
+
+extern "C" LUA_API void zlua_rt_call_ctor_f3(lua_State* L, const void* fnPtr, const void* methodInfo,
+                                             float x, float y, float z,
+                                             float* outX, float* outY, float* outZ)
+{
+    using namespace zlua;
+    BlitF3 r{ 0.0f, 0.0f, 0.0f };
+    Il2CppException* caught = nullptr;
+    try
+    {
+        StructPayloadCallScope scope;
+        reinterpret_cast<void (*)(void*, float, float, float, const MethodInfo*)>(fnPtr)(
+            &r, x, y, z, static_cast<const MethodInfo*>(methodInfo));
+    }
+    catch (Il2CppExceptionWrapper& e) { caught = e.ex; }
+    if (ZLUA_UNLIKELY(caught != nullptr)) { LuaException::CallLuaError(L, caught); return; }
+    *outX = r.a;
+    *outY = r.b;
+    *outZ = r.c;
+}
+#endif
 #endif /* ZLUA_VM */
 #endif /* ZLUA_FASTMT_V3 */
 #endif /* ZLUA_FASTMT_V2 */

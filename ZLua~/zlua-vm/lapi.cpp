@@ -299,7 +299,11 @@ LUA_API int lua_isstring (lua_State *L, int idx) {
 
 LUA_API int lua_isuserdata (lua_State *L, int idx) {
   const TValue *o = index2addr(L, idx);
+#if defined(ZLUA_VM) && ZLUA_VM_INLINE_VEC
+  return (ttisfulluserdata(o) || ttislightuserdata(o) || ttis_zvec(o));
+#else
   return (ttisfulluserdata(o) || ttislightuserdata(o));
+#endif
 }
 
 
@@ -424,7 +428,11 @@ LUA_API lua_CFunction lua_tocfunction (lua_State *L, int idx) {
 LUA_API void *lua_touserdata (lua_State *L, int idx) {
   StkId o = index2addr(L, idx);
   switch (ttnov(o)) {
-    case LUA_TUSERDATA: return getudatamem(uvalue(o));
+    case LUA_TUSERDATA:
+#if defined(ZLUA_VM) && ZLUA_VM_INLINE_VEC
+      if (ttis_zvec(o)) return NULL;
+#endif
+      return getudatamem(uvalue(o));
     case LUA_TLIGHTUSERDATA: return pvalue(o);
     default: return NULL;
   }
@@ -716,6 +724,12 @@ LUA_API int lua_getmetatable (lua_State *L, int objindex) {
       mt = hvalue(obj)->metatable;
       break;
     case LUA_TUSERDATA:
+#if defined(ZLUA_VM) && ZLUA_VM_INLINE_VEC
+      if (ttis_zvec(obj)) {
+        mt = G(L)->zlua_vtypes[zvec_id(obj)].mt;
+        break;
+      }
+#endif
       mt = uvalue(obj)->metatable;
       break;
     default:
@@ -736,6 +750,14 @@ LUA_API int lua_getuservalue (lua_State *L, int idx) {
   StkId o;
   lua_lock(L);
   o = index2addr(L, idx);
+#if defined(ZLUA_VM) && ZLUA_VM_INLINE_VEC
+  if (ttis_zvec(o)) {
+    setnilvalue(L->top);
+    api_incr_top(L);
+    lua_unlock(L);
+    return LUA_TNIL;
+  }
+#endif
   api_check(L, ttisfulluserdata(o), "full userdata expected");
   getuservalue(L, uvalue(o), L->top);
   api_incr_top(L);
@@ -882,6 +904,10 @@ LUA_API int lua_setmetatable (lua_State *L, int objindex) {
       break;
     }
     case LUA_TUSERDATA: {
+#if defined(ZLUA_VM) && ZLUA_VM_INLINE_VEC
+      if (ttis_zvec(obj))
+        break;
+#endif
       uvalue(obj)->metatable = mt;
       if (mt) {
         luaC_objbarrier(L, uvalue(obj), mt);
@@ -905,6 +931,13 @@ LUA_API void lua_setuservalue (lua_State *L, int idx) {
   lua_lock(L);
   api_checknelems(L, 1);
   o = index2addr(L, idx);
+#if defined(ZLUA_VM) && ZLUA_VM_INLINE_VEC
+  if (ttis_zvec(o)) {
+    L->top--;
+    lua_unlock(L);
+    return;
+  }
+#endif
   api_check(L, ttisfulluserdata(o), "full userdata expected");
   setuservalue(L, uvalue(o), L->top - 1);
   luaC_barrier(L, gcvalue(o), L->top - 1);

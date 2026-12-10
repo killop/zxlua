@@ -108,10 +108,24 @@ int TypeRegistryCommon::ObjectInstanceToString(lua_State* L)
 int TypeRegistryCommon::ByValInstanceToString(lua_State* L)
 {
     ZLUA_TRY_BEGIN()
-    ByValUserDataHeader* header = StructMarshal::GetByValHeader(L, 1);
-    if (header == nullptr || header->klass == nullptr)
-        LuaException::Throw("zlua: expected struct userdata for __tostring");
-    Il2CppObject* boxed = il2cpp::vm::Object::Box(header->klass, header->Payload());
+    Il2CppObject* boxed = nullptr;
+#if defined(ZLUA_VM) && ZLUA_VM_INLINE_VEC
+    {
+        void* rawKlass = nullptr;
+        float f[3];
+        if (zlua_try_read_zvec_any(L, 1, &rawKlass, f, nullptr) && rawKlass != nullptr)
+        {
+            boxed = il2cpp::vm::Object::Box(static_cast<Il2CppClass*>(rawKlass), f);
+        }
+    }
+#endif
+    if (boxed == nullptr)
+    {
+        ByValUserDataHeader* header = StructMarshal::GetByValHeader(L, 1);
+        if (header == nullptr || header->klass == nullptr)
+            LuaException::Throw("zlua: expected struct userdata for __tostring");
+        boxed = il2cpp::vm::Object::Box(header->klass, header->Payload());
+    }
     const MethodInfo* toStringMethod = il2cpp::vm::Object::GetVirtualMethod(boxed, MetadataUtil::GetObjectToStringMethod());
     Il2CppException* ex = nullptr;
     Il2CppObject* str = il2cpp::vm::Runtime::Invoke(toStringMethod, boxed, nullptr, &ex);

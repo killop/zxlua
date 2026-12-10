@@ -222,6 +222,22 @@ Il2CppObject* ObjectMarshal::Pop(lua_State* L, int objIndex, Il2CppClass* klass)
             }
             return il2cpp::vm::Object::Box(byVal->klass, byVal->Payload());
         }
+#if defined(ZLUA_VM) && ZLUA_VM_INLINE_VEC
+        {
+            void* rawKlass = nullptr;
+            float f[3];
+            if (zlua_try_read_zvec_any(L, objIndex, &rawKlass, f, nullptr))
+            {
+                Il2CppClass* vKlass = static_cast<Il2CppClass*>(rawKlass);
+                if (!il2cpp::vm::Class::IsAssignableFrom(klass, vKlass))
+                {
+                    LuaException::ThrowFormat("zlua argument mismatch: struct %s.%s is not assignable to %s.%s",
+                                              vKlass->namespaze, vKlass->name, klass->namespaze, klass->name);
+                }
+                return il2cpp::vm::Object::Box(vKlass, f);
+            }
+        }
+#endif
 
         Il2CppObject* obj = UnwrapRawObjectIfNeeded(ObjectRegistry::Pop(L, objIndex), klass);
         if (obj != nullptr && !il2cpp::vm::Class::IsAssignableFrom(klass, obj->klass))

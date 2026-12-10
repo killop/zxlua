@@ -211,6 +211,14 @@ static Il2CppObject* PopUntypedManaged(lua_State* L, int idx)
         return CreateXLuaWrapperSafe(L, idx, MetadataUtil::CreateXLuaFunction);
     case LUA_TUSERDATA:
     {
+#if defined(ZLUA_VM) && ZLUA_VM_INLINE_VEC
+        {
+            void* rawKlass = nullptr;
+            float f[3];
+            if (zlua_try_read_zvec_any(L, idx, &rawKlass, f, nullptr) && rawKlass != nullptr)
+                return il2cpp::vm::Object::Box(static_cast<Il2CppClass*>(rawKlass), f);
+        }
+#endif
         ByValUserDataHeader* byVal = StructMarshal::GetByValHeader(L, idx);
         if (byVal != nullptr && byVal->klass != nullptr)
             return il2cpp::vm::Object::Box(byVal->klass, byVal->Payload());

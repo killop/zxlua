@@ -25,6 +25,8 @@
 
 #include <math.h>
 #include <limits.h>
+#include <stdint.h>
+#include <string.h>
 
 #include "lua.h"
 
@@ -130,6 +132,20 @@ static Node *mainposition (const Table *t, const TValue *key) {
       return hashpointer(t, pvalue(key));
     case LUA_TLCF:
       return hashpointer(t, fvalue(key));
+#if defined(ZLUA_VM) && ZLUA_VM_INLINE_VEC
+    case LUA_TZVEC3_TAG:
+    case LUA_TZVEC2_TAG: {
+      uint32_t hx = 0, hy = 0, hz = 0;
+      float fx = (key->value_.v2.x == 0.0f) ? 0.0f : key->value_.v2.x;
+      float fy = (key->value_.v2.y == 0.0f) ? 0.0f : key->value_.v2.y;
+      float fz = (ttis_zvec3(key) && key->z_ != 0.0f) ? key->z_ : 0.0f;
+      memcpy(&hx, &fx, sizeof(hx));
+      memcpy(&hy, &fy, sizeof(hy));
+      memcpy(&hz, &fz, sizeof(hz));
+      uint32_t h = hx ^ (hy * 2654435761u) ^ (hz * 2246822519u) ^ ((uint32_t)rttype(key) * 3266489917u);
+      return hashmod(t, (int)(h & 0x7FFFFFFFu));
+    }
+#endif
     default:
       lua_assert(!ttisdeadkey(key));
       return hashpointer(t, gcvalue(key));

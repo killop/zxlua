@@ -67,6 +67,12 @@ class StructMarshal
     static void PushNullableValue(lua_State* L, void* dataAddr, Il2CppClass* klass, int metatableRefIndex);
     static void PopNullableValue(lua_State* L, int index, Il2CppClass* klass, void* outDataAddr, bool needsWriteBarrierOnWriteReference = false);
 
+#if defined(ZLUA_VM) && ZLUA_VM_INLINE_VEC
+    static void ShutdownState();
+    static int TryGetOrRegisterInlineVecTag(lua_State* L, Il2CppClass* klass, int metatableRefIndex = LUA_NOREF);
+    static ByValUserDataHeader* MaterializeInlineVecIfNeeded(lua_State* L, int index);
+#endif
+
     static inline ByValUserDataHeader* GetByValHeader(lua_State* L, int index)
     {
         if (ZLUA_UNLIKELY(lua_type(L, index) != LUA_TUSERDATA))

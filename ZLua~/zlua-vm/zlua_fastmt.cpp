@@ -27,6 +27,9 @@
 
 #if ZLUA_FAST_METATABLE
 
+/* Defined in lapi.c - thin wrapper around static index2addr. */
+TValue *zlua_index2value (lua_State *L, int idx);
+
 #if defined(ZLUA_VM)
 ZLuaRuntimeLayout g_zlua_rt_layout = { 0, 0, 0, 0, 0, 0 };
 
@@ -49,10 +52,140 @@ LUA_API void zlua_ic_invalidate_all (lua_State *L) {
       G(L)->zlua_ic_epoch = 1;
   }
 }
-#endif
 
-/* Defined in lapi.c - thin wrapper around static index2addr. */
-TValue *zlua_index2value (lua_State *L, int idx);
+#if ZLUA_VM_INLINE_VEC
+LUA_API int zlua_vtype_register (lua_State *L, void *klass, int mtRef, int dims,
+                                 unsigned int flags, char c0, char c1, char c2) {
+  global_State *g = G(L);
+  Table *reg = hvalue(&g->l_registry);
+  const TValue *mtv = luaH_getint(reg, mtRef);
+  uint16_t id;
+  if (!ttistable(mtv) || (dims != 2 && dims != 3))
+    return 0;
+  /* Reuse existing registration if same klass already registered in this state. */
+  for (id = 1; id < g->zlua_vtype_count; ++id) {
+    if (g->zlua_vtypes[id].klass == klass) {
+      int tag = (g->zlua_vtypes[id].dims == 3) ? LUA_TZVEC3_TAG : LUA_TZVEC2_TAG;
+      return zvec_make_tt(tag, id);
+    }
+  }
+  if (g->zlua_vtype_count >= 128)
+    return 0;
+  id = g->zlua_vtype_count++;
+  g->zlua_vtypes[id].klass = klass;
+  g->zlua_vtypes[id].mt = hvalue(mtv);
+  g->zlua_vtypes[id].mtRef = mtRef;
+  g->zlua_vtypes[id].dims = (uint8_t)dims;
+  g->zlua_vtypes[id].flags = (uint8_t)flags;
+  g->zlua_vtypes[id].fieldChar[0] = (uint8_t)c0;
+  g->zlua_vtypes[id].fieldChar[1] = (uint8_t)c1;
+  g->zlua_vtypes[id].fieldChar[2] = (uint8_t)c2;
+  return zvec_make_tt((dims == 3) ? LUA_TZVEC3_TAG : LUA_TZVEC2_TAG, id);
+}
+
+LUA_API unsigned int zlua_vtype_get_flags (lua_State *L, int fullTt) {
+  uint16_t id = (uint16_t)(((unsigned int)fullTt) >> 8);
+  if (id == 0 || id >= G(L)->zlua_vtype_count)
+    return 0;
+  return G(L)->zlua_vtypes[id].flags;
+}
+
+LUA_API void zlua_push_zvec3 (lua_State *L, int fullTt, float x, float y, float z) {
+  lua_lock(L);
+  luaD_checkstack(L, 1);
+  setzvec3value(L->top, fullTt, x, y, z);
+  L->top++;
+  lua_unlock(L);
+}
+
+LUA_API void zlua_push_zvec2 (lua_State *L, int fullTt, float x, float y) {
+  lua_lock(L);
+  luaD_checkstack(L, 1);
+  setzvec2value(L->top, fullTt, x, y);
+  L->top++;
+  lua_unlock(L);
+}
+
+LUA_API int zlua_try_read_zvec (lua_State *L, int idx, const void *expectedKlass, float *outFloats, int *outDims) {
+  const TValue *o = zlua_index2value(L, idx);
+  if (!ttis_zvec(o))
+    return 0;
+  uint16_t id = zvec_id(o);
+  if (id == 0 || id >= G(L)->zlua_vtype_count)
+    return 0;
+  if (G(L)->zlua_vtypes[id].klass != expectedKlass)
+    return -1;
+  outFloats[0] = o->value_.v2.x;
+  outFloats[1] = o->value_.v2.y;
+  if (G(L)->zlua_vtypes[id].dims == 3)
+    outFloats[2] = o->z_;
+  if (outDims != NULL)
+    *outDims = G(L)->zlua_vtypes[id].dims;
+  return 1;
+}
+
+LUA_API int zlua_try_read_zvec_any (lua_State *L, int idx, void **outKlass, float *outFloats, int *outDims) {
+  const TValue *o = zlua_index2value(L, idx);
+  if (!ttis_zvec(o))
+    return 0;
+  uint16_t id = zvec_id(o);
+  if (id == 0 || id >= G(L)->zlua_vtype_count)
+    return 0;
+  if (outKlass != NULL)
+    *outKlass = G(L)->zlua_vtypes[id].klass;
+  if (outFloats != NULL) {
+    outFloats[0] = o->value_.v2.x;
+    outFloats[1] = o->value_.v2.y;
+    if (G(L)->zlua_vtypes[id].dims == 3)
+      outFloats[2] = o->z_;
+  }
+  if (outDims != NULL)
+    *outDims = G(L)->zlua_vtypes[id].dims;
+  return 1;
+}
+
+LUA_API void *zlua_get_zvec_klass (lua_State *L, int idx) {
+  const TValue *o = zlua_index2value(L, idx);
+  if (!ttis_zvec(o))
+    return NULL;
+  uint16_t id = zvec_id(o);
+  if (id == 0 || id >= G(L)->zlua_vtype_count)
+    return NULL;
+  return G(L)->zlua_vtypes[id].klass;
+}
+
+LUA_API void *zlua_box_zvec_to_udata (lua_State *L, int idx, const void *hdrTemplate, size_t hdrSize) {
+  TValue *o = zlua_index2value(L, idx);
+  if (!ttis_zvec(o))
+    return NULL;
+  uint16_t id = zvec_id(o);
+  if (id == 0 || id >= G(L)->zlua_vtype_count)
+    return NULL;
+  int dims = G(L)->zlua_vtypes[id].dims;
+  Table *mt = G(L)->zlua_vtypes[id].mt;
+  float vals[3];
+  vals[0] = o->value_.v2.x;
+  vals[1] = o->value_.v2.y;
+  vals[2] = o->z_;
+  ptrdiff_t slotOff = savestack(L, o);
+  size_t payloadSize = (size_t)dims * sizeof(float);
+  Udata *u = luaS_newudata(L, hdrSize + payloadSize);
+  char *dst = (char *)getudatamem(u);
+  memcpy(dst, hdrTemplate, hdrSize);
+  memcpy(dst + hdrSize, vals, payloadSize);
+  if (mt != NULL) {
+    u->metatable = mt;
+    luaC_objbarrier(L, u, mt);
+    if (gfasttm(G(L), mt, TM_GC) != NULL)
+      luaC_checkfinalizer(L, obj2gco(u), mt);
+  }
+  o = restorestack(L, slotOff);
+  setuvalue(L, o, u);
+  luaC_checkGC(L);
+  return getudatamem(u);
+}
+#endif
+#endif
 
 LUA_API void zlua_mt_seal_kind (lua_State *L, int mtIndex, int kind) {
   Table *mt;
@@ -540,6 +673,9 @@ LUA_API int zlua_fast_pcall_prim (lua_State *L, int errRef, int funcRef,
     int t = args[i].tag;
     if (t == 1) { setivalue(base + 2 + i, args[i].u.i); }
     else if (t == 2) { setfltvalue(base + 2 + i, args[i].u.n); }
+#if defined(ZLUA_VM) && ZLUA_VM_INLINE_VEC
+    else if (t == 4) { setzvec3value(base + 2 + i, args[i].u.v3.fullTt, args[i].u.v3.x, args[i].u.v3.y, args[i].u.v3.z); }
+#endif
     else { setbvalue(base + 2 + i, args[i].u.b); }
   }
   L->top = base + 2 + nargs;
@@ -601,6 +737,17 @@ LUA_API int zlua_fast_pcall_prim (lua_State *L, int errRef, int funcRef,
         }
       }
     }
+#if defined(ZLUA_VM) && ZLUA_VM_INLINE_VEC
+    else if (expectedRetTag == 6) {
+      if (rttype(rv) == outRet->u.v3.fullTt) {
+        outRet->u.v3.x = rv->value_.v2.x;
+        outRet->u.v3.y = rv->value_.v2.y;
+        outRet->u.v3.z = rv->z_;
+        L->top = base;
+        return LUA_OK;
+      }
+    }
+#endif
   }
   return -1;
 }
@@ -735,6 +882,10 @@ LUA_API int zlua_vm_try_fast_call (lua_State *L, const CClosure *cl, StkId func,
       if (callRes.retTag == 1) { setivalue(func, callRes.u.i); }
       else if (callRes.retTag == 2) { setfltvalue(func, callRes.u.n); }
       else if (callRes.retTag == 3) { setbvalue(func, callRes.u.b); }
+#if defined(ZLUA_VM) && ZLUA_VM_INLINE_VEC
+      else if (callRes.retTag == 6) { setzvec3value(func, callRes.u.v3.fullTt, callRes.u.v3.x, callRes.u.v3.y, callRes.u.v3.z); }
+      else if (callRes.retTag == 7) { setzvec2value(func, callRes.u.v3.fullTt, callRes.u.v3.x, callRes.u.v3.y); }
+#endif
     }
     for (i = nret; i < nresults; i++)
       setnilvalue(func + i);
@@ -774,6 +925,20 @@ LUA_API void zlua_vm_call_getter (lua_State *L, const TValue *f,
         luaC_checkGC(L);
         return;
       }
+#if defined(ZLUA_VM) && ZLUA_VM_INLINE_VEC
+      if (rc == 6) {
+        const float *fp = (const float *)outBlit.payload;
+        res = restorestack(L, result);
+        setzvec3value(res, outBlit.mtRef, fp[0], fp[1], fp[2]);
+        return;
+      }
+      if (rc == 7) {
+        const float *fp = (const float *)outBlit.payload;
+        res = restorestack(L, result);
+        setzvec2value(res, outBlit.mtRef, fp[0], fp[1]);
+        return;
+      }
+#endif
       if (rc == 4) { res = restorestack(L, result); setobjs2s(L, res, --L->top); return; }
     }
   }

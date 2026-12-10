@@ -154,6 +154,22 @@ static int XLuaCast(lua_State* L)
         ObjectMarshal::Push(L, boxed, targetKlass);
         return 1;
     }
+#if defined(ZLUA_VM) && ZLUA_VM_INLINE_VEC
+    {
+        void* rawKlass = nullptr;
+        float f[3];
+        if (zlua_try_read_zvec_any(L, 1, &rawKlass, f, nullptr) && rawKlass != nullptr)
+        {
+            Il2CppClass* vKlass = static_cast<Il2CppClass*>(rawKlass);
+            if (il2cpp::vm::Class::IsAssignableFrom(targetKlass, vKlass))
+            {
+                Il2CppObject* boxed = il2cpp::vm::Object::Box(vKlass, f);
+                ObjectMarshal::Push(L, boxed, targetKlass);
+                return 1;
+            }
+        }
+    }
+#endif
 
     LuaException::ThrowFormat("xlua.cast failed: cannot cast argument #1 to %s", MetadataUtil::GetTypeFullName(targetKlass));
     return 0;
@@ -168,7 +184,13 @@ static int XLuaStructClone(lua_State* L)
         lua_pushnil(L);
         return 1;
     }
-
+#if defined(ZLUA_VM) && ZLUA_VM_INLINE_VEC
+    if (zlua_get_zvec_klass(L, 1) != nullptr)
+    {
+        lua_pushvalue(L, 1);
+        return 1;
+    }
+#endif
     ByValUserDataHeader* header = StructMarshal::GetByValHeader(L, 1);
     if (header == nullptr || header->klass == nullptr)
         LuaException::Throw("xlua.structclone: invalid c# struct!");
@@ -225,6 +247,9 @@ static int XLuaAccess(lua_State* L)
     }
     else if (firstType == LUA_TUSERDATA)
     {
+#if defined(ZLUA_VM) && ZLUA_VM_INLINE_VEC
+        StructMarshal::MaterializeInlineVecIfNeeded(L, 1);
+#endif
         ByValUserDataHeader* byVal = StructMarshal::GetByValHeader(L, 1);
         if (byVal != nullptr)
         {
@@ -621,6 +646,14 @@ static int XLuaType(lua_State* L)
     const int t = lua_type(L, 1);
     if (t == LUA_TUSERDATA)
     {
+#if defined(ZLUA_VM) && ZLUA_VM_INLINE_VEC
+        if (void* rawKlass = zlua_get_zvec_klass(L, 1))
+        {
+            std::string name = MetadataUtil::GetLuaFullName(static_cast<Il2CppClass*>(rawKlass));
+            lua_pushlstring(L, name.c_str(), name.size());
+            return 1;
+        }
+#endif
         ByValUserDataHeader* byVal = StructMarshal::GetByValHeader(L, 1);
         if (byVal != nullptr && byVal->klass != nullptr)
         {

@@ -80,6 +80,8 @@ struct MarshalMetaInfo
     int luaByObjRefIndex;
     /// Matches MarshalMeta metatable-ref epoch when luaBy*RefIndex are valid for the current lua_State.
     int luaMetatableRefEpoch;
+    /// Cached ZLuaVM inline Vec2/Vec3 fullTt (>0 = tag, -1 = ineligible, 0 = unchecked; invalidated with epoch).
+    int luaInlineVecTag;
     uint16_t stackSlots; // Default/Table/... = 1; UnpackedValues = memberCount
     uint16_t memberCount;
     bool passByValue;

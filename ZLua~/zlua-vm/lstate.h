@@ -174,6 +174,17 @@ typedef struct global_State {
   unsigned int zlua_ud_pool_count;
 #if defined(ZLUA_VM)
   uint32_t zlua_ic_epoch;      /* global IC invalidation epoch (starts at 1) */
+#if ZLUA_VM_INLINE_VEC
+  uint16_t zlua_vtype_count;   /* next free inline vtype ID (starts at 1) */
+  struct ZLuaInlineVecType {
+    void *klass;
+    struct Table *mt;
+    int mtRef;
+    uint8_t dims;              /* 2 or 3 */
+    uint8_t flags;             /* bit0=COMP_ADD, bit1=COMP_SUB, bit2=COMP_NEG, bit3=TRIVIAL_CTOR */
+    uint8_t fieldChar[3];      /* e.g. 'x','y','z' */
+  } zlua_vtypes[128];
+#endif
 #endif
 #endif
 } global_State;

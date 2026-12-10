@@ -43,6 +43,10 @@ class InstanceTarget
 
     static inline void* ResolveByValMethodTarget(lua_State* L, int index)
     {
+#if defined(ZLUA_VM) && ZLUA_VM_INLINE_VEC
+        if (ByValUserDataHeader* boxed = StructMarshal::MaterializeInlineVecIfNeeded(L, index))
+            return boxed->Payload();
+#endif
         ByValUserDataHeader* header = StructMarshal::GetByValHeaderUnchecked(L, index);
         IL2CPP_ASSERT(header != nullptr);
         return header->Payload();
@@ -57,6 +61,12 @@ class InstanceTarget
 
     static inline Il2CppObject* ResolveBoxedByValMethodTarget(lua_State* L, int index)
     {
+#if defined(ZLUA_VM) && ZLUA_VM_INLINE_VEC
+        void* rawKlass = nullptr;
+        float f[3];
+        if (zlua_try_read_zvec_any(L, index, &rawKlass, f, nullptr) && rawKlass != nullptr)
+            return il2cpp::vm::Object::Box(static_cast<Il2CppClass*>(rawKlass), f);
+#endif
         ByValUserDataHeader* header = StructMarshal::GetByValHeaderUnchecked(L, index);
         IL2CPP_ASSERT(header != nullptr);
         return il2cpp::vm::Object::Box(header->klass, header->Payload());
@@ -87,6 +97,10 @@ class InstanceTarget
 
     static inline void* ResolveByValFieldAddress(lua_State* L, int index, int32_t payloadRelativeOffset)
     {
+#if defined(ZLUA_VM) && ZLUA_VM_INLINE_VEC
+        if (ByValUserDataHeader* boxed = StructMarshal::MaterializeInlineVecIfNeeded(L, index))
+            return boxed->Payload() + payloadRelativeOffset;
+#endif
         ByValUserDataHeader* header = StructMarshal::GetByValHeaderUnchecked(L, index);
         return header->Payload() + payloadRelativeOffset;
     }

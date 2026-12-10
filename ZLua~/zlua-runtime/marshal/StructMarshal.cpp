@@ -18,7 +18,10 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
 
+#include <cmath>
+#include <cstring>
 #include <string>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
@@ -42,6 +45,252 @@
 
 namespace zlua
 {
+
+#if defined(ZLUA_VM) && ZLUA_VM_INLINE_VEC
+static std::unordered_map<Il2CppClass*, int> s_inlineVecTags;
+
+struct ProbeVec2 { float x, y; };
+struct ProbeVec3 { float x, y, z; };
+
+static inline bool FloatExactEq(float a, float b)
+{
+    return a == b && std::signbit(a) == std::signbit(b);
+}
+
+static unsigned int ProbeInlineVecFlags(Il2CppClass* klass, int dims)
+{
+    if (!klass->cctor_finished_or_no_cctor)
+        il2cpp::vm::Runtime::ClassInit(klass);
+    unsigned int flags = 0;
+    void* iter = nullptr;
+    while (const MethodInfo* m = il2cpp::vm::Class::GetMethods(klass, &iter))
+    {
+        if (m->name == nullptr || !ZLuaCanDirectCallMethodPointer(m))
+            continue;
+        if (MetadataUtil::IsStaticMethod(m))
+        {
+            if (m->parameters_count == 2 &&
+                il2cpp::vm::Class::FromIl2CppType(m->parameters[0]) == klass &&
+                il2cpp::vm::Class::FromIl2CppType(m->parameters[1]) == klass &&
+                il2cpp::vm::Class::FromIl2CppType(m->return_type) == klass)
+            {
+                const bool isAdd = std::strcmp(m->name, "op_Addition") == 0;
+                const bool isSub = !isAdd && std::strcmp(m->name, "op_Subtraction") == 0;
+                if (isAdd || isSub)
+                {
+                    try
+                    {
+                        if (dims == 3)
+                        {
+                            typedef ProbeVec3 (*FnBin3)(ProbeVec3, ProbeVec3, const MethodInfo*);
+                            FnBin3 fn = reinterpret_cast<FnBin3>(m->methodPointer);
+                            ProbeVec3 a1{ 1.5f, -2.25f, 3.75f }, b1{ 4.25f, 5.5f, -6.125f };
+                            ProbeVec3 a2{ 0.5f, 1.0f, -1.5f }, b2{ -2.0f, 3.0f, 4.0f };
+                            ProbeVec3 r1 = fn(a1, b1, m);
+                            ProbeVec3 r2 = fn(a2, b2, m);
+                            if (isAdd &&
+                                FloatExactEq(r1.x, a1.x + b1.x) && FloatExactEq(r1.y, a1.y + b1.y) && FloatExactEq(r1.z, a1.z + b1.z) &&
+                                FloatExactEq(r2.x, a2.x + b2.x) && FloatExactEq(r2.y, a2.y + b2.y) && FloatExactEq(r2.z, a2.z + b2.z))
+                                flags |= ZLUA_VTYPE_COMP_ADD;
+                            else if (isSub &&
+                                     FloatExactEq(r1.x, a1.x - b1.x) && FloatExactEq(r1.y, a1.y - b1.y) && FloatExactEq(r1.z, a1.z - b1.z) &&
+                                     FloatExactEq(r2.x, a2.x - b2.x) && FloatExactEq(r2.y, a2.y - b2.y) && FloatExactEq(r2.z, a2.z - b2.z))
+                                flags |= ZLUA_VTYPE_COMP_SUB;
+                        }
+                        else
+                        {
+                            typedef ProbeVec2 (*FnBin2)(ProbeVec2, ProbeVec2, const MethodInfo*);
+                            FnBin2 fn = reinterpret_cast<FnBin2>(m->methodPointer);
+                            ProbeVec2 a1{ 1.5f, -2.25f }, b1{ 4.25f, 5.5f };
+                            ProbeVec2 a2{ 0.5f, 1.0f }, b2{ -2.0f, 3.0f };
+                            ProbeVec2 r1 = fn(a1, b1, m);
+                            ProbeVec2 r2 = fn(a2, b2, m);
+                            if (isAdd &&
+                                FloatExactEq(r1.x, a1.x + b1.x) && FloatExactEq(r1.y, a1.y + b1.y) &&
+                                FloatExactEq(r2.x, a2.x + b2.x) && FloatExactEq(r2.y, a2.y + b2.y))
+                                flags |= ZLUA_VTYPE_COMP_ADD;
+                            else if (isSub &&
+                                     FloatExactEq(r1.x, a1.x - b1.x) && FloatExactEq(r1.y, a1.y - b1.y) &&
+                                     FloatExactEq(r2.x, a2.x - b2.x) && FloatExactEq(r2.y, a2.y - b2.y))
+                                flags |= ZLUA_VTYPE_COMP_SUB;
+                        }
+                    }
+                    catch (...)
+                    {
+                    }
+                }
+            }
+            else if (m->parameters_count == 1 &&
+                     std::strcmp(m->name, "op_UnaryNegation") == 0 &&
+                     il2cpp::vm::Class::FromIl2CppType(m->parameters[0]) == klass &&
+                     il2cpp::vm::Class::FromIl2CppType(m->return_type) == klass)
+            {
+                try
+                {
+                    if (dims == 3)
+                    {
+                        typedef ProbeVec3 (*FnUn3)(ProbeVec3, const MethodInfo*);
+                        FnUn3 fn = reinterpret_cast<FnUn3>(m->methodPointer);
+                        ProbeVec3 a1{ 1.5f, -2.25f, 3.75f }, a2{ -0.5f, 4.0f, -6.5f };
+                        ProbeVec3 r1 = fn(a1, m), r2 = fn(a2, m);
+                        if (FloatExactEq(r1.x, -a1.x) && FloatExactEq(r1.y, -a1.y) && FloatExactEq(r1.z, -a1.z) &&
+                            FloatExactEq(r2.x, -a2.x) && FloatExactEq(r2.y, -a2.y) && FloatExactEq(r2.z, -a2.z))
+                            flags |= ZLUA_VTYPE_COMP_NEG;
+                    }
+                    else
+                    {
+                        typedef ProbeVec2 (*FnUn2)(ProbeVec2, const MethodInfo*);
+                        FnUn2 fn = reinterpret_cast<FnUn2>(m->methodPointer);
+                        ProbeVec2 a1{ 1.5f, -2.25f }, a2{ -0.5f, 4.0f };
+                        ProbeVec2 r1 = fn(a1, m), r2 = fn(a2, m);
+                        if (FloatExactEq(r1.x, -a1.x) && FloatExactEq(r1.y, -a1.y) &&
+                            FloatExactEq(r2.x, -a2.x) && FloatExactEq(r2.y, -a2.y))
+                            flags |= ZLUA_VTYPE_COMP_NEG;
+                    }
+                }
+                catch (...)
+                {
+                }
+            }
+        }
+        else if (std::strcmp(m->name, ".ctor") == 0 && m->parameters_count == dims)
+        {
+            bool allFloat = true;
+            for (uint8_t pi = 0; pi < m->parameters_count; ++pi)
+            {
+                if (m->parameters[pi]->byref || m->parameters[pi]->type != IL2CPP_TYPE_R4)
+                {
+                    allFloat = false;
+                    break;
+                }
+            }
+            if (allFloat)
+            {
+                try
+                {
+                    if (dims == 3)
+                    {
+                        typedef void (*FnCtor3)(void*, float, float, float, const MethodInfo*);
+                        FnCtor3 fn = reinterpret_cast<FnCtor3>(m->methodPointer);
+                        ProbeVec3 p1{ 0, 0, 0 }, p2{ 0, 0, 0 };
+                        fn(&p1, 1.5f, -2.25f, 3.75f, m);
+                        fn(&p2, -4.25f, 5.5f, 6.125f, m);
+                        if (FloatExactEq(p1.x, 1.5f) && FloatExactEq(p1.y, -2.25f) && FloatExactEq(p1.z, 3.75f) &&
+                            FloatExactEq(p2.x, -4.25f) && FloatExactEq(p2.y, 5.5f) && FloatExactEq(p2.z, 6.125f))
+                            flags |= ZLUA_VTYPE_TRIVIAL_CTOR;
+                    }
+                    else
+                    {
+                        typedef void (*FnCtor2)(void*, float, float, const MethodInfo*);
+                        FnCtor2 fn = reinterpret_cast<FnCtor2>(m->methodPointer);
+                        ProbeVec2 p1{ 0, 0 }, p2{ 0, 0 };
+                        fn(&p1, 1.5f, -2.25f, m);
+                        fn(&p2, -4.25f, 5.5f, m);
+                        if (FloatExactEq(p1.x, 1.5f) && FloatExactEq(p1.y, -2.25f) &&
+                            FloatExactEq(p2.x, -4.25f) && FloatExactEq(p2.y, 5.5f))
+                            flags |= ZLUA_VTYPE_TRIVIAL_CTOR;
+                    }
+                }
+                catch (...)
+                {
+                }
+            }
+        }
+    }
+    return flags;
+}
+
+void StructMarshal::ShutdownState()
+{
+    s_inlineVecTags.clear();
+}
+
+int StructMarshal::TryGetOrRegisterInlineVecTag(lua_State* L, Il2CppClass* klass, int metatableRefIndex)
+{
+    if (ZLUA_UNLIKELY(klass == nullptr || klass->has_references || klass->enumtype || klass->nullabletype || !MetadataUtil::IsValueTypeClass(klass)))
+        return 0;
+    auto it = s_inlineVecTags.find(klass);
+    if (ZLUA_LIKELY(it != s_inlineVecTags.end()))
+        return it->second > 0 ? it->second : 0;
+
+    il2cpp::vm::Class::Init(klass);
+    const size_t sz = static_cast<size_t>(MetadataUtil::GetInstanceSizeWithoutHeader(klass));
+    if (sz != 8 && sz != 12)
+    {
+        s_inlineVecTags[klass] = -1;
+        return 0;
+    }
+    const int dims = (sz == 12) ? 3 : 2;
+    MetadataUtil::EnsureFields(klass);
+    char fieldChars[3] = { 0, 0, 0 };
+    int instFieldCount = 0;
+    for (uint16_t i = 0; i < klass->field_count; ++i)
+    {
+        FieldInfo* f = klass->fields + i;
+        if (!il2cpp::vm::Field::IsInstance(f))
+            continue;
+        ++instFieldCount;
+        if (f->type == nullptr || f->type->byref || f->type->type != IL2CPP_TYPE_R4)
+        {
+            s_inlineVecTags[klass] = -1;
+            return 0;
+        }
+        const int fflags = il2cpp::vm::Field::GetFlags(f);
+        if ((fflags & FIELD_ATTRIBUTE_FIELD_ACCESS_MASK) != FIELD_ATTRIBUTE_PUBLIC ||
+            (fflags & (FIELD_ATTRIBUTE_INIT_ONLY | FIELD_ATTRIBUTE_LITERAL)) != 0)
+        {
+            s_inlineVecTags[klass] = -1;
+            return 0;
+        }
+        if (f->name == nullptr || f->name[0] == '\0' || f->name[1] != '\0')
+        {
+            s_inlineVecTags[klass] = -1;
+            return 0;
+        }
+        const int32_t relOff = f->offset - static_cast<int32_t>(sizeof(Il2CppObject));
+        if (relOff != 0 && relOff != 4 && !(dims == 3 && relOff == 8))
+        {
+            s_inlineVecTags[klass] = -1;
+            return 0;
+        }
+        const int slot = relOff / 4;
+        if (fieldChars[slot] != 0)
+        {
+            s_inlineVecTags[klass] = -1;
+            return 0;
+        }
+        fieldChars[slot] = f->name[0];
+    }
+    if (instFieldCount != dims || fieldChars[0] == 0 || fieldChars[1] == 0 || (dims == 3 && fieldChars[2] == 0))
+    {
+        s_inlineVecTags[klass] = -1;
+        return 0;
+    }
+    if (fieldChars[0] == fieldChars[1] || (dims == 3 && (fieldChars[0] == fieldChars[2] || fieldChars[1] == fieldChars[2])))
+    {
+        s_inlineVecTags[klass] = -1;
+        return 0;
+    }
+
+    const int mtRef = (metatableRefIndex != LUA_NOREF) ? metatableRefIndex : MetaTableCache::GetOrCreateByValMetatableRef(L, klass);
+    const unsigned int flags = ProbeInlineVecFlags(klass, dims);
+    const int fullTt = zlua_vtype_register(L, klass, mtRef, dims, flags, fieldChars[0], fieldChars[1], fieldChars[2]);
+    s_inlineVecTags[klass] = (fullTt > 0) ? fullTt : -1;
+    return fullTt;
+}
+
+ByValUserDataHeader* StructMarshal::MaterializeInlineVecIfNeeded(lua_State* L, int index)
+{
+    Il2CppClass* klass = static_cast<Il2CppClass*>(zlua_get_zvec_klass(L, index));
+    if (klass == nullptr)
+        return nullptr;
+    ByValUserDataHeader hdr{};
+    hdr.header.Init(UserDataKind::ByVal);
+    hdr.pooled = 0;
+    hdr.klass = klass;
+    return static_cast<ByValUserDataHeader*>(zlua_box_zvec_to_udata(L, index, &hdr, sizeof(ByValUserDataHeader)));
+}
+#endif
 
 static ByValUserDataHeader* CreateByValUserDataHeader(lua_State* L, Il2CppClass* klass, size_t payloadSize, int metatableRefIndex)
 {
@@ -70,6 +319,21 @@ static ByValUserDataHeader* CreateByValUserDataHeader(lua_State* L, Il2CppClass*
 
 void StructMarshal::PushValue(lua_State* L, void* dataAddr, Il2CppClass* klass, int metatableRefIndex)
 {
+#if defined(ZLUA_VM) && ZLUA_VM_INLINE_VEC
+    if (ZLUA_LIKELY(!klass->has_references))
+    {
+        const int fullTt = TryGetOrRegisterInlineVecTag(L, klass, metatableRefIndex);
+        if (fullTt > 0)
+        {
+            const float* fp = reinterpret_cast<const float*>(dataAddr);
+            if ((fullTt & 0xFF) == LUA_TZVEC3_TAG)
+                zlua_push_zvec3(L, fullTt, fp[0], fp[1], fp[2]);
+            else
+                zlua_push_zvec2(L, fullTt, fp[0], fp[1]);
+            return;
+        }
+    }
+#endif
     const size_t payloadSize = (size_t)MetadataUtil::GetInstanceSizeWithoutHeader(klass);
     if (ZLUA_LIKELY(!klass->has_references && metatableRefIndex != LUA_NOREF))
     {
@@ -88,6 +352,20 @@ void StructMarshal::PushValue(lua_State* L, void* dataAddr, Il2CppClass* klass, 
 void* StructMarshal::PushZeroedValue(lua_State* L, Il2CppClass* klass)
 {
     IL2CPP_ASSERT(klass != nullptr);
+#if defined(ZLUA_VM) && ZLUA_VM_INLINE_VEC
+    if (!klass->has_references)
+    {
+        const int fullTt = TryGetOrRegisterInlineVecTag(L, klass, LUA_NOREF);
+        if (fullTt > 0)
+        {
+            if ((fullTt & 0xFF) == LUA_TZVEC3_TAG)
+                zlua_push_zvec3(L, fullTt, 0.0f, 0.0f, 0.0f);
+            else
+                zlua_push_zvec2(L, fullTt, 0.0f, 0.0f);
+            return nullptr;
+        }
+    }
+#endif
     const size_t payloadSize = (size_t)MetadataUtil::GetInstanceSizeWithoutHeader(klass);
     ByValUserDataHeader* header = CreateByValUserDataHeader(L, klass, payloadSize, LUA_NOREF);
     void* payload = header->Payload();
@@ -231,6 +509,25 @@ void StructMarshal::PopulateObjectFromLuaTable(lua_State* L, int index, Il2CppOb
 void StructMarshal::PopValue(lua_State* L, int index, Il2CppClass* klass, void* outDataAddr, bool needsWriteBarrierOnWriteReference)
 {
     IL2CPP_ASSERT(!klass->enumtype && !klass->nullabletype);
+#if defined(ZLUA_VM) && ZLUA_VM_INLINE_VEC
+    {
+        float f[3];
+        int dims = 0;
+        const int rc = zlua_try_read_zvec(L, index, klass, f, &dims);
+        if (rc == 1)
+        {
+            std::memcpy(outDataAddr, f, static_cast<size_t>(dims) * sizeof(float));
+            return;
+        }
+        if (ZLUA_UNLIKELY(rc < 0))
+        {
+            Il2CppClass* actualKlass = static_cast<Il2CppClass*>(zlua_get_zvec_klass(L, index));
+            LuaException::ThrowFormat("zlua argument mismatch: cannot convert userdata %s.%s to struct: %s.%s",
+                                      actualKlass != nullptr ? actualKlass->namespaze : "", actualKlass != nullptr ? actualKlass->name : "?",
+                                      klass->namespaze, klass->name);
+        }
+    }
+#endif
     ByValUserDataHeader* header = GetByValHeader(L, index);
     if (ZLUA_LIKELY(header != nullptr))
     {
