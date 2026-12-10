@@ -723,10 +723,78 @@ static bool TryWriteAsciiKey(Il2CppString* key, char* buf, int32_t cap, size_t* 
 
 static constexpr int32_t kFastTblKeyBufCap = 41; // LUAI_MAXSHORTLEN (40) + NUL
 
+#if defined(ZLUA_VM) && defined(ZLUA_FASTMT_V3)
+static constexpr uint32_t kTblKeyCacheSize = 64;
+static Il2CppString** s_tblKeyCsRoots = nullptr;
+static const void* s_tblKeyLuaStrs[kTblKeyCacheSize] = {};
+static uintptr_t s_tblKeyDomainId = 0;
+static int s_tblKeyLuaRootsRef = LUA_NOREF;
+
+static void ResetTblKeyCache(lua_State* L, uintptr_t curDomain)
+{
+    if (s_tblKeyCsRoots == nullptr)
+    {
+        s_tblKeyCsRoots = static_cast<Il2CppString**>(
+            il2cpp::gc::GarbageCollector::AllocateFixed(kTblKeyCacheSize * sizeof(Il2CppString*), nullptr));
+    }
+    if (s_tblKeyCsRoots != nullptr)
+    {
+        for (uint32_t i = 0; i < kTblKeyCacheSize; ++i)
+        {
+            il2cpp::gc::WriteBarrier::GenericStoreNull(&s_tblKeyCsRoots[i]);
+            s_tblKeyLuaStrs[i] = nullptr;
+        }
+    }
+    lua_newtable(L);
+    s_tblKeyLuaRootsRef = luaL_ref(L, LUA_REGISTRYINDEX);
+    s_tblKeyDomainId = curDomain;
+}
+
+static inline const void* TryGetCachedLuaShortStr(lua_State* L, Il2CppString* key)
+{
+    if (ZLUA_UNLIKELY(key == nullptr))
+        return nullptr;
+    const uintptr_t curDomain = LuaEnv::GetDomainId();
+    if (ZLUA_UNLIKELY(s_tblKeyDomainId != curDomain || s_tblKeyCsRoots == nullptr || s_tblKeyLuaRootsRef == LUA_NOREF))
+    {
+        ResetTblKeyCache(L, curDomain);
+        if (s_tblKeyCsRoots == nullptr)
+            return nullptr;
+    }
+    const uint32_t slot = static_cast<uint32_t>((reinterpret_cast<uintptr_t>(key) >> 4) & (kTblKeyCacheSize - 1));
+    if (ZLUA_LIKELY(s_tblKeyCsRoots[slot] == key))
+        return s_tblKeyLuaStrs[slot];
+
+    char fastBuf[kFastTblKeyBufCap];
+    size_t fastLen = 0;
+    if (!TryWriteAsciiKey(key, fastBuf, kFastTblKeyBufCap, &fastLen))
+        return nullptr;
+
+    void* ts = zlua_fast_intern_shortstr(L, fastBuf, fastLen, s_tblKeyLuaRootsRef, static_cast<int>(slot + 1));
+    if (ts == nullptr)
+        return nullptr;
+    s_tblKeyLuaStrs[slot] = ts;
+    il2cpp::gc::WriteBarrier::GenericStore(&s_tblKeyCsRoots[slot], key);
+    return ts;
+}
+#endif
+
 static bool LuaIl2CppAppDomain_TableTryGetIntByStringInternal(int32_t tableRef, Il2CppString* key, int32_t* value)
 {
     lua_State* L = RequireActiveState();
-#if defined(ZLUA_FASTMT_V3)
+#if defined(ZLUA_VM) && defined(ZLUA_FASTMT_V3)
+    if (const void* ts = TryGetCachedLuaShortStr(L, key))
+    {
+        const int rc = zlua_fast_tbl_get_i32_ts(L, tableRef, ts, value);
+        if (ZLUA_LIKELY(rc > 0))
+            return true;
+        if (rc == 0)
+        {
+            *value = 0;
+            return false;
+        }
+    }
+#elif defined(ZLUA_FASTMT_V3)
     char fastBuf[kFastTblKeyBufCap];
     size_t fastLen = 0;
     if (ZLUA_LIKELY(TryWriteAsciiKey(key, fastBuf, kFastTblKeyBufCap, &fastLen)))
@@ -782,7 +850,19 @@ static bool LuaIl2CppAppDomain_TableTryGetIntByStringInternal(int32_t tableRef, 
 static bool LuaIl2CppAppDomain_TableTryGetLongByStringInternal(int32_t tableRef, Il2CppString* key, int64_t* value)
 {
     lua_State* L = RequireActiveState();
-#if defined(ZLUA_FASTMT_V3)
+#if defined(ZLUA_VM) && defined(ZLUA_FASTMT_V3)
+    if (const void* ts = TryGetCachedLuaShortStr(L, key))
+    {
+        const int rc = zlua_fast_tbl_get_i64_ts(L, tableRef, ts, value);
+        if (ZLUA_LIKELY(rc > 0))
+            return true;
+        if (rc == 0)
+        {
+            *value = 0;
+            return false;
+        }
+    }
+#elif defined(ZLUA_FASTMT_V3)
     char fastBuf[kFastTblKeyBufCap];
     size_t fastLen = 0;
     if (ZLUA_LIKELY(TryWriteAsciiKey(key, fastBuf, kFastTblKeyBufCap, &fastLen)))
@@ -831,7 +911,23 @@ static bool LuaIl2CppAppDomain_TableTryGetLongByStringInternal(int32_t tableRef,
 static bool LuaIl2CppAppDomain_TableTryGetFloatByStringInternal(int32_t tableRef, Il2CppString* key, float* value)
 {
     lua_State* L = RequireActiveState();
-#if defined(ZLUA_FASTMT_V3)
+#if defined(ZLUA_VM) && defined(ZLUA_FASTMT_V3)
+    if (const void* ts = TryGetCachedLuaShortStr(L, key))
+    {
+        double fastVal;
+        const int rc = zlua_fast_tbl_get_f64_ts(L, tableRef, ts, &fastVal);
+        if (ZLUA_LIKELY(rc > 0))
+        {
+            *value = static_cast<float>(fastVal);
+            return true;
+        }
+        if (rc == 0)
+        {
+            *value = 0.0f;
+            return false;
+        }
+    }
+#elif defined(ZLUA_FASTMT_V3)
     char fastBuf[kFastTblKeyBufCap];
     size_t fastLen = 0;
     if (ZLUA_LIKELY(TryWriteAsciiKey(key, fastBuf, kFastTblKeyBufCap, &fastLen)))
@@ -874,7 +970,19 @@ static bool LuaIl2CppAppDomain_TableTryGetFloatByStringInternal(int32_t tableRef
 static bool LuaIl2CppAppDomain_TableTryGetDoubleByStringInternal(int32_t tableRef, Il2CppString* key, double* value)
 {
     lua_State* L = RequireActiveState();
-#if defined(ZLUA_FASTMT_V3)
+#if defined(ZLUA_VM) && defined(ZLUA_FASTMT_V3)
+    if (const void* ts = TryGetCachedLuaShortStr(L, key))
+    {
+        const int rc = zlua_fast_tbl_get_f64_ts(L, tableRef, ts, value);
+        if (ZLUA_LIKELY(rc > 0))
+            return true;
+        if (rc == 0)
+        {
+            *value = 0.0;
+            return false;
+        }
+    }
+#elif defined(ZLUA_FASTMT_V3)
     char fastBuf[kFastTblKeyBufCap];
     size_t fastLen = 0;
     if (ZLUA_LIKELY(TryWriteAsciiKey(key, fastBuf, kFastTblKeyBufCap, &fastLen)))
@@ -913,7 +1021,23 @@ static bool LuaIl2CppAppDomain_TableTryGetDoubleByStringInternal(int32_t tableRe
 static bool LuaIl2CppAppDomain_TableTryGetBoolByStringInternal(int32_t tableRef, Il2CppString* key, bool* value)
 {
     lua_State* L = RequireActiveState();
-#if defined(ZLUA_FASTMT_V3)
+#if defined(ZLUA_VM) && defined(ZLUA_FASTMT_V3)
+    if (const void* ts = TryGetCachedLuaShortStr(L, key))
+    {
+        int fastVal;
+        const int rc = zlua_fast_tbl_get_bool_ts(L, tableRef, ts, &fastVal);
+        if (ZLUA_LIKELY(rc > 0))
+        {
+            *value = fastVal != 0;
+            return true;
+        }
+        if (rc == 0)
+        {
+            *value = false;
+            return false;
+        }
+    }
+#elif defined(ZLUA_FASTMT_V3)
     char fastBuf[kFastTblKeyBufCap];
     size_t fastLen = 0;
     if (ZLUA_LIKELY(TryWriteAsciiKey(key, fastBuf, kFastTblKeyBufCap, &fastLen)))
@@ -974,7 +1098,13 @@ static void LuaIl2CppAppDomain_TableSetIntByStringInternal(int32_t tableRef, Il2
     lua_State* L = RequireActiveState();
     if (key == nullptr)
         il2cpp::vm::Exception::Raise(il2cpp::vm::Exception::GetArgumentNullException("key"));
-#if defined(ZLUA_FASTMT_V3)
+#if defined(ZLUA_VM) && defined(ZLUA_FASTMT_V3)
+    if (const void* ts = TryGetCachedLuaShortStr(L, key))
+    {
+        if (ZLUA_LIKELY(zlua_fast_tbl_set_i32_ts(L, tableRef, ts, value)))
+            return;
+    }
+#elif defined(ZLUA_FASTMT_V3)
     char fastBuf[kFastTblKeyBufCap];
     size_t fastLen = 0;
     if (ZLUA_LIKELY(TryWriteAsciiKey(key, fastBuf, kFastTblKeyBufCap, &fastLen)))
@@ -995,7 +1125,13 @@ static void LuaIl2CppAppDomain_TableSetLongByStringInternal(int32_t tableRef, Il
     lua_State* L = RequireActiveState();
     if (key == nullptr)
         il2cpp::vm::Exception::Raise(il2cpp::vm::Exception::GetArgumentNullException("key"));
-#if defined(ZLUA_FASTMT_V3)
+#if defined(ZLUA_VM) && defined(ZLUA_FASTMT_V3)
+    if (const void* ts = TryGetCachedLuaShortStr(L, key))
+    {
+        if (ZLUA_LIKELY(zlua_fast_tbl_set_i64_ts(L, tableRef, ts, value)))
+            return;
+    }
+#elif defined(ZLUA_FASTMT_V3)
     char fastBuf[kFastTblKeyBufCap];
     size_t fastLen = 0;
     if (ZLUA_LIKELY(TryWriteAsciiKey(key, fastBuf, kFastTblKeyBufCap, &fastLen)))
@@ -1016,7 +1152,13 @@ static void LuaIl2CppAppDomain_TableSetFloatByStringInternal(int32_t tableRef, I
     lua_State* L = RequireActiveState();
     if (key == nullptr)
         il2cpp::vm::Exception::Raise(il2cpp::vm::Exception::GetArgumentNullException("key"));
-#if defined(ZLUA_FASTMT_V3)
+#if defined(ZLUA_VM) && defined(ZLUA_FASTMT_V3)
+    if (const void* ts = TryGetCachedLuaShortStr(L, key))
+    {
+        if (ZLUA_LIKELY(zlua_fast_tbl_set_f64_ts(L, tableRef, ts, static_cast<double>(value))))
+            return;
+    }
+#elif defined(ZLUA_FASTMT_V3)
     char fastBuf[kFastTblKeyBufCap];
     size_t fastLen = 0;
     if (ZLUA_LIKELY(TryWriteAsciiKey(key, fastBuf, kFastTblKeyBufCap, &fastLen)))
@@ -1037,7 +1179,13 @@ static void LuaIl2CppAppDomain_TableSetDoubleByStringInternal(int32_t tableRef, 
     lua_State* L = RequireActiveState();
     if (key == nullptr)
         il2cpp::vm::Exception::Raise(il2cpp::vm::Exception::GetArgumentNullException("key"));
-#if defined(ZLUA_FASTMT_V3)
+#if defined(ZLUA_VM) && defined(ZLUA_FASTMT_V3)
+    if (const void* ts = TryGetCachedLuaShortStr(L, key))
+    {
+        if (ZLUA_LIKELY(zlua_fast_tbl_set_f64_ts(L, tableRef, ts, value)))
+            return;
+    }
+#elif defined(ZLUA_FASTMT_V3)
     char fastBuf[kFastTblKeyBufCap];
     size_t fastLen = 0;
     if (ZLUA_LIKELY(TryWriteAsciiKey(key, fastBuf, kFastTblKeyBufCap, &fastLen)))
@@ -1058,7 +1206,13 @@ static void LuaIl2CppAppDomain_TableSetBoolByStringInternal(int32_t tableRef, Il
     lua_State* L = RequireActiveState();
     if (key == nullptr)
         il2cpp::vm::Exception::Raise(il2cpp::vm::Exception::GetArgumentNullException("key"));
-#if defined(ZLUA_FASTMT_V3)
+#if defined(ZLUA_VM) && defined(ZLUA_FASTMT_V3)
+    if (const void* ts = TryGetCachedLuaShortStr(L, key))
+    {
+        if (ZLUA_LIKELY(zlua_fast_tbl_set_bool_ts(L, tableRef, ts, value ? 1 : 0)))
+            return;
+    }
+#elif defined(ZLUA_FASTMT_V3)
     char fastBuf[kFastTblKeyBufCap];
     size_t fastLen = 0;
     if (ZLUA_LIKELY(TryWriteAsciiKey(key, fastBuf, kFastTblKeyBufCap, &fastLen)))

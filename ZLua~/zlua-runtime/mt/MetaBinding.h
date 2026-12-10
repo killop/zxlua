@@ -34,6 +34,16 @@ struct Il2CppClass;
 
 namespace zlua
 {
+struct EventMarshalCtx
+{
+    const MethodInfo* addMethod;
+    const MethodInfo* removeMethod;
+    Il2CppClass* handlerKlass;
+    FnResolveMethodThis resolveThis;
+    bool isStatic;
+    bool isByVal;
+};
+
 enum class MetaKind : uint8_t
 {
     Method,

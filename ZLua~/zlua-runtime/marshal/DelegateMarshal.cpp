@@ -84,13 +84,66 @@ static void EnsureDelegateCache(lua_State* L)
     s_delegateCacheRef = luaL_ref(L, LUA_REGISTRYINDEX);
 }
 
-static Il2CppDelegate* TryGetCachedDelegate(lua_State* L, int funcAbsIdx, Il2CppClass* delegateClass)
+static const MethodInfo* s_weakRefDirectGetTarget = nullptr;
+static Il2CppClass* s_weakRefDirectKlass = nullptr;
+
+static inline Il2CppDelegate* UnwrapWeakRefDelegate(Il2CppObject* weakRefObj)
 {
-    if (s_delegateCacheRef == LUA_NOREF)
-        return nullptr;
+    if (ZLUA_LIKELY(s_weakRefDirectGetTarget != nullptr && weakRefObj->klass == s_weakRefDirectKlass))
+    {
+        typedef Il2CppObject* (*FnGetTarget)(Il2CppObject*, const MethodInfo*);
+        Il2CppObject* target = reinterpret_cast<FnGetTarget>(s_weakRefDirectGetTarget->methodPointer)(weakRefObj, s_weakRefDirectGetTarget);
+        return reinterpret_cast<Il2CppDelegate*>(target);
+    }
 
     const MethodInfo* getTarget = MetadataUtil::GetWeakReferenceGetTarget();
     if (getTarget == nullptr)
+        return nullptr;
+
+    if (ZLUA_LIKELY(ZLuaCanDirectCallMethodPointer(getTarget)))
+    {
+        const MethodInfo* resolved = (getTarget->flags & METHOD_ATTRIBUTE_VIRTUAL) != 0
+                                         ? il2cpp::vm::Object::GetVirtualMethod(weakRefObj, getTarget)
+                                         : getTarget;
+        if (ZLUA_LIKELY(ZLuaCanDirectCallMethodPointer(resolved)))
+        {
+            s_weakRefDirectKlass = weakRefObj->klass;
+            s_weakRefDirectGetTarget = resolved;
+            typedef Il2CppObject* (*FnGetTarget)(Il2CppObject*, const MethodInfo*);
+            Il2CppObject* target = reinterpret_cast<FnGetTarget>(resolved->methodPointer)(weakRefObj, resolved);
+            return reinterpret_cast<Il2CppDelegate*>(target);
+        }
+    }
+
+    Il2CppException* exc = nullptr;
+    Il2CppObject* target = il2cpp::vm::Runtime::Invoke(getTarget, weakRefObj, nullptr, &exc);
+    if (exc != nullptr || target == nullptr)
+        return nullptr;
+
+    return reinterpret_cast<Il2CppDelegate*>(target);
+}
+
+Il2CppDelegate* DelegateMarshal::TryGetCachedDelegateFromTValue(lua_State* L, const void* funcTv, Il2CppClass* delegateClass)
+{
+#if defined(ZLUA_VM) && ZLUA_FAST_METATABLE && defined(ZLUA_FASTMT_V3)
+    if (ZLUA_UNLIKELY(s_delegateCacheRef == LUA_NOREF || funcTv == nullptr))
+        return nullptr;
+    void* udMem = zlua_fast_delegate_cache_get_tv(L, s_delegateCacheRef, static_cast<const TValue*>(funcTv), delegateClass);
+    if (ZLUA_UNLIKELY(udMem == nullptr))
+        return nullptr;
+    ZLuaObjectUserData* objUd = static_cast<ZLuaObjectUserData*>(udMem);
+    if (ZLUA_UNLIKELY(!objUd->header.IsByObj() || objUd->obj == nullptr))
+        return nullptr;
+    return UnwrapWeakRefDelegate(objUd->obj);
+#else
+    (void)L; (void)funcTv; (void)delegateClass;
+    return nullptr;
+#endif
+}
+
+static Il2CppDelegate* TryGetCachedDelegate(lua_State* L, int funcAbsIdx, Il2CppClass* delegateClass)
+{
+    if (s_delegateCacheRef == LUA_NOREF)
         return nullptr;
 
     Il2CppObject* weakRefObj = nullptr;
@@ -122,25 +175,7 @@ static Il2CppDelegate* TryGetCachedDelegate(lua_State* L, int funcAbsIdx, Il2Cpp
     }
 #endif
 
-    if (ZLUA_LIKELY(ZLuaCanDirectCallMethodPointer(getTarget)))
-    {
-        const MethodInfo* resolved = (getTarget->flags & METHOD_ATTRIBUTE_VIRTUAL) != 0
-                                         ? il2cpp::vm::Object::GetVirtualMethod(weakRefObj, getTarget)
-                                         : getTarget;
-        if (ZLUA_LIKELY(ZLuaCanDirectCallMethodPointer(resolved)))
-        {
-            typedef Il2CppObject* (*FnGetTarget)(Il2CppObject*, const MethodInfo*);
-            Il2CppObject* target = reinterpret_cast<FnGetTarget>(resolved->methodPointer)(weakRefObj, resolved);
-            return reinterpret_cast<Il2CppDelegate*>(target);
-        }
-    }
-
-    Il2CppException* exc = nullptr;
-    Il2CppObject* target = il2cpp::vm::Runtime::Invoke(getTarget, weakRefObj, nullptr, &exc);
-    if (exc != nullptr || target == nullptr)
-        return nullptr;
-
-    return reinterpret_cast<Il2CppDelegate*>(target);
+    return UnwrapWeakRefDelegate(weakRefObj);
 }
 
 static void StoreCachedDelegate(lua_State* L, int funcAbsIdx, Il2CppClass* delegateClass, Il2CppDelegate* delegate)

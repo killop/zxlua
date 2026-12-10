@@ -28,6 +28,7 @@
 
 #include "../LuaConsts.h"
 #include "../bridge/PropertyBridge.h"
+#include "../marshal/DelegateMarshal.h"
 #include "../marshal/StringMarshal.h"
 #include "../marshal/StructMarshal.h"
 #include "../marshal/StructRegistry.h"
@@ -1474,7 +1475,56 @@ extern "C" LUA_API void zlua_fast_invoke_method(lua_State* L, int callKind, cons
         outRes->u.blit.mtRef = binding->byValMetatableRef;
         outRes->retTag = 5;
         outRes->status = 1;
+        return;
     }
+#if defined(ZLUA_VM)
+    if (callKind == 5)
+    {
+        // Fast event add/remove: obj:OnEvent('+', cb) or ('-', cb) with cached delegate.
+        const EventMarshalCtx* evCtx = static_cast<const EventMarshalCtx*>(ctxOrGroups);
+        if (ZLUA_UNLIKELY(evCtx->isStatic || evCtx->isByVal || nargs != 3))
+            return;
+        if (ZLUA_UNLIKELY(!ttisshrstring(&args[1])))
+            return;
+        const TString* opTs = tsvalue(&args[1]);
+        if (ZLUA_UNLIKELY(opTs->shrlen != 1))
+            return;
+        const char opChar = getstr(opTs)[0];
+        const MethodInfo* accessor = (opChar == '+') ? evCtx->addMethod : ((opChar == '-') ? evCtx->removeMethod : nullptr);
+        if (ZLUA_UNLIKELY(accessor == nullptr))
+            return;
+        Il2CppObject* self = ExtractRefSelf(args[0], accessor->klass);
+        if (ZLUA_UNLIKELY(self == nullptr))
+            return;
+        if (ZLUA_UNLIKELY((accessor->flags & METHOD_ATTRIBUTE_VIRTUAL) != 0))
+            accessor = il2cpp::vm::Object::GetVirtualMethod(self, accessor);
+        if (ZLUA_UNLIKELY(accessor == nullptr || !ZLuaCanDirectCallMethodPointer(accessor) || MetadataUtil::IsValueTypeClass(accessor->klass)))
+            return;
+        Il2CppDelegate* handler = nullptr;
+        if (ZLUA_LIKELY(ttisfunction(&args[2])))
+        {
+            handler = DelegateMarshal::TryGetCachedDelegateFromTValue(L, &args[2], evCtx->handlerKlass);
+            if (ZLUA_UNLIKELY(handler == nullptr))
+                return;
+        }
+        else if (!ttisnil(&args[2]))
+        {
+            return;
+        }
+        Il2CppException* caught = nullptr;
+        try
+        {
+            StructPayloadCallScope scope;
+            typedef void (*FnInstanceEvent)(void*, Il2CppDelegate*, const MethodInfo*);
+            reinterpret_cast<FnInstanceEvent>(accessor->methodPointer)(self, handler, accessor);
+        }
+        catch (Il2CppExceptionWrapper& e) { caught = e.ex; }
+        if (ZLUA_UNLIKELY(caught != nullptr)) { LuaException::CallLuaError(L, caught); return; }
+        outRes->retTag = 0;
+        outRes->status = 1;
+        return;
+    }
+#endif
 }
 
 extern "C" LUA_API void zlua_fast_invoke_indexer_get(lua_State* L, const void* rawCtx,

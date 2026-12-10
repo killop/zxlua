@@ -73,16 +73,6 @@ static std::unordered_set<Il2CppClass*> s_privateAccessibleClasses;
 
 static std::unordered_set<const char*, CsStringHash, CsStringEqual> s_methodAliasKeys;
 
-struct EventMarshalCtx
-{
-    const MethodInfo* addMethod;
-    const MethodInfo* removeMethod;
-    Il2CppClass* handlerKlass;
-    FnResolveMethodThis resolveThis;
-    bool isStatic;
-    bool isByVal;
-};
-
 static int InvokeEventAccessor(lua_State* L)
 {
     ZLUA_TRY_BEGIN()
@@ -184,9 +174,20 @@ static int CreateEventClosureRef(lua_State* L, const EventInfo* ev, Il2CppClass*
     ctx->isByVal = isByVal;
 
     lua_pushlightuserdata(L, ctx);
+#if defined(ZLUA_VM) && ZLUA_FAST_METATABLE && defined(ZLUA_FASTMT_V3)
+    lua_pushcclosure(L, zlua_fast_call_event, 1);
+#else
     lua_pushcclosure(L, InvokeEventAccessor, 1);
+#endif
     return LuaUtil::ToLuaRef(L);
 }
+
+#if defined(ZLUA_VM) && ZLUA_FAST_METATABLE && defined(ZLUA_FASTMT_V3)
+extern "C" LUA_API int zlua_fast_call_event(lua_State* L)
+{
+    return InvokeEventAccessor(L);
+}
+#endif
 
 static void RegisterEvents(lua_State* L, Il2CppClass* klass, bool isByVal, bool includeNonPublic, NameMetaMap& byobjMap, NameMetaMap* byvalMap, NameMetaMap& staticMap)
 {
