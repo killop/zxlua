@@ -25,6 +25,11 @@
 
 #if ZLUA_FAST_METATABLE
 
+extern "C"
+{
+#include "lua/zlua_fastmt.h"
+}
+
 namespace zlua
 {
 
@@ -38,8 +43,13 @@ class FastMetatable
 
     static void SealMetatable(lua_State* L, int mtIndex);
 
+    static void SealMetatableWithKind(lua_State* L, int mtIndex, int kind);
+
     /* Late-bound method on miss (e.g. §3.7 full-signature): rawset closure into sealed __index table. */
     static void RawSetMethodOnIndexTable(lua_State* L, Il2CppClass* klass, bool isStatic, bool isByVal, const char* aliasName, int closureStackIndex);
+
+    /* Late-bound member (e.g. xlua.private_accessible): rawset method/field/property into sealed tables. */
+    static void RawSetMemberOnTables(lua_State* L, TypeBinding* binding, bool isStatic, bool isByVal, const char* name, const MetaInfo& info);
 };
 
 } // namespace zlua
