@@ -44,17 +44,21 @@ namespace ZLua
         private static extern int luaL_loadbufferx(IntPtr luaState, byte[] buff, UIntPtr sz, string name, IntPtr mode);
 #endif
 
+        private static readonly byte[] s_emptyChunk = new byte[1];
+
         public static int loadbuffer(IntPtr luaState, byte[] buffer, string chunkName)
         {
-            if (buffer == null || buffer.Length == 0)
+            if (buffer == null)
             {
+                LuaDll.lua_pushstring(luaState, "buffer is null");
                 return LUA_ERRSYNTAX;
             }
 
+            byte[] src = buffer.Length == 0 ? s_emptyChunk : buffer;
 #if ZLUA_MONO_LUA51_API
-            return luaL_loadbuffer(luaState, buffer, (UIntPtr)buffer.Length, chunkName);
+            return luaL_loadbuffer(luaState, src, (UIntPtr)buffer.Length, chunkName);
 #else
-            return luaL_loadbufferx(luaState, buffer, (UIntPtr)buffer.Length, chunkName, IntPtr.Zero);
+            return luaL_loadbufferx(luaState, src, (UIntPtr)buffer.Length, chunkName, IntPtr.Zero);
 #endif
         }
 

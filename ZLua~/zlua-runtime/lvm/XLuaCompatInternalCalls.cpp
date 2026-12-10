@@ -55,15 +55,23 @@ static std::string ManagedStringToUtf8(Il2CppString* str)
     return il2cpp::utils::StringUtils::Utf16ToUtf8(il2cpp::utils::StringUtils::GetChars(str), il2cpp::utils::StringUtils::GetLength(str));
 }
 
-static void SetChunkEnv(lua_State* L, int funcIdx, int envTableRef)
+static void SetChunkEnv(lua_State* L, int funcIdx, int envTableRef, bool isLoadedChunk)
 {
+    if (envTableRef <= 0)
+        return;
+
     const int absFunc = lua_absindex(L, funcIdx);
     lua_rawgeti(L, LUA_REGISTRYINDEX, envTableRef);
+    if (!lua_istable(L, -1))
+    {
+        lua_pop(L, 1);
+        il2cpp::vm::Exception::Raise(il2cpp::vm::Exception::GetArgumentException("env", "Environment must be a Lua table."));
+    }
 #if ZLUA_USE_LUAJIT || (ZLUA_LUA_API_FAMILY < 502)
     lua_setfenv(L, absFunc);
 #else
     int upIdx = 1;
-    int envUpIdx = 1;
+    int envUpIdx = 0;
     while (true)
     {
         const char* name = lua_getupvalue(L, absFunc, upIdx);
@@ -75,12 +83,45 @@ static void SetChunkEnv(lua_State* L, int funcIdx, int envTableRef)
             envUpIdx = upIdx;
             break;
         }
+        if (isLoadedChunk && upIdx == 1 && name[0] == '\0')
+        {
+            envUpIdx = 1;
+        }
         upIdx++;
     }
-    if (lua_setupvalue(L, absFunc, envUpIdx) == nullptr)
+    if (envUpIdx == 0)
     {
         lua_pop(L, 1);
+        return;
     }
+    if (isLoadedChunk)
+    {
+        if (lua_setupvalue(L, absFunc, envUpIdx) == nullptr)
+        {
+            lua_pop(L, 1);
+        }
+        return;
+    }
+
+    // Detach _ENV from sibling closures via a fresh 1-upvalue Lua closure + lua_upvaluejoin.
+    const int envIdx = lua_gettop(L);
+    static const char kHolderChunk[] = "local e = ...; return function() return e end";
+    if (luaL_loadbuffer(L, kHolderChunk, sizeof(kHolderChunk) - 1, "=zlua_envholder") != LUA_OK)
+    {
+        const std::string err = LuaUtil::FormatErrorObject(L, -1);
+        lua_pop(L, 2);
+        LuaException::Throw(err);
+    }
+    lua_pushvalue(L, envIdx);
+    if (ProtectedLuaCall(L, 1, 1, 0) != LUA_OK)
+    {
+        const std::string err = LuaUtil::FormatErrorObject(L, -1);
+        lua_pop(L, 2);
+        LuaException::Throw(err);
+    }
+    const int holderIdx = lua_gettop(L);
+    lua_upvaluejoin(L, absFunc, envUpIdx, holderIdx, 1);
+    lua_pop(L, 2); // holder + env
 #endif
 }
 
@@ -365,7 +406,9 @@ static Il2CppArray* PopResultsToObjectArray(lua_State* L, int baseTop, Il2CppArr
             if (rt != nullptr)
                 targetKlass = il2cpp::vm::Class::FromIl2CppType(rt->type);
         }
-        Il2CppObject* val = PopTypedManaged(L, baseTop + 1 + i, targetKlass);
+        Il2CppObject* val = (targetKlass == il2cpp_defaults.void_class)
+            ? nullptr
+            : PopTypedManaged(L, baseTop + 1 + i, targetKlass);
         il2cpp_array_setref(arr, i, val);
     }
     return arr;
@@ -421,7 +464,7 @@ static Il2CppArray* LuaIl2CppAppDomain_DoStringInternal(Il2CppArray* chunk, Il2C
     }
 
     if (envTableRef > 0)
-        SetChunkEnv(L, -1, envTableRef);
+        SetChunkEnv(L, -1, envTableRef, true);
 
     if (ProtectedLuaCall(L, 0, LUA_MULTRET, errFunc) != LUA_OK)
     {
@@ -451,7 +494,7 @@ static Il2CppObject* LuaIl2CppAppDomain_LoadStringInternal(Il2CppArray* chunk, I
     }
 
     if (envTableRef > 0)
-        SetChunkEnv(L, -1, envTableRef);
+        SetChunkEnv(L, -1, envTableRef, true);
 
     Il2CppClass* retKlass = returnType != nullptr ? il2cpp::vm::Class::FromIl2CppType(returnType->type) : nullptr;
     if (retKlass == MetadataUtil::GetXLuaFunctionClass())
@@ -1464,7 +1507,7 @@ static void LuaIl2CppAppDomain_FunctionSetEnvInternal(int32_t funcRef, int32_t e
     lua_State* L = RequireActiveState();
     LuaStackGuard guard(L);
     lua_rawgeti(L, LUA_REGISTRYINDEX, funcRef);
-    SetChunkEnv(L, -1, envTableRef);
+    SetChunkEnv(L, -1, envTableRef, false);
 }
 
 static void LuaIl2CppAppDomain_RegisterTypeAliasInternal(Il2CppReflectionType* targetType, Il2CppString* aliasTypeName)
@@ -1518,17 +1561,37 @@ static int32_t LuaIl2CppAppDomain_LuaGcInternal(int32_t what, int32_t data)
             return lua_toboolean(L, -1) != 0 ? 1 : 0;
         return 0;
     case 6: // LUA_GCSETPAUSE
+#if !ZLUA_USE_LUAJIT && (ZLUA_LUA_API_FAMILY >= 505)
+        lua_pushstring(L, "param");
+        lua_pushstring(L, "pause");
+        lua_pushinteger(L, data);
+        if (ProtectedLuaCall(L, 3, 1, 0) == LUA_OK && lua_type(L, -1) == LUA_TNUMBER)
+            return static_cast<int32_t>(lua_tointeger(L, -1));
+        LuaException::Throw(LuaUtil::FormatErrorObject(L, -1));
+        return 0;
+#else
         lua_pushstring(L, "setpause");
         lua_pushinteger(L, data);
         if (ProtectedLuaCall(L, 2, 1, 0) == LUA_OK && lua_type(L, -1) == LUA_TNUMBER)
             return static_cast<int32_t>(lua_tointeger(L, -1));
         return 200;
+#endif
     case 7: // LUA_GCSETSTEPMUL
+#if !ZLUA_USE_LUAJIT && (ZLUA_LUA_API_FAMILY >= 505)
+        lua_pushstring(L, "param");
+        lua_pushstring(L, "stepmul");
+        lua_pushinteger(L, data);
+        if (ProtectedLuaCall(L, 3, 1, 0) == LUA_OK && lua_type(L, -1) == LUA_TNUMBER)
+            return static_cast<int32_t>(lua_tointeger(L, -1));
+        LuaException::Throw(LuaUtil::FormatErrorObject(L, -1));
+        return 0;
+#else
         lua_pushstring(L, "setstepmul");
         lua_pushinteger(L, data);
         if (ProtectedLuaCall(L, 2, 1, 0) == LUA_OK && lua_type(L, -1) == LUA_TNUMBER)
             return static_cast<int32_t>(lua_tointeger(L, -1));
         return 200;
+#endif
     default:
         return 0;
     }
@@ -1568,9 +1631,10 @@ static void LuaIl2CppAppDomain_AddBuiltinLoaderInternal(Il2CppString* name, Il2C
         return;
 
     std::string modName = ManagedStringToUtf8(name);
+    lua_pushlstring(L, modName.c_str(), modName.size());
     ObjectRegistry::Push(L, reinterpret_cast<Il2CppObject*>(initer), initer->object.klass, LUA_NOREF);
     lua_pushcclosure(L, InvokeManagedBuiltinLoader, 1);
-    lua_setfield(L, -2, modName.c_str());
+    ProtectedTableSet(L);
 }
 
 void XLuaCompatInternalCalls::Register()

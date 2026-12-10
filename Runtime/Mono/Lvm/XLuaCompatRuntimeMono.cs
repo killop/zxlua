@@ -14,6 +14,7 @@ namespace ZLua.Lvm
         private static readonly List<Delegate> s_pinnedBuiltinLoaders = new List<Delegate>();
         private static int s_pgetRef = LuaConsts.LuaNoRef;
         private static int s_psetRef = LuaConsts.LuaNoRef;
+        private static int s_envHolderFactoryRef = LuaConsts.LuaNoRef;
         private static IntPtr s_helperState;
 
         internal static void Shutdown()
@@ -21,12 +22,13 @@ namespace ZLua.Lvm
             s_pinnedBuiltinLoaders.Clear();
             s_pgetRef = LuaConsts.LuaNoRef;
             s_psetRef = LuaConsts.LuaNoRef;
+            s_envHolderFactoryRef = LuaConsts.LuaNoRef;
             s_helperState = IntPtr.Zero;
         }
 
         private static void EnsureTableAccessHelpers(IntPtr L)
         {
-            if (s_helperState == L && s_pgetRef > 0 && s_psetRef > 0)
+            if (s_helperState == L && s_pgetRef > 0 && s_psetRef > 0 && s_envHolderFactoryRef > 0)
             {
                 return;
             }
@@ -44,6 +46,12 @@ namespace ZLua.Lvm
                 if (LuaDllExtension.loadbuffer(L, psetCode, "=zlua_pset") == 0 && LuaDll.lua_pcall(L, 0, 1, 0) == 0)
                 {
                     s_psetRef = LuaDll.luaL_ref(L, LuaConsts.LuaRegistryIndex);
+                }
+
+                byte[] envFactoryCode = System.Text.Encoding.ASCII.GetBytes("return function(e) return function() return e end end");
+                if (LuaDllExtension.loadbuffer(L, envFactoryCode, "=zlua_envholder") == 0 && LuaDll.lua_pcall(L, 0, 1, 0) == 0)
+                {
+                    s_envHolderFactoryRef = LuaDll.luaL_ref(L, LuaConsts.LuaRegistryIndex);
                 }
 
                 s_helperState = L;
@@ -157,7 +165,7 @@ namespace ZLua.Lvm
 
                 if (envTableRef > 0)
                 {
-                    SetChunkEnv(L, -1, envTableRef);
+                    SetChunkEnv(L, -1, envTableRef, isLoadedChunk: true);
                 }
 
                 if (LuaDll.lua_pcall(L, 0, LuaConsts.LuaMultiRet, errFunc) != 0)
@@ -191,7 +199,7 @@ namespace ZLua.Lvm
 
                 if (envTableRef > 0)
                 {
-                    SetChunkEnv(L, -1, envTableRef);
+                    SetChunkEnv(L, -1, envTableRef, isLoadedChunk: true);
                 }
 
                 if (returnType == typeof(XLua.LuaFunction))
@@ -1073,7 +1081,7 @@ namespace ZLua.Lvm
             try
             {
                 LuaDll.lua_rawgeti(L, LuaConsts.LuaRegistryIndex, funcRef);
-                SetChunkEnv(L, -1, envTableRef);
+                SetChunkEnv(L, -1, envTableRef, isLoadedChunk: false);
             }
             finally
             {
@@ -1140,6 +1148,19 @@ namespace ZLua.Lvm
                         return 0;
 
                     case XLua.LuaGCOptions.LUA_GCSETPAUSE:
+                        if (LuaDll.IsLua55)
+                        {
+                            LuaDll.lua_pushstring(L, "param");
+                            LuaDll.lua_pushstring(L, "pause");
+                            LuaDll.lua_pushinteger(L, data);
+                            if (LuaDll.lua_pcall(L, 3, 1, 0) == 0 && LuaDll.lua_type(L, -1) == LuaDataType.Number)
+                            {
+                                return (int)LuaDll.lua_tointeger(L, -1);
+                            }
+
+                            throw new XLua.LuaException(LuaDllExtension.FormatErrorObject(L, -1));
+                        }
+
                         LuaDll.lua_pushstring(L, "setpause");
                         LuaDll.lua_pushinteger(L, data);
                         if (LuaDll.lua_pcall(L, 2, 1, 0) == 0 && LuaDll.lua_type(L, -1) == LuaDataType.Number)
@@ -1150,6 +1171,19 @@ namespace ZLua.Lvm
                         return 200;
 
                     case XLua.LuaGCOptions.LUA_GCSETSTEPMUL:
+                        if (LuaDll.IsLua55)
+                        {
+                            LuaDll.lua_pushstring(L, "param");
+                            LuaDll.lua_pushstring(L, "stepmul");
+                            LuaDll.lua_pushinteger(L, data);
+                            if (LuaDll.lua_pcall(L, 3, 1, 0) == 0 && LuaDll.lua_type(L, -1) == LuaDataType.Number)
+                            {
+                                return (int)LuaDll.lua_tointeger(L, -1);
+                            }
+
+                            throw new XLua.LuaException(LuaDllExtension.FormatErrorObject(L, -1));
+                        }
+
                         LuaDll.lua_pushstring(L, "setstepmul");
                         LuaDll.lua_pushinteger(L, data);
                         if (LuaDll.lua_pcall(L, 2, 1, 0) == 0 && LuaDll.lua_type(L, -1) == LuaDataType.Number)
@@ -1187,9 +1221,59 @@ namespace ZLua.Lvm
                     return;
                 }
 
-                IntPtr fnPtr = Marshal.GetFunctionPointerForDelegate(initer);
+                LuaCSFunction guarded;
+                if (initer is XLua.LuaDLL.lua_CSFunction csFn)
+                {
+                    guarded = state =>
+                    {
+                        LuaCallbackBoundary.Enter();
+                        try
+                        {
+                            try
+                            {
+                                return csFn(state);
+                            }
+                            catch (Exception ex)
+                            {
+                                return LuaCallbackBoundary.ToLuaError(state, ex);
+                            }
+                        }
+                        finally
+                        {
+                            LuaCallbackBoundary.Leave();
+                        }
+                    };
+                }
+                else
+                {
+                    guarded = state =>
+                    {
+                        LuaCallbackBoundary.Enter();
+                        try
+                        {
+                            try
+                            {
+                                object ret = initer.DynamicInvoke(state);
+                                return ret is int count ? count : 0;
+                            }
+                            catch (Exception ex)
+                            {
+                                return LuaCallbackBoundary.ToLuaError(state, ex);
+                            }
+                        }
+                        finally
+                        {
+                            LuaCallbackBoundary.Leave();
+                        }
+                    };
+                }
+
+                s_pinnedBuiltinLoaders.Add(guarded);
+                IntPtr fnPtr = Marshal.GetFunctionPointerForDelegate(guarded);
                 LuaCallbackGate.PushCFunction(L, fnPtr);
-                LuaDll.lua_setfield(L, -2, name);
+                BytesMarshal.PushStringAsOctets(L, name);
+                LuaDll.lua_insert(L, -2);
+                ProtectedSetTable(L);
             }
             finally
             {
@@ -1197,16 +1281,26 @@ namespace ZLua.Lvm
             }
         }
 
-        private static void SetChunkEnv(IntPtr L, int funcIdx, int envTableRef)
+        private static void SetChunkEnv(IntPtr L, int funcIdx, int envTableRef, bool isLoadedChunk)
         {
+            if (envTableRef <= 0)
+            {
+                return;
+            }
+
             int absFunc = LuaDll.lua_absindex(L, funcIdx);
             LuaDll.lua_rawgeti(L, LuaConsts.LuaRegistryIndex, envTableRef);
+            if (!LuaDll.lua_istable(L, -1))
+            {
+                LuaDll.lua_pop(L, 1);
+                throw new ArgumentException("Environment must be a Lua table.", nameof(envTableRef));
+            }
 #if ZLUA_LUA_5_1 || ZLUA_USE_LUAJIT || ZLUA_LUAJIT_2_0 || ZLUA_LUAJIT_2_1
             LuaDll.lua_setfenv(L, absFunc);
 #else
-            // Lua 5.2+: first upvalue of a loaded chunk is _ENV; for general closures find _ENV.
+            // Lua 5.2+: search strictly for "_ENV"; only fall back to upvalue 1 on stripped loaded chunks.
             int upIdx = 1;
-            int envUpIdx = 1;
+            int envUpIdx = 0;
             while (true)
             {
                 IntPtr namePtr = LuaDll.lua_getupvalue(L, absFunc, upIdx);
@@ -1223,14 +1317,46 @@ namespace ZLua.Lvm
                     break;
                 }
 
+                if (isLoadedChunk && upIdx == 1 && string.IsNullOrEmpty(upName))
+                {
+                    envUpIdx = 1;
+                }
+
                 upIdx++;
             }
 
-            if (LuaDll.lua_setupvalue(L, absFunc, envUpIdx) == IntPtr.Zero)
+            if (envUpIdx == 0)
             {
-                // Function has no _ENV upvalue; pop the unused table.
+                // Closure does not capture _ENV: preserve all captured locals untouched.
                 LuaDll.lua_pop(L, 1);
+                return;
             }
+
+            if (isLoadedChunk)
+            {
+                if (LuaDll.lua_setupvalue(L, absFunc, envUpIdx) == IntPtr.Zero)
+                {
+                    LuaDll.lua_pop(L, 1);
+                }
+
+                return;
+            }
+
+            // Existing closure may share its _ENV UpVal with sibling closures: detach via lua_upvaluejoin.
+            EnsureTableAccessHelpers(L);
+            int envIdx = LuaDll.lua_gettop(L);
+            LuaDll.lua_rawgeti(L, LuaConsts.LuaRegistryIndex, s_envHolderFactoryRef);
+            LuaDll.lua_pushvalue(L, envIdx);
+            if (LuaDll.lua_pcall(L, 1, 1, 0) != 0)
+            {
+                string err = LuaDllExtension.FormatErrorObject(L, -1);
+                LuaDll.lua_pop(L, 2);
+                throw new XLua.LuaException(err);
+            }
+
+            int holderIdx = LuaDll.lua_gettop(L);
+            LuaDll.lua_upvaluejoin(L, absFunc, envUpIdx, holderIdx, 1);
+            LuaDll.lua_pop(L, 2); // pop holder and env
 #endif
         }
 
@@ -1467,18 +1593,14 @@ namespace ZLua.Lvm
 
             int count = newTop - oldTop;
             var results = new object[count];
-            int typeIdx = 0;
-            if (returnTypes != null && returnTypes.Length > 0 && returnTypes[0] == typeof(void))
-            {
-                typeIdx = 1;
-            }
-
             for (int i = 0; i < count; i++)
             {
-                Type desired = (returnTypes != null && typeIdx < returnTypes.Length)
-                    ? returnTypes[typeIdx++]
+                Type desired = (returnTypes != null && i < returnTypes.Length)
+                    ? returnTypes[i]
                     : typeof(object);
-                results[i] = PopTypedValue(L, oldTop + 1 + i, desired);
+                results[i] = desired == typeof(void)
+                    ? null
+                    : PopTypedValue(L, oldTop + 1 + i, desired);
             }
 
             return results;
