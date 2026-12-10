@@ -468,13 +468,41 @@ void TypeRegistryCommon::WriteCommonTypeFields(lua_State* L, Il2CppClass* klass,
 
 void TypeRegistryCommon::RegisterStaticLiteralFields(lua_State* L, Il2CppClass* klass, int typeTableIndex)
 {
+    LuaStackGuard stackGuard(L);
+    const int absTypeTable = lua_absindex(L, typeTableIndex);
+    int targetTable = absTypeTable;
+    if (lua_getmetatable(L, absTypeTable) != 0)
+    {
+        const int smtIndex = lua_gettop(L);
+        lua_getfield(L, smtIndex, LuaConsts::MetaIndex);
+        if (lua_istable(L, -1))
+        {
+            // FastMetatable mode: store literals on __index memberTable so reads stay O(1)
+            // while writes route through __newindex and reject mutation (B-M11).
+            targetTable = lua_gettop(L);
+        }
+        else
+        {
+            // Legacy C __index mode: StaticIndex falls back to rawget(smt, key), while writes hit StaticNewIndex.
+            lua_pop(L, 1);
+            targetTable = smtIndex;
+        }
+    }
+
     MetadataUtil::EnsureFields(klass);
     for (uint16_t i = 0; i < klass->field_count; ++i)
     {
         FieldInfo* field = klass->fields + i;
         if (!MetadataUtil::IsStaticLiteralField(field))
             continue;
-        uint8_t value[8];
+        lua_pushstring(L, field->name);
+        lua_rawget(L, targetTable);
+        const bool exists = !lua_isnil(L, -1);
+        lua_pop(L, 1);
+        if (exists)
+            continue;
+
+        uint8_t value[8] = {};
         il2cpp::vm::Field::GetDefaultFieldValue(field, value);
 
         const Il2CppType* type = field->type;
@@ -501,10 +529,10 @@ void TypeRegistryCommon::RegisterStaticLiteralFields(lua_State* L, Il2CppClass* 
         case IL2CPP_TYPE_VALUETYPE:
         case IL2CPP_TYPE_GENERICINST:
         {
-            Il2CppClass* klass = il2cpp::vm::Class::FromIl2CppType(field->type);
-            if (klass->enumtype)
+            Il2CppClass* fieldKlass = il2cpp::vm::Class::FromIl2CppType(field->type);
+            if (fieldKlass->enumtype)
             {
-                type = il2cpp::vm::Class::GetEnumBaseType(klass);
+                type = il2cpp::vm::Class::GetEnumBaseType(fieldKlass);
                 goto restart;
             }
             continue;
@@ -512,7 +540,9 @@ void TypeRegistryCommon::RegisterStaticLiteralFields(lua_State* L, Il2CppClass* 
         default:
             continue;
         }
-        lua_setfield(L, typeTableIndex, field->name);
+        lua_pushstring(L, field->name);
+        lua_insert(L, -2);
+        lua_rawset(L, targetTable);
     }
 }
 

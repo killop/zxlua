@@ -170,7 +170,6 @@ void LuaEnv::RegisterZLuaApi()
 
 void LuaEnv::RegisterLibs()
 {
-    luaL_openlibs(g_state);
     RegisterPrintCallback();
     RegisterZLuaApi();
 }
@@ -191,6 +190,9 @@ void LuaEnv::Initialize()
     }
     try
     {
+        // Open standard Lua libraries BEFORE globals.lua so __zluaErrorHandler can capture
+        // immutable upvalues for debug.traceback and tostring.
+        luaL_openlibs(g_state);
         RegisterGlobals();
         RegisterLibs();
         ObjectRegistry::Initialize(g_state);

@@ -2,8 +2,10 @@ local _traceback = debug and debug.traceback
 local _tostring = tostring
 
 function __zluaErrorHandler(err)
-    if _traceback then
-        return _traceback(err, 2)
+    local tb = _traceback or (debug and debug.traceback)
+    if tb then
+        return tb(err, 2)
     end
-    return _tostring(err)
+    local ts = _tostring or tostring
+    return ts and ts(err) or err
 end
