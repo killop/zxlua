@@ -107,6 +107,7 @@ public:
 
     static Il2CppClass* FindTypeAcrossAssemblies(const char* className);
     static void RegisterTypeAlias(Il2CppClass* klass, const char* aliasTypeName);
+    static void ClearXLuaTypeLookupCache();
     static void ClearXLuaTypeCaches();
 
     static bool TryReadLuaAlias(const MethodInfo* method, std::string& aliasOut);
@@ -284,7 +285,20 @@ public:
 
     static int32_t GetMethodGenericParameterCount(const MethodInfo* method)
     {
-        return method->is_inflated ? method->genericMethod->context.method_inst->type_argc : il2cpp::vm::MetadataCache::GetGenericContainerCount(method->genericContainerHandle);
+        if (method == nullptr)
+            return 0;
+        if (method->is_inflated)
+        {
+            if (method->genericMethod != nullptr && method->genericMethod->context.method_inst != nullptr)
+                return static_cast<int32_t>(method->genericMethod->context.method_inst->type_argc);
+            if (method->genericMethod != nullptr && method->genericMethod->methodDefinition != nullptr &&
+                method->genericMethod->methodDefinition->genericContainerHandle != nullptr)
+                return il2cpp::vm::MetadataCache::GetGenericContainerCount(method->genericMethod->methodDefinition->genericContainerHandle);
+            return 0;
+        }
+        return method->genericContainerHandle != nullptr
+            ? il2cpp::vm::MetadataCache::GetGenericContainerCount(method->genericContainerHandle)
+            : 0;
     }
 
     /// True when typeArgs satisfy the open method's generic parameter constraints (class / struct / new() / type bounds).

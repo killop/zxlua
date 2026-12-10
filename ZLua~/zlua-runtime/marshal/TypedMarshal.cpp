@@ -116,6 +116,11 @@ restart:
             type = &klass->element_class->byval_arg;
             goto restart;
         }
+        if (klass->nullabletype)
+        {
+            StructMarshal::PushNullableValue(L, ptr, klass, LUA_NOREF);
+            break;
+        }
         if (il2cpp::vm::Class::IsValuetype(klass))
         {
             StructMarshal::PushValue(L, ptr, klass);

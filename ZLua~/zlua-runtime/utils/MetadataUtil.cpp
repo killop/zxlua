@@ -22,6 +22,7 @@
 
 #include "../LuaConsts.h"
 
+#include "metadata/GenericMetadata.h"
 #include "vm/Assembly.h"
 #include "vm/Class.h"
 #include "vm/Field.h"
@@ -258,6 +259,11 @@ void MetadataUtil::RegisterTypeAlias(Il2CppClass* klass, const char* aliasTypeNa
     s_xluaTypeCache[key] = klass;
 }
 
+void MetadataUtil::ClearXLuaTypeLookupCache()
+{
+    s_xluaTypeCache.clear();
+}
+
 void MetadataUtil::ClearXLuaTypeCaches()
 {
     s_xluaTypeCache.clear();
@@ -368,7 +374,11 @@ Il2CppClass* MetadataUtil::FindTypeAcrossAssemblies(const char* className)
             if (genDef != nullptr && ZLuaIsGenericTypeDefinition(genDef))
             {
                 std::vector<std::string> argNames = SplitTopLevelComma(argStr);
-                if (argNames.size() <= 32)
+                Il2CppMetadataGenericContainerHandle genContainer = il2cpp::vm::Class::GetGenericContainer(genDef);
+                const int32_t expectedArity = genContainer != nullptr
+                    ? il2cpp::vm::MetadataCache::GetGenericContainerCount(genContainer)
+                    : 0;
+                if (expectedArity > 0 && argNames.size() == static_cast<size_t>(expectedArity) && argNames.size() <= 32)
                 {
                     const Il2CppType* typeArgs[32];
                     bool ok = true;
@@ -376,7 +386,7 @@ Il2CppClass* MetadataUtil::FindTypeAcrossAssemblies(const char* className)
                     {
                         std::string trimmed = TrimSpaces(argNames[i]);
                         Il2CppClass* argKlass = FindTypeAcrossAssemblies(trimmed.c_str());
-                        if (argKlass == nullptr)
+                        if (argKlass == nullptr || argKlass == il2cpp_defaults.void_class || argKlass->is_byref_like || ZLuaIsGenericTypeDefinition(argKlass))
                         {
                             ok = false;
                             break;
@@ -1422,7 +1432,7 @@ static LuaMarshalType ReadDeclaredMarshalTypeFromToken(const MethodInfo* method,
     if (method == nullptr || method->klass == nullptr)
         return LuaMarshalType::Default;
 
-    const uint32_t token = il2cpp::vm::Method::GetParameterToken(method, parameterTokenIndex);
+    const uint32_t token = MetadataUtil::GetParameterToken(method, parameterTokenIndex);
     LuaMarshalType marshalType = LuaMarshalType::Default;
     if (!TryReadLuaMarshalTypeFromToken(method->klass->image, token, marshalType))
         return LuaMarshalType::Default;
@@ -1662,6 +1672,8 @@ void MetadataUtil::NullableSetHasValue(void* dataAddr, Il2CppClass* klass)
 
 static bool HasPublicParameterlessCtor(Il2CppClass* klass)
 {
+    if (klass == nullptr || il2cpp::vm::Class::IsAbstract(klass) || il2cpp::vm::Class::IsInterface(klass))
+        return false;
     if (MetadataUtil::IsValueTypeClass(klass))
         return true;
 
@@ -1729,15 +1741,35 @@ bool MetadataUtil::MethodGenericTypeArgsSatisfyConstraints(const MethodInfo* ope
             if (constraintType == nullptr)
                 continue;
 
-            // Inflate constraints that refer to other method type parameters.
+            // Inflate constraints that refer to method or class type parameters.
             const Il2CppType* effectiveConstraint = constraintType;
-            if (constraintType->type == IL2CPP_TYPE_MVAR || constraintType->type == IL2CPP_TYPE_VAR)
+            if (constraintType->type == IL2CPP_TYPE_MVAR)
             {
                 Il2CppMetadataGenericParameterHandle constraintGp = il2cpp::vm::MetadataCache::GetGenericParameterFromType(constraintType);
                 Il2CppGenericParameterInfo info = il2cpp::vm::MetadataCache::GetGenericParameterInfo(constraintGp);
                 if ((uint32_t)info.num >= typeArgCount)
                     return false;
                 effectiveConstraint = typeArgs[info.num];
+            }
+            else if (constraintType->type == IL2CPP_TYPE_VAR)
+            {
+                Il2CppMetadataGenericParameterHandle constraintGp = il2cpp::vm::MetadataCache::GetGenericParameterFromType(constraintType);
+                Il2CppGenericParameterInfo info = il2cpp::vm::MetadataCache::GetGenericParameterInfo(constraintGp);
+                const Il2CppGenericInst* classInst = (openMethod->klass != nullptr && openMethod->klass->generic_class != nullptr)
+                    ? openMethod->klass->generic_class->context.class_inst
+                    : nullptr;
+                if (classInst == nullptr || (uint32_t)info.num >= classInst->type_argc)
+                    return false;
+                effectiveConstraint = classInst->type_argv[info.num];
+            }
+            else if (constraintType->type == IL2CPP_TYPE_GENERICINST)
+            {
+                // Generic constraint referencing T/U (e.g. IComparable<T>): skip raw uninflated check rather than false-failing or crashing.
+                Il2CppGenericContext ctx{};
+                if (openMethod->klass != nullptr && openMethod->klass->generic_class != nullptr)
+                    ctx.class_inst = openMethod->klass->generic_class->context.class_inst;
+                ctx.method_inst = il2cpp::vm::MetadataCache::GetGenericInst(typeArgs, typeArgCount);
+                effectiveConstraint = il2cpp::metadata::GenericMetadata::InflateIfNeeded(constraintType, &ctx, true);
             }
 
             Il2CppClass* constraintKlass = il2cpp::vm::Class::FromIl2CppType(effectiveConstraint);
@@ -1780,7 +1812,7 @@ uint32_t MetadataUtil::GetParameterToken(const MethodInfo* method, int paramInde
 
 bool MetadataUtil::HasParameterMarshalAsAttribute(const Il2CppImage* image, uint32_t token)
 {
-    Il2CppMetadataCustomAttributeHandle customAttributeHandle = il2cpp::vm::GlobalMetadata::GetCustomAttributeTypeToken(image, token);
+    Il2CppMetadataCustomAttributeHandle customAttributeHandle = il2cpp::vm::MetadataCache::GetCustomAttributeTypeToken(image, token);
     return CustomAttributeHandleHasAttribute(customAttributeHandle, s_luaMarshalAsAttributeClass);
 }
 

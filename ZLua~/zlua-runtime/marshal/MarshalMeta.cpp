@@ -458,7 +458,7 @@ static bool TryParseLuaMarshalAsData(const Il2CppImage* image, uint32_t token, L
     if (!MetadataUtil::HasParameterMarshalAsAttribute(image, token))
         return false;
 
-    Il2CppMetadataCustomAttributeHandle customAttributeHandle = il2cpp::vm::GlobalMetadata::GetCustomAttributeTypeToken(image, token);
+    Il2CppMetadataCustomAttributeHandle customAttributeHandle = il2cpp::vm::MetadataCache::GetCustomAttributeTypeToken(image, token);
     Il2CppObject* attr = il2cpp::vm::Reflection::GetCustomAttribute(customAttributeHandle, MetadataUtil::GetLuaMarshalAsAttributeClass());
     IL2CPP_ASSERT(attr != nullptr);
     FillLuaMarshalAsDataFromAttribute(attr, data);
@@ -499,7 +499,7 @@ static bool TryParseLuaMarshalAsDataFromType(Il2CppClass* klass, LuaMarshalAsDat
     if (!il2cpp::vm::Class::HasAttribute(owner, attrClass))
         return false;
 
-    Il2CppMetadataCustomAttributeHandle handle = il2cpp::vm::GlobalMetadata::GetCustomAttributeTypeToken(owner->image, owner->token);
+    Il2CppMetadataCustomAttributeHandle handle = il2cpp::vm::MetadataCache::GetCustomAttributeTypeToken(owner->image, owner->token);
     Il2CppObject* attr = il2cpp::vm::Reflection::GetCustomAttribute(handle, attrClass);
     IL2CPP_ASSERT(attr != nullptr);
     FillLuaMarshalAsDataFromAttribute(attr, data);
