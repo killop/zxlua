@@ -15,6 +15,7 @@ namespace ZLua.Utils
         public string ApiFamilyDefine { get; set; }
         public string DllLogicalName { get; set; }
         public bool IsLuaJit { get; set; }
+        public bool IsZLuaVm { get; set; }
         public string SourceDir { get; set; }
     }
 
@@ -58,6 +59,22 @@ namespace ZLua.Utils
             }
 
             string id = versionId.Trim();
+
+            if (string.Equals(id, "zluavm", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(id, "zluavm-5.3", StringComparison.OrdinalIgnoreCase))
+            {
+                info = new LuaVersionInfo
+                {
+                    Id = "zluavm",
+                    Series = "lua-5.3",
+                    ApiFamilyDefine = "ZLUA_LUA_5_3",
+                    DllLogicalName = "lua53",
+                    IsLuaJit = false,
+                    IsZLuaVm = true,
+                    SourceDir = CommonPaths.ZluaVmPathInPackage,
+                };
+                return true;
+            }
 
             Match jit = s_luaJit.Match(id);
             if (jit.Success)
@@ -131,7 +148,7 @@ namespace ZLua.Utils
         /// </summary>
         public static bool UsesLuaVmPatches(LuaVersionInfo info)
         {
-            if (info == null || info.IsLuaJit)
+            if (info == null || info.IsLuaJit || info.IsZLuaVm)
             {
                 return false;
             }
@@ -163,6 +180,11 @@ namespace ZLua.Utils
             if (info == null || info.IsLuaJit)
             {
                 return false;
+            }
+
+            if (info.IsZLuaVm)
+            {
+                return true;
             }
 
             Match m = s_pucRio.Match(info.Id ?? string.Empty);

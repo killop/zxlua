@@ -63,6 +63,9 @@ namespace ZLua
         public static string ZluaRuntimePathInPackage =>
             Path.GetFullPath(Path.Combine(ZLuaDataPathInPackage, "zlua-runtime"));
 
+        public static string ZluaVmPathInPackage =>
+            Path.GetFullPath(Path.Combine(ZLuaDataPathInPackage, "zlua-vm"));
+
         /// <summary>
         /// Cached upstream Lua / LuaJIT trees (not shipped in the UPM package).
         /// PUC-Rio tarballs are downloaded here; LuaJIT is cloned into a staging dir and moved in.

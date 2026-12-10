@@ -33,8 +33,14 @@ namespace ZLua
         [Tooltip("Enable ZLua")]
         public bool enable = true;
 
-        [Tooltip("PUC-Rio: lua-X.Y.Z (downloaded from lua.org into Library/ZLua/LuaSrcCache). LuaJIT: luajit-M.N (clone into LuaSrcCache/luajit-M.N). Empty = lua-5.5.0. See spec 11-MULTI-VERSION.")]
+        [Tooltip("Built-in ZLuaVM: 'zluavm' (standalone C++ Lua 5.3 VM, offline, zero-cost C++ EH, IC, inline Vec2/Vec3, PC/Android Native JIT). PUC-Rio: lua-X.Y.Z. LuaJIT: luajit-M.N. Empty = lua-5.5.0.")]
         public string luaVersionId = "lua-5.5.0";
+
+        [Tooltip("ZLuaVM: store small math value types (Vector2/Vector3/Vec3 <= 12B) inline inside 16-byte TValue with zero GC allocation (C# struct value semantics). Disable to fall back to userdata aliasing semantics.")]
+        public bool enableInlineMathStructs = true;
+
+        [Tooltip("ZLuaVM: enable PC (Windows x64 / macOS) and Android (ARM64) runtime Native JIT compiler. Automatically compiled out on iOS/tvOS/visionOS/WebGL/Consoles.")]
+        public bool enableNativeJit = true;
 
         [Tooltip("MarshalAs XML files or directories (relative to project root or absolute). See spec marshal/02-MARSHAL-AS §9.")]
         public string[] marshalAsXmlPaths;

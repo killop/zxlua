@@ -116,6 +116,19 @@ namespace ZLua.Utils
         /// </summary>
         public static string EnsureAvailable(LuaVersionInfo info)
         {
+            if (info.IsZLuaVm)
+            {
+                string vmDir = CommonPaths.ZluaVmPathInPackage;
+                if (!File.Exists(Path.Combine(vmDir, "lua.h")))
+                {
+                    throw new InvalidOperationException(
+                        $"[ZLua] Built-in ZLuaVM sources missing: {vmDir}");
+                }
+
+                Debug.Log($"[ZLua] Using built-in standalone ZLuaVM sources: {vmDir}");
+                return vmDir;
+            }
+
             string cacheDir = info.SourceDir;
             if (IsSourceReady(cacheDir))
             {

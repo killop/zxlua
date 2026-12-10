@@ -121,6 +121,11 @@ namespace ZLua.Utils
                 return 501;
             }
 
+            if (luaInfo.IsZLuaVm)
+            {
+                return 503;
+            }
+
             Match m = Regex.Match(luaInfo.Id ?? string.Empty, @"^lua-(\d+)\.(\d+)\.", RegexOptions.CultureInvariant);
             if (!m.Success)
             {
