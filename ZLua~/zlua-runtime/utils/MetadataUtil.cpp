@@ -24,6 +24,7 @@
 
 #include "vm/Assembly.h"
 #include "vm/Class.h"
+#include "vm/Field.h"
 #include "vm/MetadataCache.h"
 #include "vm/Object.h"
 #include "vm/Property.h"
@@ -38,6 +39,7 @@
 #include "utils/HashUtils.h"
 
 #include <cstring>
+#include <unordered_map>
 #include <unordered_set>
 
 namespace zlua
@@ -52,6 +54,26 @@ static Il2CppClass* s_luaExceptionClass = nullptr;
 static Il2CppClass* s_luaMethodClass = nullptr;
 static Il2CppClass* s_byteArrayClass = nullptr;
 static const MethodInfo* s_ObjectToStringMethod = nullptr;
+
+// xLua compatibility reflection handles
+static Il2CppClass* s_xluaBaseClass = nullptr;
+static Il2CppClass* s_xluaTableClass = nullptr;
+static Il2CppClass* s_xluaFunctionClass = nullptr;
+static Il2CppClass* s_xluaUserDataClass = nullptr;
+static Il2CppClass* s_xluaRawObjectClass = nullptr;
+static FieldInfo* s_xluaBaseLuaRefField = nullptr;
+static const MethodInfo* s_xluaCreateTableMethod = nullptr;
+static const MethodInfo* s_xluaCreateFunctionMethod = nullptr;
+static const MethodInfo* s_xluaCreateUserDataMethod = nullptr;
+static const MethodInfo* s_xluaRawObjectGetTargetMethod = nullptr;
+static Il2CppClass* s_iEnumerableClass = nullptr;
+static Il2CppClass* s_weakReferenceClass = nullptr;
+static const MethodInfo* s_weakReferenceCtor = nullptr;
+static const MethodInfo* s_weakReferenceGetTarget = nullptr;
+static const MethodInfo* s_delegateCombineMethod = nullptr;
+static const MethodInfo* s_delegateRemoveMethod = nullptr;
+static std::unordered_map<std::string, Il2CppClass*> s_xluaTypeCache;
+static std::unordered_map<std::string, Il2CppClass*> s_xluaAliasTypes;
 
 static void ResolveParamArrayAttributeClass()
 {
@@ -96,6 +118,286 @@ static void ResolveObjectToStringMethod()
     IL2CPP_ASSERT(s_ObjectToStringMethod != nullptr);
 }
 
+static void ResolveXLuaCompatClasses()
+{
+    const Il2CppAssembly* commonAsm = MetadataUtil::ResolveAssembly("ZLua.Common");
+    if (commonAsm != nullptr && commonAsm->image != nullptr)
+    {
+        s_xluaBaseClass = il2cpp::vm::Class::FromName(commonAsm->image, "XLua", "LuaBase");
+        s_xluaTableClass = il2cpp::vm::Class::FromName(commonAsm->image, "XLua", "LuaTable");
+        s_xluaFunctionClass = il2cpp::vm::Class::FromName(commonAsm->image, "XLua", "LuaFunction");
+        s_xluaUserDataClass = il2cpp::vm::Class::FromName(commonAsm->image, "XLua", "LuaUserData");
+        s_xluaRawObjectClass = il2cpp::vm::Class::FromName(commonAsm->image, "XLua", "RawObject");
+
+        if (s_xluaBaseClass != nullptr)
+        {
+            il2cpp::vm::Class::Init(s_xluaBaseClass);
+            s_xluaBaseLuaRefField = il2cpp::vm::Class::GetFieldFromName(s_xluaBaseClass, "luaReference");
+            s_xluaCreateTableMethod = MetadataUtil::FindMethod(s_xluaBaseClass, "CreateTable", 1, true);
+            s_xluaCreateFunctionMethod = MetadataUtil::FindMethod(s_xluaBaseClass, "CreateFunction", 1, true);
+            s_xluaCreateUserDataMethod = MetadataUtil::FindMethod(s_xluaBaseClass, "CreateUserData", 1, true);
+        }
+
+        if (s_xluaRawObjectClass != nullptr)
+        {
+            il2cpp::vm::Class::Init(s_xluaRawObjectClass);
+            s_xluaRawObjectGetTargetMethod = MetadataUtil::FindMethod(s_xluaRawObjectClass, "get_Target", 0, false);
+        }
+    }
+
+    const Il2CppImage* corlib = il2cpp::vm::Image::GetCorlib();
+    if (corlib != nullptr)
+    {
+        s_iEnumerableClass = il2cpp::vm::Class::FromName(corlib, "System.Collections", "IEnumerable");
+        s_weakReferenceClass = il2cpp::vm::Class::FromName(corlib, "System", "WeakReference");
+        if (s_weakReferenceClass != nullptr)
+        {
+            il2cpp::vm::Class::Init(s_weakReferenceClass);
+            s_weakReferenceCtor = MetadataUtil::FindMethod(s_weakReferenceClass, ".ctor", 1, false);
+            s_weakReferenceGetTarget = MetadataUtil::FindMethod(s_weakReferenceClass, "get_Target", 0, false);
+        }
+    }
+
+    if (il2cpp_defaults.delegate_class != nullptr)
+    {
+        s_delegateCombineMethod = MetadataUtil::FindMethod(il2cpp_defaults.delegate_class, "Combine", 2, true);
+        s_delegateRemoveMethod = MetadataUtil::FindMethod(il2cpp_defaults.delegate_class, "Remove", 2, true);
+    }
+}
+
+Il2CppClass* MetadataUtil::GetXLuaBaseClass() { return s_xluaBaseClass; }
+Il2CppClass* MetadataUtil::GetXLuaTableClass() { return s_xluaTableClass; }
+Il2CppClass* MetadataUtil::GetXLuaFunctionClass() { return s_xluaFunctionClass; }
+Il2CppClass* MetadataUtil::GetXLuaUserDataClass() { return s_xluaUserDataClass; }
+Il2CppClass* MetadataUtil::GetXLuaRawObjectClass() { return s_xluaRawObjectClass; }
+Il2CppClass* MetadataUtil::GetIEnumerableClass() { return s_iEnumerableClass; }
+Il2CppClass* MetadataUtil::GetWeakReferenceClass() { return s_weakReferenceClass; }
+const MethodInfo* MetadataUtil::GetWeakReferenceCtor() { return s_weakReferenceCtor; }
+const MethodInfo* MetadataUtil::GetWeakReferenceGetTarget() { return s_weakReferenceGetTarget; }
+const MethodInfo* MetadataUtil::GetDelegateCombineMethod() { return s_delegateCombineMethod; }
+const MethodInfo* MetadataUtil::GetDelegateRemoveMethod() { return s_delegateRemoveMethod; }
+
+bool MetadataUtil::IsXLuaBaseObject(Il2CppObject* obj)
+{
+    if (ZLUA_LIKELY(obj == nullptr || s_xluaBaseClass == nullptr))
+        return false;
+    Il2CppClass* k = obj->klass;
+    return ZLUA_UNLIKELY(k == s_xluaBaseClass || k->parent == s_xluaBaseClass || il2cpp::vm::Class::IsAssignableFrom(s_xluaBaseClass, k));
+}
+
+int32_t MetadataUtil::GetXLuaBaseLuaReference(Il2CppObject* obj)
+{
+    if (!IsXLuaBaseObject(obj) || s_xluaBaseLuaRefField == nullptr)
+        return -1;
+    int32_t luaRef = -1;
+    il2cpp::vm::Field::GetValue(obj, s_xluaBaseLuaRefField, &luaRef);
+    return luaRef;
+}
+
+Il2CppObject* MetadataUtil::CreateXLuaTable(int32_t luaRef)
+{
+    if (s_xluaCreateTableMethod == nullptr)
+        return nullptr;
+    void* params[1] = { &luaRef };
+    Il2CppException* exc = nullptr;
+    Il2CppObject* res = il2cpp::vm::Runtime::Invoke(s_xluaCreateTableMethod, nullptr, params, &exc);
+    if (exc != nullptr)
+        il2cpp::vm::Exception::Raise(exc);
+    return res;
+}
+
+Il2CppObject* MetadataUtil::CreateXLuaFunction(int32_t luaRef)
+{
+    if (s_xluaCreateFunctionMethod == nullptr)
+        return nullptr;
+    void* params[1] = { &luaRef };
+    Il2CppException* exc = nullptr;
+    Il2CppObject* res = il2cpp::vm::Runtime::Invoke(s_xluaCreateFunctionMethod, nullptr, params, &exc);
+    if (exc != nullptr)
+        il2cpp::vm::Exception::Raise(exc);
+    return res;
+}
+
+Il2CppObject* MetadataUtil::CreateXLuaUserData(int32_t luaRef)
+{
+    if (s_xluaCreateUserDataMethod == nullptr)
+        return nullptr;
+    void* params[1] = { &luaRef };
+    Il2CppException* exc = nullptr;
+    Il2CppObject* res = il2cpp::vm::Runtime::Invoke(s_xluaCreateUserDataMethod, nullptr, params, &exc);
+    if (exc != nullptr)
+        il2cpp::vm::Exception::Raise(exc);
+    return res;
+}
+
+bool MetadataUtil::IsXLuaRawObject(Il2CppObject* obj)
+{
+    if (ZLUA_LIKELY(obj == nullptr || s_xluaRawObjectClass == nullptr || obj->klass->interface_offsets_count == 0))
+        return false;
+    return il2cpp::vm::Class::IsAssignableFrom(s_xluaRawObjectClass, obj->klass);
+}
+
+Il2CppObject* MetadataUtil::UnwrapXLuaRawObject(Il2CppObject* obj)
+{
+    if (!IsXLuaRawObject(obj) || s_xluaRawObjectGetTargetMethod == nullptr)
+        return obj;
+    const MethodInfo* targetMethod = il2cpp::vm::Object::GetVirtualMethod(obj, s_xluaRawObjectGetTargetMethod);
+    Il2CppException* exc = nullptr;
+    Il2CppObject* target = il2cpp::vm::Runtime::Invoke(targetMethod, obj, nullptr, &exc);
+    if (exc != nullptr)
+        il2cpp::vm::Exception::Raise(exc);
+    return target;
+}
+
+void MetadataUtil::RegisterTypeAlias(Il2CppClass* klass, const char* aliasTypeName)
+{
+    if (klass == nullptr || aliasTypeName == nullptr || aliasTypeName[0] == '\0')
+        return;
+    std::string key(aliasTypeName);
+    s_xluaAliasTypes[key] = klass;
+    s_xluaTypeCache[key] = klass;
+}
+
+void MetadataUtil::ClearXLuaTypeCaches()
+{
+    s_xluaTypeCache.clear();
+    s_xluaAliasTypes.clear();
+}
+
+static Il2CppClass* FindSimpleTypeAcrossAllAssemblies(const char* name)
+{
+    if (name == nullptr || name[0] == '\0')
+        return nullptr;
+
+    Il2CppClass* klass = MetadataUtil::ResolveTypeFromName(name);
+    if (klass != nullptr)
+        return klass;
+
+    const il2cpp::vm::AssemblyVector* assemblies = il2cpp::vm::Assembly::GetAllAssemblies();
+    if (assemblies != nullptr)
+    {
+        for (const Il2CppAssembly* assembly : *assemblies)
+        {
+            if (assembly == nullptr || assembly->image == nullptr)
+                continue;
+            klass = MetadataUtil::ResolveType(assembly, name);
+            if (klass != nullptr)
+                return klass;
+        }
+    }
+    return nullptr;
+}
+
+static std::vector<std::string> SplitTopLevelComma(const std::string& text)
+{
+    std::vector<std::string> parts;
+    int depth = 0;
+    size_t start = 0;
+    for (size_t i = 0; i < text.size(); ++i)
+    {
+        char c = text[i];
+        if (c == '[')
+            depth++;
+        else if (c == ']')
+            depth--;
+        else if (c == ',' && depth == 0)
+        {
+            parts.push_back(text.substr(start, i - start));
+            start = i + 1;
+        }
+    }
+    parts.push_back(text.substr(start));
+    return parts;
+}
+
+static std::string TrimSpaces(const std::string& s)
+{
+    size_t a = 0;
+    while (a < s.size() && (s[a] == ' ' || s[a] == '\t' || s[a] == '\r' || s[a] == '\n'))
+        a++;
+    size_t b = s.size();
+    while (b > a && (s[b - 1] == ' ' || s[b - 1] == '\t' || s[b - 1] == '\r' || s[b - 1] == '\n'))
+        b--;
+    return s.substr(a, b - a);
+}
+
+Il2CppClass* MetadataUtil::FindTypeAcrossAssemblies(const char* className)
+{
+    if (className == nullptr || className[0] == '\0')
+        return nullptr;
+
+    std::string key(className);
+    auto aliasIt = s_xluaAliasTypes.find(key);
+    if (aliasIt != s_xluaAliasTypes.end())
+        return aliasIt->second;
+
+    auto cacheIt = s_xluaTypeCache.find(key);
+    if (cacheIt != s_xluaTypeCache.end())
+        return cacheIt->second;
+
+    Il2CppClass* klass = FindSimpleTypeAcrossAllAssemblies(className);
+
+    // Fallback: dot-separated nested type names (Outer.Inner -> Outer+Inner)
+    if (klass == nullptr && key.find('.') != std::string::npos)
+    {
+        std::vector<size_t> dotPositions;
+        for (size_t i = 0; i < key.size(); ++i)
+        {
+            if (key[i] == '.')
+                dotPositions.push_back(i);
+        }
+        std::string candidate = key;
+        for (int idx = (int)dotPositions.size() - 1; idx >= 0; --idx)
+        {
+            candidate[dotPositions[(size_t)idx]] = '+';
+            klass = FindSimpleTypeAcrossAllAssemblies(candidate.c_str());
+            if (klass != nullptr)
+                break;
+        }
+    }
+
+    // Fallback: closed generic notation DefName`N[Arg1,Arg2]
+    if (klass == nullptr)
+    {
+        size_t bracket = key.find('[');
+        if (bracket != std::string::npos && bracket > 0 && key.back() == ']')
+        {
+            std::string defName = key.substr(0, bracket);
+            std::string argStr = key.substr(bracket + 1, key.size() - bracket - 2);
+            Il2CppClass* genDef = FindTypeAcrossAssemblies(defName.c_str());
+            if (genDef != nullptr && ZLuaIsGenericTypeDefinition(genDef))
+            {
+                std::vector<std::string> argNames = SplitTopLevelComma(argStr);
+                if (argNames.size() <= 32)
+                {
+                    const Il2CppType* typeArgs[32];
+                    bool ok = true;
+                    for (size_t i = 0; i < argNames.size(); ++i)
+                    {
+                        std::string trimmed = TrimSpaces(argNames[i]);
+                        Il2CppClass* argKlass = FindTypeAcrossAssemblies(trimmed.c_str());
+                        if (argKlass == nullptr)
+                        {
+                            ok = false;
+                            break;
+                        }
+                        typeArgs[i] = &argKlass->byval_arg;
+                    }
+                    if (ok)
+                    {
+                        klass = il2cpp::vm::MetadataCache::GetGenericInstanceType(genDef, typeArgs, (uint32_t)argNames.size());
+                    }
+                }
+            }
+        }
+    }
+
+    if (klass != nullptr)
+        s_xluaTypeCache[key] = klass;
+
+    return klass;
+}
+
 Il2CppClass* MetadataUtil::GetLuaMarshalAsAttributeClass()
 {
     return s_luaMarshalAsAttributeClass;
@@ -138,6 +440,7 @@ void MetadataUtil::Initialize()
     ResolveLuaMethodClass();
     ResolveByteArrayClass();
     ResolveObjectToStringMethod();
+    ResolveXLuaCompatClasses();
 }
 
 static void BuildLuaFullNameImpl(std::string& str, const Il2CppType* type)

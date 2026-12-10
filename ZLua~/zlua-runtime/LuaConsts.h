@@ -32,6 +32,22 @@ struct LuaConsts
     static constexpr const char* MetaToString = "__tostring";
     static constexpr const char* MetaLen = "__len";
     static constexpr const char* MetaMode = "__mode";
+    static constexpr const char* MetaAdd = "__add";
+    static constexpr const char* MetaSub = "__sub";
+    static constexpr const char* MetaMul = "__mul";
+    static constexpr const char* MetaDiv = "__div";
+    static constexpr const char* MetaMod = "__mod";
+    static constexpr const char* MetaUnm = "__unm";
+    static constexpr const char* MetaEq = "__eq";
+    static constexpr const char* MetaLt = "__lt";
+    static constexpr const char* MetaLe = "__le";
+    static constexpr const char* MetaBand = "__band";
+    static constexpr const char* MetaBor = "__bor";
+    static constexpr const char* MetaBxor = "__bxor";
+    static constexpr const char* MetaBnot = "__bnot";
+    static constexpr const char* MetaShl = "__shl";
+    static constexpr const char* MetaShr = "__shr";
+    static constexpr const char* MetaPairs = "__pairs";
 
     // Weak-table __mode values
     static constexpr const char* WeakModeValue = "v";

@@ -62,11 +62,11 @@ void LuaLoader::Clear()
     s_moduleLoaderInvoker = nullptr;
 }
 
-static void LoadModuleSource(const char* moduleName, std::string& source)
+static bool LoadModuleSource(const char* moduleName, std::string& source)
 {
     if (s_ModuleLoader == nullptr)
     {
-        LuaException::Throw("Lua module loader is not configured");
+        return false;
     }
 
     Il2CppString* moduleNameStr = il2cpp::vm::String::New(moduleName);
@@ -80,7 +80,7 @@ static void LoadModuleSource(const char* moduleName, std::string& source)
 
     if (result == nullptr)
     {
-        LuaException::Throw("Lua module loader returned null");
+        return false;
     }
     switch (result->klass->byval_arg.type)
     {
@@ -88,7 +88,7 @@ static void LoadModuleSource(const char* moduleName, std::string& source)
     {
         Il2CppString* sourceStr = (Il2CppString*)result;
         source = il2cpp::utils::StringUtils::Utf16ToUtf8(il2cpp::utils::StringUtils::GetChars(sourceStr), il2cpp::utils::StringUtils::GetLength(sourceStr));
-        return;
+        return !source.empty();
     }
     case IL2CPP_TYPE_SZARRAY:
     {
@@ -104,11 +104,12 @@ static void LoadModuleSource(const char* moduleName, std::string& source)
         source = std::string(
             reinterpret_cast<const char*>(il2cpp::vm::Array::GetFirstElementAddress(byteArray)),
             static_cast<size_t>(byteArray->max_length));
-        return;
+        return !source.empty();
     }
     default:
     {
         LuaException::Throw("Unsupported module source type");
+        return false;
     }
     }
 }
@@ -118,7 +119,11 @@ static int ZLuaLoadModule(lua_State* L)
     const char* moduleName = luaL_checkstring(L, 1);
     ZLUA_TRY_BEGIN()
     std::string source;
-    LoadModuleSource(moduleName, source);
+    if (!LoadModuleSource(moduleName, source))
+    {
+        lua_pushnil(L);
+        return 1;
+    }
     lua_pushlstring(L, source.c_str(), source.size());
     return 1;
     ZLUA_TRY_END(L)

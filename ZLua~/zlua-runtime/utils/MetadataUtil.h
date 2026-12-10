@@ -84,6 +84,31 @@ public:
     static Il2CppClass* GetLuaMethodClass();
     static Il2CppClass* GetByteArrayClass();
 
+    // xLua compatibility reflection helpers
+    static Il2CppClass* GetXLuaBaseClass();
+    static Il2CppClass* GetXLuaTableClass();
+    static Il2CppClass* GetXLuaFunctionClass();
+    static Il2CppClass* GetXLuaUserDataClass();
+    static Il2CppClass* GetXLuaRawObjectClass();
+    static Il2CppClass* GetIEnumerableClass();
+    static Il2CppClass* GetWeakReferenceClass();
+    static const MethodInfo* GetWeakReferenceCtor();
+    static const MethodInfo* GetWeakReferenceGetTarget();
+    static const MethodInfo* GetDelegateCombineMethod();
+    static const MethodInfo* GetDelegateRemoveMethod();
+
+    static bool IsXLuaBaseObject(Il2CppObject* obj);
+    static int32_t GetXLuaBaseLuaReference(Il2CppObject* obj);
+    static Il2CppObject* CreateXLuaTable(int32_t luaRef);
+    static Il2CppObject* CreateXLuaFunction(int32_t luaRef);
+    static Il2CppObject* CreateXLuaUserData(int32_t luaRef);
+    static bool IsXLuaRawObject(Il2CppObject* obj);
+    static Il2CppObject* UnwrapXLuaRawObject(Il2CppObject* obj);
+
+    static Il2CppClass* FindTypeAcrossAssemblies(const char* className);
+    static void RegisterTypeAlias(Il2CppClass* klass, const char* aliasTypeName);
+    static void ClearXLuaTypeCaches();
+
     static bool TryReadLuaAlias(const MethodInfo* method, std::string& aliasOut);
     /// Collect [LuaExtension] extension classes on klass (AllowMultiple). Does not walk base types.
     static bool TryReadLuaExtensionTypes(Il2CppClass* klass, std::vector<Il2CppClass*>& outExtensionClasses);
