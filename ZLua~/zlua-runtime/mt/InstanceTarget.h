@@ -34,6 +34,7 @@ class InstanceTarget
 {
   public:
     static UserDataKind GetUserDataKind(lua_State* L, int index);
+    static bool TryGetUserDataInfo(lua_State* L, int index, UserDataInfo& outInfo);
     static UserDataInfo GetUserDataInfo(lua_State* L, int index);
 
     static inline void* ResolveStaticMethodTarget(lua_State* L, int index)

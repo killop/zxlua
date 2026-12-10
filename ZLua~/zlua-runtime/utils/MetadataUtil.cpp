@@ -51,6 +51,7 @@ static Il2CppClass* s_luaMarshalAsAttributeClass = nullptr;
 static Il2CppClass* s_luaAliasAttributeClass = nullptr;
 static Il2CppClass* s_luaExtensionAttributeClass = nullptr;
 static Il2CppClass* s_extensionAttributeClass = nullptr;
+static Il2CppClass* s_compilerGeneratedAttributeClass = nullptr;
 static Il2CppClass* s_luaExceptionClass = nullptr;
 static Il2CppClass* s_luaMethodClass = nullptr;
 static Il2CppClass* s_byteArrayClass = nullptr;
@@ -82,6 +83,7 @@ static void ResolveParamArrayAttributeClass()
     IL2CPP_ASSERT(s_paramArrayAttributeClass != nullptr);
     s_extensionAttributeClass = il2cpp::vm::Class::FromName(il2cpp::vm::Image::GetCorlib(), "System.Runtime.CompilerServices", "ExtensionAttribute");
     IL2CPP_ASSERT(s_extensionAttributeClass != nullptr);
+    s_compilerGeneratedAttributeClass = il2cpp::vm::Class::FromName(il2cpp::vm::Image::GetCorlib(), "System.Runtime.CompilerServices", "CompilerGeneratedAttribute");
 }
 
 static void ResolveLuaClasses()
@@ -1102,6 +1104,20 @@ bool MetadataUtil::IsExtensionMethod(const MethodInfo* method)
     if (method == nullptr || !IsStaticMethod(method) || method->parameters_count < 1)
         return false;
     return il2cpp::vm::Method::HasAttribute(method, s_extensionAttributeClass);
+}
+
+bool MetadataUtil::HasCompilerGeneratedAttribute(const MethodInfo* method)
+{
+    if (method == nullptr || s_compilerGeneratedAttributeClass == nullptr)
+        return false;
+    return il2cpp::vm::Method::HasAttribute(method, s_compilerGeneratedAttributeClass);
+}
+
+bool MetadataUtil::HasCompilerGeneratedAttribute(FieldInfo* field)
+{
+    if (field == nullptr || s_compilerGeneratedAttributeClass == nullptr)
+        return false;
+    return il2cpp::vm::Field::HasAttribute(field, s_compilerGeneratedAttributeClass);
 }
 
 bool MetadataUtil::TryReadLuaExtensionTypes(Il2CppClass* klass, std::vector<Il2CppClass*>& outExtensionClasses)

@@ -147,6 +147,12 @@ IL2CPP_NO_INLINE double PrimitiveMarshal::PopDoubleSlow(lua_State* L, int idx)
     ThrowTypeMismatch(idx, "number");
 }
 
+IL2CPP_NO_INLINE void PrimitiveMarshal::PushBoxedInt64(lua_State* L, int64_t v)
+{
+    Il2CppObject* boxed = il2cpp::vm::Object::Box(il2cpp_defaults.int64_class, &v);
+    ObjectMarshal::Push(L, boxed, il2cpp_defaults.int64_class);
+}
+
 IL2CPP_NO_INLINE void PrimitiveMarshal::PushBoxedUInt64(lua_State* L, uint64_t v)
 {
     Il2CppObject* boxed = il2cpp::vm::Object::Box(il2cpp_defaults.uint64_class, &v);

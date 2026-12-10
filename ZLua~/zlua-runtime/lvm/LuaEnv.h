@@ -56,13 +56,13 @@ public:
         return g_domainId;
     }
 
-    /// Validate that <paramref name="target"/> (LuaMethod) still belongs to the active state.
+    /// Validate that <paramref name="target"/> (LuaMethod) still belongs to the active state and is not disposed.
     static inline lua_State* GetStateForInvoke(Il2CppObject* target)
     {
         EnsureMainThread();
         lua_State* L = g_state;
         const LuaMethod* luaMethod = reinterpret_cast<const LuaMethod*>(target);
-        if (ZLUA_UNLIKELY(L == nullptr || luaMethod->domainId != g_domainId))
+        if (ZLUA_UNLIKELY(L == nullptr || luaMethod->domainId != g_domainId || luaMethod->disposed != 0))
             ThrowInvokeStateError(luaMethod);
         return L;
     }

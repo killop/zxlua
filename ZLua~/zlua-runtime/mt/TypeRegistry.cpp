@@ -155,8 +155,12 @@ Il2CppClass* TypeRegistry::GetClassFromTypeTable(lua_State* L, int index)
 {
     if (!lua_istable(L, index))
         LuaException::Throw("zlua: type table expected");
-    lua_getfield(L, index, LuaConsts::Klass);
-    Il2CppClass* klass = (Il2CppClass*)lua_touserdata(L, -1);
+    const int absIndex = lua_absindex(L, index);
+    lua_pushstring(L, LuaConsts::Klass);
+    lua_rawget(L, absIndex);
+    Il2CppClass* klass = (lua_type(L, -1) == LUA_TLIGHTUSERDATA)
+                             ? static_cast<Il2CppClass*>(lua_touserdata(L, -1))
+                             : nullptr;
     lua_pop(L, 1);
     return klass;
 }

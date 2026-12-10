@@ -329,8 +329,8 @@ bool ArrayMarshal::LooksLikeArrayUserData(lua_State* L, int index, Il2CppClass* 
     if (lua_type(L, index) != LUA_TUSERDATA)
         return false;
 
-    UserDataInfo info = InstanceTarget::GetUserDataInfo(L, index);
-    if (info.klass == nullptr)
+    UserDataInfo info{};
+    if (!InstanceTarget::TryGetUserDataInfo(L, index, info) || info.klass == nullptr)
         return false;
     return info.klass == arrayKlass || il2cpp::vm::Class::IsAssignableFrom(arrayKlass, info.klass);
 }

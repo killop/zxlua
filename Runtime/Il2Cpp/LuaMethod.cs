@@ -20,6 +20,7 @@
 
 using System;
 using System.Runtime.CompilerServices;
+using System.Threading;
 
 namespace ZLua
 {
@@ -31,7 +32,7 @@ namespace ZLua
         // Set from native when binding a Lua function to a closed delegate (MethodMarshalCtx*).
         private IntPtr _methodMarshalCtx;
         private readonly int _refIndex;
-        private bool _disposed;
+        private int _disposed;
 
         internal LuaMethod(IntPtr domainId, int refIndex)
         {
@@ -55,12 +56,11 @@ namespace ZLua
 
         private void Dispose(bool disposing)
         {
-            if (_disposed)
+            if (Interlocked.Exchange(ref _disposed, 1) != 0)
             {
                 return;
             }
             AddPendingRef(_domainId, _refIndex);
-            _disposed = true;
         }
     }
 }

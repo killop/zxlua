@@ -256,6 +256,7 @@ struct MethodMarshalShared
     int32_t luaArity;
     int32_t paramsParamIndex; // -1 if none
     bool isExtension;
+    bool allDefaultMarshal;
     MethodMarshalCtx* byObjCtx;
     MethodMarshalCtx* byValCtx;
 };
@@ -719,20 +720,25 @@ MethodMarshalCtx* MetaBinding::CreateMethodMarshalCtx(lua_State* L, const Method
             shared->retMeta = MarshalMeta::Create(L, method, -1);
 
         bool needsStackCursor = false;
+        bool allDefault = true;
         for (int i = 0; i < method->parameters_count; i++)
         {
             const MarshalMetaInfo* meta = shared->paramsMeta[i];
+            if (meta->marshalType != LuaMarshalType::Default || meta->stackSlots != 1)
+                allDefault = false;
             if (meta->marshalType == LuaMarshalType::Table || meta->marshalType == LuaMarshalType::UnpackedValues || meta->stackSlots != 1)
             {
                 needsStackCursor = true;
-                break;
             }
         }
-        if (!needsStackCursor && shared->retMeta != nullptr &&
-            (shared->retMeta->marshalType == LuaMarshalType::Table || shared->retMeta->marshalType == LuaMarshalType::UnpackedValues || shared->retMeta->stackSlots != 1))
+        if (shared->retMeta != nullptr)
         {
-            needsStackCursor = true;
+            if (shared->retMeta->marshalType != LuaMarshalType::Default || shared->retMeta->stackSlots != 1)
+                allDefault = false;
+            if (shared->retMeta->marshalType == LuaMarshalType::Table || shared->retMeta->marshalType == LuaMarshalType::UnpackedValues || shared->retMeta->stackSlots != 1)
+                needsStackCursor = true;
         }
+        shared->allDefaultMarshal = allDefault;
         if (needsStackCursor)
             shared->lua2CsInvoker = MethodBridge::SelectDefaultInvoker(method);
 
@@ -772,6 +778,7 @@ MethodMarshalCtx* MetaBinding::CreateMethodMarshalCtx(lua_State* L, const Method
     ctx->byVal = isByVal;
     ctx->sealed = shared->isExtension ? true : MetadataUtil::IsMethodSealed(method, isByVal);
     ctx->isExtension = shared->isExtension;
+    ctx->allDefaultMarshal = shared->allDefaultMarshal;
     PopulateFastCallSig(ctx, isStatic, isByVal);
     cachedCtx = ctx;
     return ctx;
@@ -1306,7 +1313,9 @@ static void SetupFieldAddressOrInstanceOffset(FieldMarshalCtx& ctx, const FieldI
     if (isStatic)
     {
         il2cpp::vm::Class::Init(field->parent);
-        ctx.staticAddress = (uint8_t*)field->parent->static_fields + field->offset;
+        ctx.staticAddress = field->parent->static_fields != nullptr
+                                ? ((uint8_t*)field->parent->static_fields + field->offset)
+                                : nullptr;
     }
     else
     {
@@ -1352,8 +1361,27 @@ static void RegisterProperties(lua_State* L, Il2CppClass* klass, bool includeNon
 
         const bool isStatic = MetadataUtil::IsStaticProperty(property);
         NameMetaMap& map = isStatic ? staticMap : instanceMap;
-        if (map.find(property->name) != map.end())
+        auto existing = map.find(property->name);
+        if (existing != map.end())
+        {
+            if (includeNonPublic && existing->second.kind == MetaKind::Property &&
+                existing->second.property != nullptr && existing->second.property->property == property)
+            {
+                PropertyMarshalCtx* pmCtx = existing->second.property;
+                PropertyAccessor accessor = PropertyBridge::ResolvePropertyAccessor(property, isStatic, pmCtx->meta);
+                if (pmCtx->getter == nullptr && property->get != nullptr)
+                {
+                    pmCtx->getter = accessor.getter;
+                    pmCtx->getterSealed = MetadataUtil::IsMethodSealed(property->get, /*byVal*/ false);
+                }
+                if (pmCtx->setter == nullptr && property->set != nullptr)
+                {
+                    pmCtx->setter = accessor.setter;
+                    pmCtx->setterSealed = MetadataUtil::IsMethodSealed(property->set, /*byVal*/ false);
+                }
+            }
             continue;
+        }
 
         MetaInfo info = {};
         info.kind = MetaKind::Property;
@@ -1366,7 +1394,7 @@ static void RegisterProperties(lua_State* L, Il2CppClass* klass, bool includeNon
 
         PropertyAccessor accessor = PropertyBridge::ResolvePropertyAccessor(property, isStatic, pmCtx->meta);
 
-        if (property->get != nullptr)
+        if (property->get != nullptr && (includeNonPublic || MetadataUtil::IsPublicMethod(property->get)))
         {
             pmCtx->getter = accessor.getter;
             pmCtx->getterSealed = MetadataUtil::IsMethodSealed(property->get, /*byVal*/ false);
@@ -1376,7 +1404,7 @@ static void RegisterProperties(lua_State* L, Il2CppClass* klass, bool includeNon
             pmCtx->getter = nullptr;
             pmCtx->getterSealed = true;
         }
-        if (property->set != nullptr)
+        if (property->set != nullptr && (includeNonPublic || MetadataUtil::IsPublicMethod(property->set)))
         {
             pmCtx->setter = accessor.setter;
             pmCtx->setterSealed = MetadataUtil::IsMethodSealed(property->set, /*byVal*/ false);
@@ -2166,19 +2194,19 @@ void MetaBinding::EnablePrivateAccessible(lua_State* L, Il2CppClass* klass)
 #if ZLUA_FAST_METATABLE
     for (const auto& kv : binding->staticMap)
     {
-        if (prevStatic.find(kv.first) == prevStatic.end() || updatedStatic.find(kv.first) != updatedStatic.end())
+        if (prevStatic.find(kv.first) == prevStatic.end() || updatedStatic.find(kv.first) != updatedStatic.end() || kv.second.kind == MetaKind::Property)
             FastMetatable::RawSetMemberOnTables(L, binding, true, false, kv.first, kv.second);
     }
     for (const auto& kv : binding->byobjInstanceMap)
     {
-        if (prevByObj.find(kv.first) == prevByObj.end() || updatedByObj.find(kv.first) != updatedByObj.end())
+        if (prevByObj.find(kv.first) == prevByObj.end() || updatedByObj.find(kv.first) != updatedByObj.end() || kv.second.kind == MetaKind::Property)
             FastMetatable::RawSetMemberOnTables(L, binding, false, false, kv.first, kv.second);
     }
     if (isByVal)
     {
         for (const auto& kv : binding->byvalInstanceMap)
         {
-            if (prevByVal.find(kv.first) == prevByVal.end() || updatedByVal.find(kv.first) != updatedByVal.end())
+            if (prevByVal.find(kv.first) == prevByVal.end() || updatedByVal.find(kv.first) != updatedByVal.end() || kv.second.kind == MetaKind::Property)
                 FastMetatable::RawSetMemberOnTables(L, binding, false, true, kv.first, kv.second);
         }
     }

@@ -155,8 +155,8 @@ static ConversionKind GetConversionKind(lua_State* L, int index, const MarshalMe
         }
         if (luaType == LUA_TUSERDATA)
         {
-            UserDataInfo userDataInfo = InstanceTarget::GetUserDataInfo(L, index);
-            if (paramMeta->typeKlass == userDataInfo.klass)
+            UserDataInfo userDataInfo{};
+            if (InstanceTarget::TryGetUserDataInfo(L, index, userDataInfo) && paramMeta->typeKlass == userDataInfo.klass)
             {
                 IL2CPP_ASSERT(userDataInfo.kind == UserDataKind::ByObj);
                 return ConversionKind::Identity;
@@ -174,27 +174,30 @@ static ConversionKind GetConversionKind(lua_State* L, int index, const MarshalMe
             {
                 return ConversionKind::Identity;
             }
-            UserDataInfo userDataInfo = InstanceTarget::GetUserDataInfo(L, index);
-            if (paramMeta->typeKlass == userDataInfo.klass)
+            UserDataInfo userDataInfo{};
+            if (InstanceTarget::TryGetUserDataInfo(L, index, userDataInfo))
             {
-                if (userDataInfo.kind == UserDataKind::ByVal)
+                if (paramMeta->typeKlass == userDataInfo.klass)
                 {
-                    return ConversionKind::ImplicitBoxing;
+                    if (userDataInfo.kind == UserDataKind::ByVal)
+                    {
+                        return ConversionKind::ImplicitBoxing;
+                    }
+                    if (userDataInfo.kind == UserDataKind::ByObj)
+                    {
+                        return ConversionKind::Identity;
+                    }
                 }
-                if (userDataInfo.kind == UserDataKind::ByObj)
+                else if (userDataInfo.klass != nullptr && il2cpp::vm::Class::IsAssignableFrom(paramMeta->typeKlass, userDataInfo.klass))
                 {
-                    return ConversionKind::Identity;
-                }
-            }
-            else if (userDataInfo.klass != nullptr && il2cpp::vm::Class::IsAssignableFrom(paramMeta->typeKlass, userDataInfo.klass))
-            {
-                if (userDataInfo.kind == UserDataKind::ByVal)
-                {
-                    return ConversionKind::ImplicitBoxing;
-                }
-                if (userDataInfo.kind == UserDataKind::ByObj)
-                {
-                    return ConversionKind::ImplicitReference;
+                    if (userDataInfo.kind == UserDataKind::ByVal)
+                    {
+                        return ConversionKind::ImplicitBoxing;
+                    }
+                    if (userDataInfo.kind == UserDataKind::ByObj)
+                    {
+                        return ConversionKind::ImplicitReference;
+                    }
                 }
             }
         }
@@ -251,14 +254,17 @@ static ConversionKind GetConversionKind(lua_State* L, int index, const MarshalMe
     {
         if (luaType == LUA_TUSERDATA)
         {
-            UserDataInfo userDataInfo = InstanceTarget::GetUserDataInfo(L, index);
-            if (paramMeta->typeKlass == userDataInfo.klass)
+            UserDataInfo userDataInfo{};
+            if (InstanceTarget::TryGetUserDataInfo(L, index, userDataInfo))
             {
-                return ConversionKind::Identity;
-            }
-            else if (userDataInfo.klass != nullptr && il2cpp::vm::Class::IsAssignableFrom(paramMeta->typeKlass, userDataInfo.klass))
-            {
-                return ConversionKind::ImplicitReference;
+                if (paramMeta->typeKlass == userDataInfo.klass)
+                {
+                    return ConversionKind::Identity;
+                }
+                else if (userDataInfo.klass != nullptr && il2cpp::vm::Class::IsAssignableFrom(paramMeta->typeKlass, userDataInfo.klass))
+                {
+                    return ConversionKind::ImplicitReference;
+                }
             }
         }
         else if (luaType == LUA_TTABLE)
@@ -295,8 +301,8 @@ static ConversionKind GetConversionKind(lua_State* L, int index, const MarshalMe
             // Match against Nullable<T> userdata or underlying T (temporary / ByVal T).
             if (luaType == LUA_TUSERDATA)
             {
-                UserDataInfo userDataInfo = InstanceTarget::GetUserDataInfo(L, index);
-                if (userDataInfo.klass == klass)
+                UserDataInfo userDataInfo{};
+                if (InstanceTarget::TryGetUserDataInfo(L, index, userDataInfo) && userDataInfo.klass == klass)
                 {
                     if (userDataInfo.kind == UserDataKind::ByVal)
                         return ConversionKind::Identity;
@@ -318,8 +324,8 @@ static ConversionKind GetConversionKind(lua_State* L, int index, const MarshalMe
         }
         if (luaType == LUA_TUSERDATA)
         {
-            UserDataInfo userDataInfo = InstanceTarget::GetUserDataInfo(L, index);
-            if (paramMeta->typeKlass == userDataInfo.klass)
+            UserDataInfo userDataInfo{};
+            if (InstanceTarget::TryGetUserDataInfo(L, index, userDataInfo) && paramMeta->typeKlass == userDataInfo.klass)
             {
                 if (userDataInfo.kind == UserDataKind::ByVal)
                 {

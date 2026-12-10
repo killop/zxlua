@@ -46,27 +46,43 @@ UserDataKind InstanceTarget::GetUserDataKind(lua_State* L, int index)
     return UserDataKind::Unknown;
 }
 
-UserDataInfo InstanceTarget::GetUserDataInfo(lua_State* L, int index)
+bool InstanceTarget::TryGetUserDataInfo(lua_State* L, int index, UserDataInfo& outInfo)
 {
+    outInfo = UserDataInfo{UserDataKind::Unknown, nullptr};
     if (lua_type(L, index) != LUA_TUSERDATA)
-        LuaException::Throw("zlua: full userdata expected");
+        return false;
 #if defined(ZLUA_VM) && ZLUA_VM_INLINE_VEC
     if (void* rawKlass = zlua_get_zvec_klass(L, index))
-        return UserDataInfo{UserDataKind::ByVal, static_cast<Il2CppClass*>(rawKlass)};
+    {
+        outInfo = UserDataInfo{UserDataKind::ByVal, static_cast<Il2CppClass*>(rawKlass)};
+        return true;
+    }
 #endif
     const size_t len = zlua_rawlen(L, index);
     UserDataHeader* header = (UserDataHeader*)lua_touserdata(L, index);
     if (header != nullptr && header->IsByVal() && len >= sizeof(ByValUserDataHeader))
     {
         ByValUserDataHeader* byValHeader = (ByValUserDataHeader*)header;
-        return UserDataInfo{UserDataKind::ByVal, byValHeader->klass};
+        outInfo = UserDataInfo{UserDataKind::ByVal, byValHeader->klass};
+        return true;
     }
     if (header != nullptr && header->IsByObj() && len >= sizeof(ZLuaObjectUserData))
     {
         // Overload / facade must use declared view, not runtime obj->klass (e.g. cast to object).
         ZLuaObjectUserData* ud = (ZLuaObjectUserData*)header;
-        return UserDataInfo{UserDataKind::ByObj, ud->viewKlass};
+        outInfo = UserDataInfo{UserDataKind::ByObj, ud->viewKlass};
+        return true;
     }
+    return false;
+}
+
+UserDataInfo InstanceTarget::GetUserDataInfo(lua_State* L, int index)
+{
+    if (lua_type(L, index) != LUA_TUSERDATA)
+        LuaException::Throw("zlua: full userdata expected");
+    UserDataInfo info{};
+    if (TryGetUserDataInfo(L, index, info))
+        return info;
     LuaException::Throw("zlua: userdata must have a valid ZLua header");
     return UserDataInfo{UserDataKind::Unknown, nullptr};
 }

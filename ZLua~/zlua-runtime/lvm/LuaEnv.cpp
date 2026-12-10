@@ -29,6 +29,7 @@
 #include "LuaLoader.h"
 #include "ZLuaLib.h"
 #include "XLuaCompatLib.h"
+#include "XLuaCompatInternalCalls.h"
 
 #include "../marshal/DelegateMarshal.h"
 #include "../marshal/ObjectRegistry.h"
@@ -84,6 +85,8 @@ void LuaEnv::ThrowInvokeStateError(const LuaMethod* luaMethod)
         LuaException::Throw("ZLua is not initialized. Call LuaAppDomain.Initialize first.");
     if (luaMethod->domainId != g_domainId)
         LuaException::Throw("ZLua domain was Reset; discard old GetFunction delegates and re-bind.");
+    if (luaMethod->disposed != 0)
+        LuaException::Throw("ZLua LuaMethod has been disposed.");
 }
 
 void LuaEnv::RegisterGlobals()
@@ -243,6 +246,7 @@ void LuaEnv::Shutdown()
 
     // The registry no longer exists: clear native caches without luaL_unref.
     LuaLoader::Clear();
+    XLuaCompatInternalCalls::ShutdownState();
     XLuaCompatLib::ShutdownState();
     DelegateMarshal::ShutdownState();
     MetaTableCache::Shutdown(nullptr);

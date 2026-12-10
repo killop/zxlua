@@ -42,6 +42,9 @@
 #include "../marshal/StringMarshal.h"
 #include "../marshal/TypedMarshal.h"
 #include "../marshal/ObjectRegistry.h"
+#if defined(ZLUA_VM) && ZLUA_FAST_METATABLE
+#include "lua/zlua_ic.h"
+#endif
 
 #if ZLUA_FAST_METATABLE
 #include "FastMetatable.h"
@@ -625,6 +628,9 @@ static int FastMemberTableIndexMiss(lua_State* L)
         lua_pushvalue(L, 2);
         lua_pushvalue(L, -2);
         lua_rawset(L, 1);
+#if defined(ZLUA_VM)
+        zlua_ic_invalidate_all(L);
+#endif
         return 1;
     }
 
@@ -950,7 +956,10 @@ static int DispatchStaticNewIndex(lua_State* L, TypeBinding* binding, const Name
             void* buf = alloca(static_cast<size_t>(meta->size));
             std::memset(buf, 0, static_cast<size_t>(meta->size));
             writer(L, 3, buf, false, meta);
-            il2cpp::vm::Field::StaticSetValue(const_cast<FieldInfo*>(field.field), buf);
+            void* fieldVal = (MetadataUtil::IsReferenceType(field.field->type) || MetadataUtil::IsPointerType(field.field->type))
+                                 ? *reinterpret_cast<void**>(buf)
+                                 : buf;
+            il2cpp::vm::Field::StaticSetValue(const_cast<FieldInfo*>(field.field), fieldVal);
         }
         else
         {

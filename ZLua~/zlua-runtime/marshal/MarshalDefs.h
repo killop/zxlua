@@ -183,6 +183,8 @@ struct MethodMarshalCtx
     bool sealed;
     /* C# extension method bound as instance (static-as-instance). Set once at Bind. */
     bool isExtension;
+    /* True iff every parameter and return value uses LuaMarshalType::Default with stackSlots == 1. */
+    bool allDefaultMarshal;
     /* V3 direct VM call fast-path metadata (bind-time precomputed). */
     FastCallSig fastSig;
     Il2CppMethodPointer fastFn;
@@ -364,7 +366,7 @@ struct LuaMethod : Il2CppObject
     uintptr_t domainId; // Matches managed LuaMethod._domainId (IntPtr).
     const MethodMarshalCtx* methodMarshalCtx;
     int32_t funcRef;
-    bool disposed;
+    int32_t disposed; // Matches managed LuaMethod._disposed (int, Interlocked).
 };
 
 } // namespace zlua

@@ -114,6 +114,8 @@ public:
     /// Collect [LuaExtension] extension classes on klass (AllowMultiple). Does not walk base types.
     static bool TryReadLuaExtensionTypes(Il2CppClass* klass, std::vector<Il2CppClass*>& outExtensionClasses);
     static bool IsExtensionMethod(const MethodInfo* method);
+    static bool HasCompilerGeneratedAttribute(const MethodInfo* method);
+    static bool HasCompilerGeneratedAttribute(FieldInfo* field);
     static bool MethodParameterHasParamArrayAttribute(const MethodInfo* method, int parameterIndex);
 
     /// Lua→C# out: omitted from arity / Pop; pushed as multi-return after Invoke (spec 03-BYREF §5).
@@ -189,10 +191,7 @@ public:
             return true;
         if (property->set != nullptr && IsPublicMethod(property->set))
             return true;
-        //// Auto-implemented properties compile to private get_/set_ accessors; still bind by property name.
-        // if (IsIndexerProperty(property))
-        //     return false;
-        return property->get != nullptr || property->set != nullptr;
+        return false;
     }
 
     static bool IsVoidType(const Il2CppType* type)

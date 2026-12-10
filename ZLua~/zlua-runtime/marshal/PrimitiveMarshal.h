@@ -46,6 +46,7 @@ class PrimitiveMarshal
     IL2CPP_NO_INLINE static bool PopBoolSlow(lua_State* L, int idx);
     IL2CPP_NO_INLINE static int64_t PopInt64Slow(lua_State* L, int idx, const char* typeName);
     IL2CPP_NO_INLINE static double PopDoubleSlow(lua_State* L, int idx);
+    IL2CPP_NO_INLINE static void PushBoxedInt64(lua_State* L, int64_t v);
     IL2CPP_NO_INLINE static void PushBoxedUInt64(lua_State* L, uint64_t v);
 
     static inline int64_t PopCheckedInt64(lua_State* L, int idx, const char* typeName)
@@ -148,7 +149,14 @@ class PrimitiveMarshal
 
     static inline void PushInt64(lua_State* L, int64_t v)
     {
-        lua_pushinteger(L, (lua_Integer)v);
+#if !ZLUA_USE_LUAJIT && (ZLUA_LUA_API_FAMILY >= 503)
+        lua_pushinteger(L, static_cast<lua_Integer>(v));
+#else
+        if (v >= -9007199254740992LL && v <= 9007199254740992LL)
+            lua_pushnumber(L, static_cast<lua_Number>(v));
+        else
+            PushBoxedInt64(L, v);
+#endif
     }
 
     static inline int64_t PopInt64(lua_State* L, int idx)
@@ -224,7 +232,7 @@ class PrimitiveMarshal
 
     static inline void PushIntPtr(lua_State* L, intptr_t v)
     {
-        lua_pushinteger(L, (lua_Integer)v);
+        PushInt64(L, static_cast<int64_t>(v));
     }
 
     static inline intptr_t PopIntPtr(lua_State* L, int idx)
