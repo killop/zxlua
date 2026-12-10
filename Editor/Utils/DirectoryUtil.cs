@@ -30,6 +30,30 @@ namespace ZLua.Utils
 {
     public static class DirectoryUtil
     {
+        private static string NormalizeLongPath(string path)
+        {
+            if (string.IsNullOrEmpty(path))
+            {
+                return path;
+            }
+
+            if (Path.DirectorySeparatorChar == '\\' && !path.StartsWith(@"\\?\", StringComparison.Ordinal))
+            {
+                string full = Path.GetFullPath(path);
+                if (full.Length >= 248)
+                {
+                    if (full.StartsWith(@"\\", StringComparison.Ordinal))
+                    {
+                        return @"\\?\UNC\" + full.Substring(2);
+                    }
+
+                    return @"\\?\" + full;
+                }
+            }
+
+            return path;
+        }
+
         public static void RemoveDir(string dir, bool log = false)
         {
             if (log)
@@ -37,32 +61,41 @@ namespace ZLua.Utils
                 UnityEngine.Debug.Log($"RemoveDir dir:{dir}");
             }
 
-            int maxTryCount = 5;
+            string targetDir = NormalizeLongPath(dir);
+            const int maxTryCount = 5;
+            Exception lastException = null;
             for (int i = 0; i < maxTryCount; ++i)
             {
                 try
                 {
-                    if (!Directory.Exists(dir))
+                    if (!Directory.Exists(targetDir))
                     {
                         return;
                     }
-                    foreach (var file in Directory.GetFiles(dir))
+                    foreach (var file in Directory.GetFiles(targetDir))
                     {
-                        File.SetAttributes(file, FileAttributes.Normal);
-                        File.Delete(file);
+                        string filePath = NormalizeLongPath(file);
+                        File.SetAttributes(filePath, FileAttributes.Normal);
+                        File.Delete(filePath);
                     }
-                    foreach (var subDir in Directory.GetDirectories(dir))
+                    foreach (var subDir in Directory.GetDirectories(targetDir))
                     {
                         RemoveDir(subDir);
                     }
-                    Directory.Delete(dir, true);
-                    break;
+                    Directory.Delete(targetDir, true);
+                    return;
                 }
                 catch (Exception e)
                 {
-                    UnityEngine.Debug.LogError($"[BashUtil] RemoveDir:{dir} with exception:{e}. try count:{i}");
+                    lastException = e;
+                    UnityEngine.Debug.LogError($"[DirectoryUtil] RemoveDir:{dir} with exception:{e}. try count:{i}");
                     Thread.Sleep(100);
                 }
+            }
+
+            if (lastException != null)
+            {
+                throw new IOException($"Failed to remove directory '{dir}' after {maxTryCount} attempts.", lastException);
             }
         }
 

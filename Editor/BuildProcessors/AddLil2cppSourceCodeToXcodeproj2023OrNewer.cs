@@ -38,7 +38,9 @@ namespace ZLua.BuildProcessors
                 return;
             }
 
-            if (target != BuildTarget.iOS && target != BuildTarget.tvOS)
+            if (target != BuildTarget.iOS
+                && target != BuildTarget.tvOS
+                && !string.Equals(target.ToString(), "VisionOS", System.StringComparison.OrdinalIgnoreCase))
             {
                 return;
             }

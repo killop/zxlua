@@ -54,8 +54,13 @@ namespace ZLua.MonoHooks
             if (_hook == null)
             {
                 Type type = typeof(UnityEditor.EditorApplication).Assembly.GetType("UnityEditorInternal.IL2CPPUtils");
-                MethodInfo miTarget = type.GetMethod("GetIl2CppFolder", BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public, null,
+                MethodInfo miTarget = type?.GetMethod("GetIl2CppFolder", BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public, null,
                     new Type[] { typeof(bool).MakeByRefType() }, null);
+                if (miTarget == null)
+                {
+                    Debug.LogWarning("[ZLua] GetIl2CppFolderHook: UnityEditorInternal.IL2CPPUtils.GetIl2CppFolder not found; hook skipped.");
+                    return;
+                }
 
                 MethodInfo miReplacement = new StripAssembliesDel(OverrideMethod).Method;
                 MethodInfo miProxy = new StripAssembliesDel(PlaceHolderMethod).Method;

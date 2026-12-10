@@ -41,7 +41,9 @@ namespace ZLua.BuildProcessors
                 return;
             }
 
-            if (target != BuildTarget.iOS && target != BuildTarget.tvOS)
+            if (target != BuildTarget.iOS
+                && target != BuildTarget.tvOS
+                && !string.Equals(target.ToString(), "VisionOS", System.StringComparison.OrdinalIgnoreCase))
             {
                 return;
             }
@@ -65,7 +67,29 @@ namespace ZLua.BuildProcessors
 
         private static string GetXcodeProjectFile(string pathToBuiltProject)
         {
-            return Path.Combine(pathToBuiltProject, "Unity-iPhone.xcodeproj", "project.pbxproj");
+            string defaultProj = Path.Combine(pathToBuiltProject, "Unity-iPhone.xcodeproj", "project.pbxproj");
+            if (File.Exists(defaultProj))
+            {
+                return defaultProj;
+            }
+
+            string visionProj = Path.Combine(pathToBuiltProject, "Unity-VisionOS.xcodeproj", "project.pbxproj");
+            if (File.Exists(visionProj))
+            {
+                return visionProj;
+            }
+
+            string[] xcodeprojs = Directory.GetDirectories(pathToBuiltProject, "*.xcodeproj", SearchOption.TopDirectoryOnly);
+            if (xcodeprojs.Length > 0)
+            {
+                string candidate = Path.Combine(xcodeprojs[0], "project.pbxproj");
+                if (File.Exists(candidate))
+                {
+                    return candidate;
+                }
+            }
+
+            return defaultProj;
         }
 
         private static string TryRemoveDuplicateShellScriptSegment(string pbxprojFile, string pbxprojContent)

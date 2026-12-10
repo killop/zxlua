@@ -39,12 +39,24 @@ namespace ZLua.Utils
 
         public UnityVersion(string versionStr)
         {
+            if (string.IsNullOrWhiteSpace(versionStr))
+            {
+                throw new System.ArgumentException("Unity version string is null or empty.", nameof(versionStr));
+            }
+
             var matches = s_unityVersionPat.Matches(versionStr);
+            if (matches.Count == 0)
+            {
+                throw new System.ArgumentException($"Unrecognized Unity version format: '{versionStr}'.", nameof(versionStr));
+            }
+
             Match match = matches[matches.Count - 1];
-            major = int.Parse(match.Groups[1].Value);
-            minor1 = int.Parse(match.Groups[2].Value);
-            minor2 = int.Parse(match.Groups[3].Value);
-            isTuanjieEngine = versionStr.Contains("t");
+            major = int.Parse(match.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture);
+            minor1 = int.Parse(match.Groups[2].Value, System.Globalization.CultureInfo.InvariantCulture);
+            minor2 = int.Parse(match.Groups[3].Value, System.Globalization.CultureInfo.InvariantCulture);
+            string suffix = versionStr.Substring(match.Index + match.Length);
+            isTuanjieEngine = suffix.StartsWith("t", System.StringComparison.OrdinalIgnoreCase)
+                              || versionStr.IndexOf("tuanjie", System.StringComparison.OrdinalIgnoreCase) >= 0;
         }
     }
 }

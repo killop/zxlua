@@ -56,7 +56,12 @@ namespace ZLua.MonoHook
             if (_hook == null)
             {
                 Type type = typeof(UnityEditor.EditorApplication).Assembly.GetType("UnityEditorInternal.AssemblyStripper");
-                MethodInfo miTarget = type.GetMethod("StripAssembliesTo", BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
+                MethodInfo miTarget = type?.GetMethod("StripAssembliesTo", BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
+                if (miTarget == null)
+                {
+                    Debug.LogWarning("[ZLua] CopyStrippedAOTAssembliesHook: UnityEditorInternal.AssemblyStripper.StripAssembliesTo not found; hook skipped.");
+                    return;
+                }
 
                 MethodInfo miReplacement = new StripAssembliesDel(OverrideStripAssembliesTo).Method;
                 MethodInfo miProxy = new StripAssembliesDel(StripAssembliesToProxy).Method;
@@ -76,15 +81,49 @@ namespace ZLua.MonoHook
                 return false;
             }
             UnityEngine.Debug.Log($"== StripAssembliesTo outputDir:{outputFolder}");
-            string outputStrippedDir = CommonPaths.GetManagedStrippedDuplicatePath(EditorUserBuildSettings.activeBuildTarget);
+            BuildTarget target = TryGetBuildTargetFromRunInformation(runInformation) ?? EditorUserBuildSettings.activeBuildTarget;
+            string outputStrippedDir = CommonPaths.GetManagedStrippedDuplicatePath(target);
+            if (Directory.Exists(outputStrippedDir))
+            {
+                foreach (var oldDll in Directory.GetFiles(outputStrippedDir, "*.dll"))
+                {
+                    try { File.Delete(oldDll); } catch { /* best-effort cleanup */ }
+                }
+            }
             Directory.CreateDirectory(outputStrippedDir);
             foreach (var aotDll in Directory.GetFiles(outputFolder, "*.dll"))
             {
-                string dstFile = $"{outputStrippedDir}/{Path.GetFileName(aotDll)}";
+                string dstFile = Path.Combine(outputStrippedDir, Path.GetFileName(aotDll));
                 Debug.Log($"[CopyStrippedAOTAssembliesHook] copy aot dll {aotDll} -> {dstFile}");
                 File.Copy(aotDll, dstFile, true);
             }
             return result;
+        }
+
+        private static BuildTarget? TryGetBuildTargetFromRunInformation(object runInformation)
+        {
+            if (runInformation == null)
+            {
+                return null;
+            }
+            try
+            {
+                PropertyInfo prop = runInformation.GetType().GetProperty("target", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
+                if (prop != null && prop.GetValue(runInformation) is BuildTarget bt)
+                {
+                    return bt;
+                }
+                FieldInfo field = runInformation.GetType().GetField("target", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
+                if (field != null && field.GetValue(runInformation) is BuildTarget fbt)
+                {
+                    return fbt;
+                }
+            }
+            catch
+            {
+                // Fall back to activeBuildTarget
+            }
+            return null;
         }
 
         [MethodImpl(MethodImplOptions.NoOptimization)]

@@ -43,7 +43,7 @@ namespace ZLua.BuildProcessors
 
         public static string GenerateAdditionalLinkXmlFile(BuildTarget target)
         {
-            if (!Settings.EnableForCurrentBuildTarget)
+            if (target == BuildTarget.NoTarget || !Settings.Instance.enable)
             {
                 return null;
             }

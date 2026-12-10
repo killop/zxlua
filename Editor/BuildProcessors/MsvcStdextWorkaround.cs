@@ -20,30 +20,58 @@
 
 #if UNITY_EDITOR
 using System;
+using UnityEditor;
 using UnityEditor.Build;
 using UnityEditor.Build.Reporting;
 
 namespace ZLua.BuildProcessors
 {
 
-    public class MsvcStdextWorkaround : IPreprocessBuildWithReport
+    public class MsvcStdextWorkaround : IPreprocessBuildWithReport, IPostprocessBuildWithReport
     {
         const string kWorkaroundFlag = "/D_SILENCE_STDEXT_HASH_DEPRECATION_WARNINGS";
+        private static bool s_modifiedClEnv;
+        private static string s_originalClEnv;
 
         public int callbackOrder => 0;
 
         public void OnPreprocessBuild(BuildReport report)
         {
-            var clEnv = Environment.GetEnvironmentVariable("_CL_");
+            s_modifiedClEnv = false;
+            if (!Settings.EnableForCurrentBuildTarget)
+            {
+                return;
+            }
 
+            if (report != null
+                && report.summary.platform != BuildTarget.StandaloneWindows
+                && report.summary.platform != BuildTarget.StandaloneWindows64)
+            {
+                return;
+            }
+
+            var clEnv = Environment.GetEnvironmentVariable("_CL_");
             if (string.IsNullOrEmpty(clEnv))
             {
+                s_originalClEnv = clEnv;
+                s_modifiedClEnv = true;
                 Environment.SetEnvironmentVariable("_CL_", kWorkaroundFlag);
             }
             else if (!clEnv.Contains(kWorkaroundFlag))
             {
-                clEnv += " " + kWorkaroundFlag;
-                Environment.SetEnvironmentVariable("_CL_", clEnv);
+                s_originalClEnv = clEnv;
+                s_modifiedClEnv = true;
+                Environment.SetEnvironmentVariable("_CL_", clEnv + " " + kWorkaroundFlag);
+            }
+        }
+
+        public void OnPostprocessBuild(BuildReport report)
+        {
+            if (s_modifiedClEnv)
+            {
+                Environment.SetEnvironmentVariable("_CL_", s_originalClEnv);
+                s_originalClEnv = null;
+                s_modifiedClEnv = false;
             }
         }
     }

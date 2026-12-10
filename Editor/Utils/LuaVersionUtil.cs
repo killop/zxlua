@@ -172,13 +172,14 @@ namespace ZLua.Utils
             }
 
             int major = int.Parse(m.Groups[1].Value);
+            int minor = int.Parse(m.Groups[2].Value);
             if (major != 5)
             {
                 return major > 5;
             }
 
-            // All PUC-Rio 5.x micros that Install patches (5.1+) enable FastMT.
-            return true;
+            // All PUC-Rio 5.1+ micros that Install patches enable FastMT.
+            return minor >= 1;
         }
 
         /// <summary>

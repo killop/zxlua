@@ -51,46 +51,48 @@ namespace ZLua.Utils
         public static bool EnsurePopulated(BuildTarget target)
         {
             string zluaDir = CommonPaths.GetManagedStrippedDuplicatePath(target);
-            if (HasDlls(zluaDir))
-            {
-                return true;
-            }
 
             // Keyed on package presence, not on HybridCLRIntegration.Enabled: the hook
             // stands down whenever HybridCLR ships an equivalent one, which is also
-            // keyed on presence. Gating this on the toggle would leave the directory
-            // empty when HybridCLR is installed but ZLua's integration is off.
-            if (!HybridCLRIntegration.IsPackagePresent)
+            // keyed on presence. Always refresh from HybridCLR's latest stripped output
+            // when available so added/updated/removed assemblies never stay stale.
+            if (HybridCLRIntegration.IsPackagePresent)
             {
-                return false;
-            }
-
-            string hybridclrDir = HybridCLRIntegration.GetAssembliesPostIl2CppStripDir(target);
-            if (string.IsNullOrEmpty(hybridclrDir) || !HasDlls(hybridclrDir))
-            {
-                return false;
-            }
-
-            Directory.CreateDirectory(zluaDir);
-            int copied = 0;
-            foreach (string src in Directory.GetFiles(hybridclrDir, "*.dll", SearchOption.TopDirectoryOnly))
-            {
-                string dst = Path.Combine(zluaDir, Path.GetFileName(src));
-                try
+                string hybridclrDir = HybridCLRIntegration.GetAssembliesPostIl2CppStripDir(target);
+                if (!string.IsNullOrEmpty(hybridclrDir) && HasDlls(hybridclrDir))
                 {
-                    File.Copy(src, dst, overwrite: true);
-                    copied++;
-                }
-                catch (Exception ex)
-                {
-                    Debug.LogWarning($"[ZLua] Could not mirror stripped AOT dll '{src}': {ex.Message}");
+                    if (Directory.Exists(zluaDir))
+                    {
+                        foreach (string oldDll in Directory.GetFiles(zluaDir, "*.dll", SearchOption.TopDirectoryOnly))
+                        {
+                            try { File.Delete(oldDll); } catch { /* best-effort cleanup */ }
+                        }
+                    }
+
+                    Directory.CreateDirectory(zluaDir);
+                    int copied = 0;
+                    foreach (string src in Directory.GetFiles(hybridclrDir, "*.dll", SearchOption.TopDirectoryOnly))
+                    {
+                        string dst = Path.Combine(zluaDir, Path.GetFileName(src));
+                        try
+                        {
+                            File.Copy(src, dst, overwrite: true);
+                            copied++;
+                        }
+                        catch (Exception ex)
+                        {
+                            Debug.LogWarning($"[ZLua] Could not mirror stripped AOT dll '{src}': {ex.Message}");
+                        }
+                    }
+
+                    Debug.Log(
+                        $"[ZLua] Mirrored {copied} stripped AOT dll(s) from HybridCLR "
+                        + $"('{hybridclrDir}' -> '{zluaDir}').");
+                    return copied > 0;
                 }
             }
 
-            Debug.Log(
-                $"[ZLua] Mirrored {copied} stripped AOT dll(s) from HybridCLR "
-                + $"('{hybridclrDir}' -> '{zluaDir}').");
-            return copied > 0;
+            return HasDlls(zluaDir);
         }
 
         private static bool HasDlls(string dir)

@@ -41,6 +41,8 @@ namespace ZLua.BuildProcessors
             "DelegateBridgeStub.cpp",
             "MarshalBindings.h",
             "MarshalBindings.cpp",
+            "AliasBindings.h",
+            "AliasBindings.cpp",
             "ExtensionBindings.h",
             "ExtensionBindings.cpp",
             "CompositeSpecializedBindings.h",

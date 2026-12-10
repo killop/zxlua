@@ -4,6 +4,7 @@ using System;
 using System.Diagnostics;
 using System.IO;
 using System.Text;
+using System.Threading.Tasks;
 using Debug = UnityEngine.Debug;
 
 namespace ZLua.Utils
@@ -85,7 +86,7 @@ namespace ZLua.Utils
             }
 
             string text = Encoding.UTF8.GetString(bytes).Replace("\r\n", "\n").Replace("\r", "\n");
-            string temp = Path.Combine(Path.GetTempPath(), "zlua-" + Path.GetFileName(patchFile) + ".lf.patch");
+            string temp = Path.Combine(Path.GetTempPath(), $"zlua-{Guid.NewGuid():N}-{Path.GetFileName(patchFile)}.lf.patch");
             File.WriteAllText(temp, text, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
             return temp;
         }
@@ -108,8 +109,9 @@ namespace ZLua.Utils
             using (var proc = Process.Start(psi))
             {
                 proc.StandardInput.Close();
+                Task<string> stderrTask = proc.StandardError.ReadToEndAsync();
                 string stdout = proc.StandardOutput.ReadToEnd();
-                string stderr = proc.StandardError.ReadToEnd();
+                string stderr = stderrTask.GetAwaiter().GetResult();
                 proc.WaitForExit();
                 if (proc.ExitCode != 0)
                 {

@@ -5,6 +5,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Net;
 using System.Text.RegularExpressions;
+using System.Threading.Tasks;
 using Debug = UnityEngine.Debug;
 
 namespace ZLua.Utils
@@ -209,8 +210,9 @@ namespace ZLua.Utils
 
             using (var proc = Process.Start(psi))
             {
+                Task<string> stderrTask = proc.StandardError.ReadToEndAsync();
                 string stdout = proc.StandardOutput.ReadToEnd();
-                string stderr = proc.StandardError.ReadToEnd();
+                string stderr = stderrTask.GetAwaiter().GetResult();
                 proc.WaitForExit();
                 if (proc.ExitCode != 0)
                 {
@@ -243,18 +245,26 @@ namespace ZLua.Utils
             if (!File.Exists(tarball) || new FileInfo(tarball).Length < 1024)
             {
                 Debug.Log($"[ZLua] Downloading {url} ...");
+                string tempTarball = tarball + "." + Guid.NewGuid().ToString("N") + ".tmp";
                 try
                 {
                     using (var wc = new WebClient())
                     {
-                        wc.DownloadFile(url, tarball);
+                        wc.DownloadFile(url, tempTarball);
                     }
-                }
-                catch (Exception ex)
-                {
+
                     if (File.Exists(tarball))
                     {
                         File.Delete(tarball);
+                    }
+
+                    File.Move(tempTarball, tarball);
+                }
+                catch (Exception ex)
+                {
+                    if (File.Exists(tempTarball))
+                    {
+                        try { File.Delete(tempTarball); } catch { /* best-effort */ }
                     }
 
                     throw new InvalidOperationException(
@@ -289,7 +299,9 @@ namespace ZLua.Utils
             };
             using (var proc = Process.Start(psi))
             {
-                string stderr = proc.StandardError.ReadToEnd();
+                Task<string> stderrTask = proc.StandardError.ReadToEndAsync();
+                _ = proc.StandardOutput.ReadToEnd();
+                string stderr = stderrTask.GetAwaiter().GetResult();
                 proc.WaitForExit();
                 if (proc.ExitCode != 0)
                 {

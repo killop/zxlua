@@ -70,20 +70,21 @@ namespace ZLua
         {
             get
             {
-#if NEW_IL2CPP_PATH
+#if NEW_IL2CPP_PATH && (UNITY_IOS || UNITY_TVOS || UNITY_VISIONOS)
 #if UNITY_IOS
                 string platformDirName = "iOSSupport";
 #elif UNITY_TVOS
                 string platformDirName = "AppleTVSupport";
 #elif UNITY_VISIONOS
                 string platformDirName = "VisionOSPlayer";
-#else
-                string platformDirName = "iOSSupport";
 #endif
-                return $"{EditorApplication.applicationContentsPath}/../../PlaybackEngines/{platformDirName}/il2cpp";
-#else
+                string playbackPath = $"{EditorApplication.applicationContentsPath}/../../PlaybackEngines/{platformDirName}/il2cpp";
+                if (Directory.Exists(playbackPath))
+                {
+                    return playbackPath;
+                }
+#endif
                 return $"{EditorApplication.applicationContentsPath}/il2cpp";
-#endif
             }
         }
 
@@ -168,6 +169,7 @@ namespace ZLua
             }
 
             InstallFingerprint.TryRead(out InstallFingerprintData saved);
+            bool hybridclrMode = HybridCLRIntegration.Enabled;
             InstallFingerprint.Write(new InstallFingerprintData
             {
                 unityVersion = Application.unityVersion,
@@ -179,6 +181,8 @@ namespace ZLua
                 luaPatchKey = saved?.luaPatchKey ?? string.Empty,
                 packageContentStamp = ComputePackageContentStamp(),
                 defines = saved?.defines ?? string.Empty,
+                hybridclrMode = hybridclrMode,
+                hybridclrVersion = hybridclrMode ? (HybridCLRIntegration.ReadInstalledVersion() ?? "unknown") : string.Empty,
             });
             WriteLegacyPackageMtimeStamp();
         }
@@ -888,12 +892,13 @@ namespace ZLua
 
             string text = File.ReadAllText(luaconf, Encoding.UTF8);
             const string marker = "ZLUA_FAST_METATABLE";
-            if (Regex.IsMatch(text, @"#\s*define\s+ZLUA_FAST_METATABLE\s+\d+"))
+            const string definePattern = @"(?m)^([ \t]*)#\s*define\s+ZLUA_FAST_METATABLE\s+\d+\b";
+            if (Regex.IsMatch(text, definePattern))
             {
                 text = Regex.Replace(
                     text,
-                    @"#\s*define\s+ZLUA_FAST_METATABLE\s+\d+",
-                    "#define ZLUA_FAST_METATABLE 0");
+                    definePattern,
+                    "$1#define ZLUA_FAST_METATABLE 0");
             }
             else if (!text.Contains(marker))
             {
@@ -925,12 +930,13 @@ namespace ZLua
 
             string text = File.ReadAllText(luaconf, Encoding.UTF8);
             const string marker = "ZLUA_FAST_METATABLE";
-            if (Regex.IsMatch(text, @"#\s*define\s+ZLUA_FAST_METATABLE\s+\d+"))
+            const string definePattern = @"(?m)^([ \t]*)#\s*define\s+ZLUA_FAST_METATABLE\s+\d+\b";
+            if (Regex.IsMatch(text, definePattern))
             {
                 string next = Regex.Replace(
                     text,
-                    @"#\s*define\s+ZLUA_FAST_METATABLE\s+\d+",
-                    "#define ZLUA_FAST_METATABLE 1");
+                    definePattern,
+                    "$1#define ZLUA_FAST_METATABLE 1");
                 if (string.Equals(next, text, StringComparison.Ordinal))
                 {
                     return;

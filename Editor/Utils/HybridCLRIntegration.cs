@@ -106,7 +106,7 @@ namespace ZLua.Utils
         /// This is the single switch every ZLua code path should branch on; it never
         /// turns itself on, per the opt-in-only design.
         /// </summary>
-        public static bool Enabled => IsPackagePresent;
+        public static bool Enabled => IsPackagePresent && IsHybridCLREnabledInSettings();
 
         /// <summary><c>Library/HybridCLR/LocalIl2CppData-{platform}/il2cpp</c>.</summary>
         public static string LocalIl2CppDir => GetStringProperty("LocalIl2CppDir");
