@@ -28,10 +28,10 @@ namespace zlua
 class LuaException : Il2CppObject
 {
 public:
-    static void Throw(const char* message);
-    static void Throw(const std::string& message);
-    static void ThrowFormat(const char* fmt, ...);
-    static void Throw(Il2CppException* e);
+    NORETURN static void Throw(const char* message);
+    NORETURN static void Throw(const std::string& message);
+    NORETURN static void ThrowFormat(const char* fmt, ...);
+    NORETURN static void Throw(Il2CppException* e);
     static int CallLuaError(lua_State* L, Il2CppException* ex);
     static int CallLuaError(lua_State* L, Il2CppExceptionWrapper& e);
 };

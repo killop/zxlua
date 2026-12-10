@@ -624,7 +624,7 @@ static const char* BindingTypeName(const TypeBinding* binding)
     return MetadataUtil::GetTypeFullName(binding->klass);
 }
 
-NORETURN static int ErrorMemberNotFound(lua_State* L, const TypeBinding* binding, const char* key)
+static int ErrorMemberNotFound(lua_State* L, const TypeBinding* binding, const char* key)
 {
     (void)L;
     LuaException::ThrowFormat("zlua: member not found: %s.%s", BindingTypeName(binding), key != nullptr ? key : "");
