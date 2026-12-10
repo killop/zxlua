@@ -43,11 +43,32 @@ public:
     static void AccountAllocation(lua_State* L, size_t payloadSize);
     static StructPoolStats GetStats();
 
-    static size_t GetCallDepth();
+    static size_t g_callDepth;
+    static bool g_hasRetired;
+    static void DrainRetiredSlow();
+
+    static inline size_t GetCallDepth()
+    {
+        return g_callDepth;
+    }
     // Protected Lua calls may longjmp past native scope destructors.
-    static void RestoreCallDepth(size_t depth);
-    static void BeginCall();
-    static void EndCall();
+    static inline void RestoreCallDepth(size_t depth)
+    {
+        IL2CPP_ASSERT(depth <= g_callDepth);
+        g_callDepth = depth;
+        if (depth == 0 && ZLUA_UNLIKELY(g_hasRetired))
+            DrainRetiredSlow();
+    }
+    static inline void BeginCall()
+    {
+        ++g_callDepth;
+    }
+    static inline void EndCall()
+    {
+        IL2CPP_ASSERT(g_callDepth != 0);
+        if (--g_callDepth == 0 && ZLUA_UNLIKELY(g_hasRetired))
+            DrainRetiredSlow();
+    }
     static int OnReleaseByValUserData(lua_State* L);
 };
 

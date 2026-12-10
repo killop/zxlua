@@ -33,7 +33,6 @@ namespace
 // invoking GC frees from a static destructor after IL2CPP's GC has shut down.
 ByValPayloadPool* const s_pool = new ByValPayloadPool();
 constexpr size_t kPressureBytes = 64 * 1024;
-size_t s_callDepth = 0;
 size_t s_pressure = 0;
 bool s_closing = false;
 
@@ -42,6 +41,15 @@ ByValPayloadPool::Handle* Storage(ByValUserDataHeader* header)
     return reinterpret_cast<ByValPayloadPool::Handle*>(header->InlinePayload());
 }
 } // namespace
+
+size_t StructRegistry::g_callDepth = 0;
+bool StructRegistry::g_hasRetired = false;
+
+void StructRegistry::DrainRetiredSlow()
+{
+    g_hasRetired = false;
+    s_pool->DrainRetired();
+}
 
 uint8_t* GetPooledByValPayload(const ByValUserDataHeader* header)
 {
@@ -83,35 +91,13 @@ void StructRegistry::Unregister(ByValUserDataHeader* header)
 {
     if (!header->pooled)
         return;
-    if (s_callDepth == 0)
+    if (g_callDepth == 0)
         s_pool->Release(*Storage(header));
     else
+    {
+        g_hasRetired = true;
         s_pool->Retire(*Storage(header));
-}
-
-size_t StructRegistry::GetCallDepth()
-{
-    return s_callDepth;
-}
-
-void StructRegistry::RestoreCallDepth(size_t depth)
-{
-    IL2CPP_ASSERT(depth <= s_callDepth);
-    s_callDepth = depth;
-    if (depth == 0)
-        s_pool->DrainRetired();
-}
-
-void StructRegistry::BeginCall()
-{
-    ++s_callDepth;
-}
-
-void StructRegistry::EndCall()
-{
-    IL2CPP_ASSERT(s_callDepth != 0);
-    if (--s_callDepth == 0)
-        s_pool->DrainRetired();
+    }
 }
 
 void StructRegistry::AccountAllocation(lua_State* L, size_t payloadSize)
@@ -140,8 +126,9 @@ StructPoolStats StructRegistry::GetStats()
 void StructRegistry::Initialize(lua_State* L)
 {
     (void)L;
-    IL2CPP_ASSERT(s_pool->GetStats().pages == 0 && s_callDepth == 0);
+    IL2CPP_ASSERT(s_pool->GetStats().pages == 0 && g_callDepth == 0);
     s_pool->Clear();
+    g_hasRetired = false;
     s_pressure = 0;
     s_closing = false;
 }
@@ -155,9 +142,10 @@ void StructRegistry::BeginShutdown()
 void StructRegistry::Shutdown(lua_State* L)
 {
     (void)L;
-    IL2CPP_ASSERT(s_callDepth == 0);
+    IL2CPP_ASSERT(g_callDepth == 0);
     // Lua has closed; no live userdata or native call can use these addresses.
     s_pool->Clear();
+    g_hasRetired = false;
     s_pressure = 0;
 }
 

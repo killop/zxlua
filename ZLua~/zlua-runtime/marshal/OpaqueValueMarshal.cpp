@@ -49,7 +49,15 @@ struct OpaqueParameterData
 };
 
 static std::vector<OpaqueParameterData> s_opaqueParameterDataStack;
-static HandleGenerationType s_handleGeneration = 0;
+
+size_t OpaqueParameterScope::g_stackSize = 0;
+uint32_t OpaqueParameterScope::g_generation = 0;
+
+void OpaqueParameterScope::ShrinkStackSlow(size_t targetSize)
+{
+    s_opaqueParameterDataStack.resize(targetSize);
+    g_stackSize = targetSize;
+}
 
 static OpaqueParameterHandleType ComposeHandle(HandleGenerationType generation, HandleIndexType index)
 {
@@ -66,19 +74,9 @@ static OpaqueParameterHandleType AllocateOpaqueParameterHandle(const Il2CppType*
 {
     IL2CPP_ASSERT(s_opaqueParameterDataStack.size() < ((size_t)1 << HandleGenerationShift));
     HandleIndexType index = (HandleIndexType)s_opaqueParameterDataStack.size();
-    s_opaqueParameterDataStack.emplace_back(OpaqueParameterData{s_handleGeneration, type, valueAddress});
-    return ComposeHandle(s_handleGeneration, index);
-}
-
-OpaqueParameterScope::OpaqueParameterScope()
-{
-    ++s_handleGeneration;
-    _oldStackSize = s_opaqueParameterDataStack.size();
-}
-
-OpaqueParameterScope::~OpaqueParameterScope()
-{
-    s_opaqueParameterDataStack.resize(_oldStackSize);
+    s_opaqueParameterDataStack.emplace_back(OpaqueParameterData{static_cast<HandleGenerationType>(OpaqueParameterScope::g_generation), type, valueAddress});
+    OpaqueParameterScope::g_stackSize = s_opaqueParameterDataStack.size();
+    return ComposeHandle(static_cast<HandleGenerationType>(OpaqueParameterScope::g_generation), index);
 }
 
 void OpaqueValueMarshal::Push(lua_State* L, void* valueAddress, const Il2CppType* type)
@@ -233,6 +231,7 @@ void OpaqueValueMarshal::SetValueToHandle(lua_State* L, int handleIndex, int val
 void OpaqueValueMarshal::ShutdownState()
 {
     s_opaqueParameterDataStack.clear();
-    ++s_handleGeneration;
+    OpaqueParameterScope::g_stackSize = 0;
+    ++OpaqueParameterScope::g_generation;
 }
 } // namespace zlua

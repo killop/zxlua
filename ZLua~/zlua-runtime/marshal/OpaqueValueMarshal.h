@@ -33,8 +33,21 @@ typedef uint32_t OpaqueParameterHandleType;
 class OpaqueParameterScope
 {
   public:
-    OpaqueParameterScope();
-    ~OpaqueParameterScope();
+    static size_t g_stackSize;
+    static uint32_t g_generation;
+    static void ShrinkStackSlow(size_t targetSize);
+
+    inline OpaqueParameterScope()
+        : _oldStackSize(g_stackSize)
+    {
+        ++g_generation;
+    }
+
+    inline ~OpaqueParameterScope()
+    {
+        if (ZLUA_UNLIKELY(g_stackSize != _oldStackSize))
+            ShrinkStackSlow(_oldStackSize);
+    }
 
   private:
     size_t _oldStackSize;
