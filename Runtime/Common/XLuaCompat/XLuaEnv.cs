@@ -17,13 +17,14 @@ namespace XLua
         public delegate byte[] CustomLoader(ref string filepath);
 
         private static LuaEnv s_activeEnv;
+        private static readonly List<LuaEnv> s_liveEnvs = new List<LuaEnv>();
+        private static bool s_anyOwnsRuntimeLifecycle;
+        private static Func<string, object> s_baseExternalModuleLoader;
 
         private readonly IXLuaCompatRuntime _runtime;
         private readonly List<CustomLoader> _customLoaders = new List<CustomLoader>();
-        private readonly bool _ownsRuntimeLifecycle;
         private readonly Func<string, object> _moduleLoaderDelegate;
-        private readonly Func<string, object> _previousModuleLoader;
-        private readonly LuaEnv _previousActiveEnv;
+        private Func<string, object> _previousModuleLoader;
         private long _domainId;
         private LuaTable _global;
         private bool _disposed;
@@ -47,34 +48,88 @@ namespace XLua
             _moduleLoaderDelegate = ResolveModule;
             if (!_runtime.IsInitialized)
             {
+                s_baseExternalModuleLoader = null;
+                s_anyOwnsRuntimeLifecycle = true;
                 _runtime.EnsureInitialized(_moduleLoaderDelegate);
                 LuaAppDomain.EnsureFramePump();
-                _ownsRuntimeLifecycle = true;
             }
             else
             {
-                _previousModuleLoader = _runtime.GetModuleLoader();
+                if (s_liveEnvs.Count == 0)
+                {
+                    s_baseExternalModuleLoader = _runtime.GetModuleLoader();
+                }
+
+                _previousModuleLoader = s_liveEnvs.Count > 0
+                    ? s_liveEnvs[s_liveEnvs.Count - 1]._moduleLoaderDelegate
+                    : s_baseExternalModuleLoader;
                 _runtime.SetModuleLoader(_moduleLoaderDelegate);
                 LuaAppDomain.EnsureFramePump();
-                _ownsRuntimeLifecycle = false;
             }
 
             _domainId = _runtime.GetDomainId();
-            _previousActiveEnv = s_activeEnv;
+            s_liveEnvs.Add(this);
             s_activeEnv = this;
             _global = new LuaTable(_runtime.GetGlobalTableRef(), this);
         }
 
-        internal static void OnDomainReset()
+        private static void RechainModuleLoaders(IXLuaCompatRuntime runtime, long currentDomainId)
         {
-            LuaEnv env = s_activeEnv;
-            if (env == null || env._disposed || env._runtime == null || !env._runtime.IsInitialized)
+            if (runtime == null || !runtime.IsInitialized || runtime.GetDomainId() != currentDomainId)
             {
                 return;
             }
 
-            env._domainId = env._runtime.GetDomainId();
-            env._global = new LuaTable(env._runtime.GetGlobalTableRef(), env);
+            Func<string, object> prev = s_baseExternalModuleLoader;
+            for (int i = 0; i < s_liveEnvs.Count; i++)
+            {
+                LuaEnv e = s_liveEnvs[i];
+                e._previousModuleLoader = prev;
+                prev = e._moduleLoaderDelegate;
+            }
+
+            runtime.SetModuleLoader(prev);
+        }
+
+        internal static void OnDomainReset()
+        {
+            if (s_liveEnvs.Count == 0)
+            {
+                return;
+            }
+
+            IXLuaCompatRuntime runtime = null;
+            for (int i = s_liveEnvs.Count - 1; i >= 0; i--)
+            {
+                LuaEnv e = s_liveEnvs[i];
+                if (e == null || e._disposed)
+                {
+                    s_liveEnvs.RemoveAt(i);
+                }
+                else if (runtime == null && e._runtime != null && e._runtime.IsInitialized)
+                {
+                    runtime = e._runtime;
+                }
+            }
+
+            if (s_liveEnvs.Count == 0 || runtime == null || !runtime.IsInitialized)
+            {
+                s_activeEnv = null;
+                return;
+            }
+
+            // Preserve the new Reset loader as fallback while re-attaching all live LuaEnv custom loaders on top.
+            s_baseExternalModuleLoader = runtime.GetModuleLoader();
+            long newDomainId = runtime.GetDomainId();
+            for (int i = 0; i < s_liveEnvs.Count; i++)
+            {
+                LuaEnv e = s_liveEnvs[i];
+                e._domainId = newDomainId;
+                e._global = new LuaTable(runtime.GetGlobalTableRef(), e);
+            }
+
+            s_activeEnv = s_liveEnvs[s_liveEnvs.Count - 1];
+            RechainModuleLoaders(runtime, newDomainId);
         }
 
         public LuaTable Global
@@ -313,6 +368,9 @@ namespace XLua
             }
 
             _disposed = true;
+            s_liveEnvs.Remove(this);
+            s_activeEnv = s_liveEnvs.Count > 0 ? s_liveEnvs[s_liveEnvs.Count - 1] : null;
+
             if (dispose)
             {
                 if (_global != null)
@@ -321,25 +379,27 @@ namespace XLua
                     _global = null;
                 }
 
-                if (_ownsRuntimeLifecycle)
+                if (s_liveEnvs.Count == 0)
                 {
-                    if (_runtime != null && _runtime.IsInitialized && _runtime.GetDomainId() == _domainId)
+                    if (s_anyOwnsRuntimeLifecycle)
                     {
-                        _runtime.ShutdownForXLua();
+                        s_anyOwnsRuntimeLifecycle = false;
+                        s_baseExternalModuleLoader = null;
+                        if (_runtime != null && _runtime.IsInitialized && _runtime.GetDomainId() == _domainId)
+                        {
+                            _runtime.ShutdownForXLua();
+                        }
+                    }
+                    else if (_runtime != null && _runtime.IsInitialized && _runtime.GetDomainId() == _domainId)
+                    {
+                        _runtime.SetModuleLoader(s_baseExternalModuleLoader);
+                        s_baseExternalModuleLoader = null;
                     }
                 }
-                else if (_runtime != null && _runtime.IsInitialized && _runtime.GetDomainId() == _domainId)
+                else
                 {
-                    if (ReferenceEquals(_runtime.GetModuleLoader(), _moduleLoaderDelegate))
-                    {
-                        _runtime.SetModuleLoader(_previousModuleLoader);
-                    }
+                    RechainModuleLoaders(_runtime, _domainId);
                 }
-            }
-
-            if (ReferenceEquals(s_activeEnv, this))
-            {
-                s_activeEnv = _previousActiveEnv != null && !_previousActiveEnv._disposed ? _previousActiveEnv : null;
             }
         }
 

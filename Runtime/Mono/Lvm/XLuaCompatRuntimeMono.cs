@@ -444,6 +444,21 @@ namespace ZLua.Lvm
                     return true;
                 }
             }
+            else if (vt == LuaDataType.UserData && ObjectRegistry.TryGetObject(L, -1, out object boxed))
+            {
+                if (boxed is long bl)
+                {
+                    value = bl;
+                    LuaDll.lua_pop(L, 2);
+                    return true;
+                }
+                if (boxed is ulong bul && bul <= (ulong)long.MaxValue)
+                {
+                    value = (long)bul;
+                    LuaDll.lua_pop(L, 2);
+                    return true;
+                }
+            }
 
             LuaDll.lua_pop(L, 2);
             value = 0;
@@ -561,7 +576,7 @@ namespace ZLua.Lvm
             {
                 LuaDll.lua_rawgeti(L, LuaConsts.LuaRegistryIndex, tableRef);
                 BytesMarshal.PushStringAsOctets(L, key);
-                LuaDll.lua_pushinteger(L, value);
+                PrimitiveMarshal.PushInt64(L, value);
                 ProtectedSetTable(L);
             }
             finally

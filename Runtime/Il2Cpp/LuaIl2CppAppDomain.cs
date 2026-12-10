@@ -192,6 +192,7 @@ namespace ZLua
         {
             ResetInternal(moduleLoader);
             LuaAppDomain.ActiveDomainId = GetDomainIdInternal();
+            XLua.LuaEnv.OnDomainReset();
         }
 
         private static Delegate GetFunction(Type delegateType, string luaModule, string luaMethodName)
@@ -263,8 +264,14 @@ namespace ZLua
 
             public void ShutdownForXLua()
             {
-                LuaAppDomain.ActiveDomainId = 0;
-                ShutdownForXLuaInternal();
+                try
+                {
+                    ShutdownForXLuaInternal();
+                }
+                finally
+                {
+                    LuaAppDomain.ActiveDomainId = 0;
+                }
             }
 
             public object[] DoString(byte[] chunk, string chunkName, int envTableRef) => DoStringInternal(chunk, chunkName, envTableRef);

@@ -32,6 +32,7 @@ namespace ZLua.Marshaling
     internal static class PrimitiveMarshal
     {
         private const ulong MaxExactDoubleUInt64 = 1UL << 53;
+        private const long MaxExactDoubleInt64 = 1L << 53;
 
         private static bool TryUnwrapRawObject(IntPtr L, int idx, out object target)
         {
@@ -47,16 +48,27 @@ namespace ZLua.Marshaling
             return false;
         }
 
-        private static bool TryReadRawNumeric(IntPtr L, int idx, out long intVal, out ulong uintVal, out double doubleVal, out bool isUnsigned, out bool isFloat)
+        private static bool TryReadBoxedOrRawNumeric(IntPtr L, int idx, out long intVal, out ulong uintVal, out double doubleVal, out bool isUnsigned, out bool isFloat)
         {
             intVal = 0;
             uintVal = 0;
             doubleVal = 0;
             isUnsigned = false;
             isFloat = false;
-            if (!TryUnwrapRawObject(L, idx, out object target))
+            if (LuaDll.lua_type(L, idx) != LuaDataType.UserData
+                || !ObjectRegistry.TryGetObject(L, idx, out object target)
+                || target == null)
             {
                 return false;
+            }
+
+            if (target is XLua.RawObject raw)
+            {
+                target = raw.Target;
+                if (target == null)
+                {
+                    return false;
+                }
             }
 
             switch (target)
@@ -102,7 +114,7 @@ namespace ZLua.Marshaling
         {
             if (LuaDll.lua_type(L, idx) != LuaDataType.Number)
             {
-                if (TryReadRawNumeric(L, idx, out long rawInt, out ulong rawUint, out double rawDouble, out bool isUnsigned, out bool isFloat))
+                if (TryReadBoxedOrRawNumeric(L, idx, out long rawInt, out ulong rawUint, out double rawDouble, out bool isUnsigned, out bool isFloat))
                 {
                     if (isUnsigned)
                     {
@@ -214,7 +226,23 @@ namespace ZLua.Marshaling
             return (uint)value;
         }
 
-        internal static void PushInt64(IntPtr L, long v) => LuaDll.lua_pushinteger(L, v);
+        internal static void PushInt64(IntPtr L, long v)
+        {
+#if ZLUA_MONO_LUA_PRE53
+            // Lua 5.1 / 5.2 / LuaJIT numbers are IEEE-754 double (53-bit integer precision):
+            // box values outside [-2^53, 2^53] so 64-bit signed precision survives round-trips intact.
+            if (v >= -MaxExactDoubleInt64 && v <= MaxExactDoubleInt64)
+            {
+                LuaDll.lua_pushnumber(L, (double)v);
+            }
+            else
+            {
+                ObjectMarshal.Push(L, v, typeof(long));
+            }
+#else
+            LuaDll.lua_pushinteger(L, v);
+#endif
+        }
         internal static long PopInt64(IntPtr L, int idx)
         {
             return ReadCheckedInt64(L, idx, "System.Int64");
@@ -259,7 +287,7 @@ namespace ZLua.Marshaling
                     return unchecked((ulong)boxedI64);
                 }
 
-                if (udObj != null && TryReadRawNumeric(L, idx, out long ri, out ulong ru, out double rd, out bool isU, out bool isF))
+                if (udObj != null && TryReadBoxedOrRawNumeric(L, idx, out long ri, out ulong ru, out double rd, out bool isU, out bool isF))
                 {
                     if (isU) return ru;
                     if (isF)
@@ -291,7 +319,7 @@ namespace ZLua.Marshaling
         {
             if (LuaDll.lua_type(L, idx) != LuaDataType.Number)
             {
-                if (TryReadRawNumeric(L, idx, out long ri, out ulong ru, out double rd, out bool isU, out bool isF))
+                if (TryReadBoxedOrRawNumeric(L, idx, out long ri, out ulong ru, out double rd, out bool isU, out bool isF))
                 {
                     if (isF) return (float)rd;
                     if (isU) return (float)ru;
@@ -309,7 +337,7 @@ namespace ZLua.Marshaling
         {
             if (LuaDll.lua_type(L, idx) != LuaDataType.Number)
             {
-                if (TryReadRawNumeric(L, idx, out long ri, out ulong ru, out double rd, out bool isU, out bool isF))
+                if (TryReadBoxedOrRawNumeric(L, idx, out long ri, out ulong ru, out double rd, out bool isU, out bool isF))
                 {
                     if (isF) return rd;
                     if (isU) return (double)ru;
@@ -322,7 +350,7 @@ namespace ZLua.Marshaling
             return LuaDll.lua_tonumber(L, idx);
         }
 
-        internal static void PushIntPtr(IntPtr L, IntPtr v) => LuaDll.lua_pushinteger(L, v.ToInt64());
+        internal static void PushIntPtr(IntPtr L, IntPtr v) => PushInt64(L, v.ToInt64());
         internal static IntPtr PopIntPtr(IntPtr L, int idx)
         {
             long value = ReadCheckedInt64(L, idx, "System.IntPtr");

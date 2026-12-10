@@ -2,6 +2,7 @@
 
 using System;
 using System.Runtime.CompilerServices;
+using System.Threading;
 using ZLua;
 
 namespace XLua
@@ -9,6 +10,7 @@ namespace XLua
     public abstract class LuaBase : IDisposable
     {
         protected bool disposed;
+        private int _disposedFlag;
         protected readonly int luaReference;
         protected readonly LuaEnv luaEnv;
         private readonly IXLuaCompatRuntime _runtime;
@@ -27,10 +29,6 @@ namespace XLua
             luaEnv = luaenv;
             _runtime = luaenv != null ? luaenv.Runtime : LuaAppDomain.GetXLuaCompatRuntime();
             _domainId = luaenv != null ? luaenv.DomainId : (_runtime != null ? _runtime.GetDomainId() : 0);
-            if (_domainId != 0 && LuaAppDomain.ActiveDomainId != _domainId)
-            {
-                LuaAppDomain.ActiveDomainId = _domainId;
-            }
             _cachedHashCode = (luaReference > 0 && _runtime != null && _runtime.IsInitialized)
                 ? _runtime.RefHashCode(luaReference)
                 : luaReference;
@@ -49,7 +47,7 @@ namespace XLua
 
         public virtual void Dispose(bool disposeManagedResources)
         {
-            if (disposed)
+            if (Interlocked.Exchange(ref _disposedFlag, 1) != 0)
             {
                 return;
             }
@@ -64,7 +62,7 @@ namespace XLua
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         protected void EnsureNotDisposed()
         {
-            if (disposed || (_domainId != 0 && _domainId != LuaAppDomain.ActiveDomainId))
+            if (_disposedFlag != 0 || disposed || (_domainId != 0 && _domainId != LuaAppDomain.ActiveDomainId))
             {
                 ThrowDisposed();
             }
@@ -73,7 +71,7 @@ namespace XLua
         [MethodImpl(MethodImplOptions.NoInlining)]
         private void ThrowDisposed()
         {
-            if (disposed)
+            if (_disposedFlag != 0 || disposed)
             {
                 throw new ObjectDisposedException(GetType().Name);
             }

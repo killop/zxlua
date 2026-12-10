@@ -66,44 +66,59 @@ namespace ZLua
             LuaMainThread.EnsureMainThread();
             ShutdownState();
             CreateEnv(moduleLoader);
+            XLua.LuaEnv.OnDomainReset();
         }
 
         private static void CreateEnv(Func<string, object> moduleLoader)
         {
-            _luaEnv = new LuaEnv();
-            LuaAppDomain.ActiveDomainId = _luaEnv.DomainId;
-            _luaEnv.SetModuleLoader(moduleLoader);
-            _luaEnv.LoadBuiltinGlobals();
+            try
+            {
+                _luaEnv = new LuaEnv();
+                LuaAppDomain.ActiveDomainId = _luaEnv.DomainId;
+                _luaEnv.SetModuleLoader(moduleLoader);
+                _luaEnv.LoadBuiltinGlobals();
 #if UNITY_EDITOR
-            LoadMarshalAsXmlFromSettings();
-            LoadLuaAliasXmlFromSettings();
-            LoadLuaExtensionXmlFromSettings();
+                LoadMarshalAsXmlFromSettings();
+                LoadLuaAliasXmlFromSettings();
+                LoadLuaExtensionXmlFromSettings();
 #endif
-            AssemblyRegistry.EnsureCSharpRoot();
-            ZLuaLib.RegisterGlobals(_luaEnv);
-            XLuaCompatLib.RegisterGlobals(_luaEnv);
-            _luaEnv.EnsureBuiltinZLuaLib();
-            _luaEnv.LoadBuiltinXLuaCompat();
-            DelegateBridges.Warmup();
+                AssemblyRegistry.EnsureCSharpRoot();
+                ZLuaLib.RegisterGlobals(_luaEnv);
+                XLuaCompatLib.RegisterGlobals(_luaEnv);
+                _luaEnv.EnsureBuiltinZLuaLib();
+                _luaEnv.LoadBuiltinXLuaCompat();
+                DelegateBridges.Warmup();
 #if UNITY_EDITOR
-            TryStartEmmyDebuggerFromSettings();
+                TryStartEmmyDebuggerFromSettings();
 #endif
+            }
+            catch
+            {
+                ShutdownState();
+                throw;
+            }
         }
 
         private static void ShutdownState()
         {
-            LuaAppDomain.ActiveDomainId = 0;
-            if (_luaEnv == null)
+            try
             {
-                return;
-            }
+                if (_luaEnv == null)
+                {
+                    return;
+                }
 
-            ProcessPendingRefReleases();
-            _luaEnv.Dispose();
-            _luaEnv = null;
-            // Clear after lua_close callbacks, before the new XML is loaded and bridges warm up.
-            DynamicBridgeFactory.Shutdown();
-            LuaCallbackBoundary.ResetDepth();
+                ProcessPendingRefReleases();
+                _luaEnv.Dispose();
+                _luaEnv = null;
+                // Clear after lua_close callbacks, before the new XML is loaded and bridges warm up.
+                DynamicBridgeFactory.Shutdown();
+                LuaCallbackBoundary.ResetDepth();
+            }
+            finally
+            {
+                LuaAppDomain.ActiveDomainId = 0;
+            }
         }
 
 #if UNITY_EDITOR

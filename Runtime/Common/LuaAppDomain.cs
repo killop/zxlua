@@ -140,7 +140,6 @@ namespace ZLua
             {
                 ActiveDomainId = compat.GetDomainId();
             }
-            XLua.LuaEnv.OnDomainReset();
             LuaFramePump.EnsureRegistered();
         }
 
