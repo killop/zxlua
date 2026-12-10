@@ -75,7 +75,7 @@ namespace ZLua.Mt
             {
                 try
                 {
-                    string assemblyName = LuaDll.luaL_checkstring(L, 2);
+                    string assemblyName = LuaDllExtension.CheckString(L, 2);
                     if (TryGetTableByKey(L, 1, assemblyName))
                     {
                         return 1;
@@ -121,7 +121,7 @@ namespace ZLua.Mt
                 try
                 {
                     string assemblyName = LuaDllExtension.tostring(L, LuaDll.lua_upvalueindex(LuaCallbackGate.ManagedUpvalueIndex(1)));
-                    string typeName = LuaDll.luaL_checkstring(L, 2);
+                    string typeName = LuaDllExtension.CheckString(L, 2);
 
                     if (TryGetTableByKey(L, 1, typeName))
                     {

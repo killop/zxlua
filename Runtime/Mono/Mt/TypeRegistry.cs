@@ -70,7 +70,9 @@ namespace ZLua.Mt
                 LuaCallbackBoundary.Throw("zlua: type table expected");
             }
 
-            LuaDll.lua_getfield(L, index, LuaConsts.Klass);
+            int absIndex = LuaDll.lua_absindex(L, index);
+            LuaDll.lua_pushstring(L, LuaConsts.Klass);
+            LuaDll.lua_rawget(L, absIndex);
             Type type = TypeHandleStore.ReadLightUserData(L, -1);
             LuaDll.lua_pop(L, 1);
             return type;

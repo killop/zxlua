@@ -83,6 +83,22 @@ namespace ZLua
         }
 
         /// <summary>
+        /// Safe managed replacement for <c>luaL_checkstring</c> inside managed callbacks:
+        /// validates the argument type and throws via <see cref="LuaCallbackBoundary"/>
+        /// instead of unwinding managed frames with native <c>longjmp</c>.
+        /// </summary>
+        internal static string CheckString(IntPtr luaState, int arg)
+        {
+            LuaDataType type = LuaDll.lua_type(luaState, arg);
+            if (type != LuaDataType.String && type != LuaDataType.Number)
+            {
+                LuaCallbackBoundary.Throw($"bad argument #{arg} (string expected, got {type.ToString().ToLowerInvariant()})");
+            }
+
+            return tostring(luaState, arg) ?? string.Empty;
+        }
+
+        /// <summary>
         /// Convert through the captured native <c>tostring</c> under <c>lua_pcall</c>.
         /// Leave either the converted string or the original Lua error object on top.
         /// </summary>

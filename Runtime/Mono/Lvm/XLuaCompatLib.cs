@@ -285,7 +285,7 @@ namespace ZLua.Lvm
         [MonoLuaCallback(typeof(LuaCSFunction))]
         private static int LoadAssembly(IntPtr L)
         {
-            string assemblyName = LuaDll.luaL_checkstring(L, 1);
+            string assemblyName = LuaDllExtension.CheckString(L, 1);
             if (string.IsNullOrEmpty(assemblyName))
             {
                 return 0;
@@ -423,7 +423,7 @@ namespace ZLua.Lvm
                 LuaCallbackBoundary.Throw("xlua.access: can not find c# type");
             }
 
-            string memberName = LuaDll.luaL_checkstring(L, 2);
+            string memberName = LuaDllExtension.CheckString(L, 2);
             const BindingFlags flags = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static | BindingFlags.FlattenHierarchy;
 
             FieldInfo field = FindFieldInHierarchy(type, memberName, flags);
@@ -854,7 +854,7 @@ namespace ZLua.Lvm
         [MonoLuaCallback(typeof(LuaCSFunction))]
         private static int UInt64Parse(IntPtr L)
         {
-            string s = LuaDll.luaL_checkstring(L, 1)?.Trim();
+            string s = LuaDllExtension.CheckString(L, 1)?.Trim();
             if (string.IsNullOrEmpty(s))
             {
                 LuaDll.lua_pushinteger(L, 0);
