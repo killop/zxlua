@@ -326,7 +326,7 @@ namespace XLua
 
             _cachedDelegate = null;
             _extraDelegates = null;
-            Runtime.FunctionSetEnv(luaReference, env.LuaReference);
+            Runtime.FunctionSetEnv(luaReference, env.GetValidatedLuaReference());
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]

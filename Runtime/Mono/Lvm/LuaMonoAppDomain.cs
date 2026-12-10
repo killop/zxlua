@@ -243,6 +243,12 @@ namespace ZLua
         {
             public bool IsInitialized => _luaEnv != null && _luaEnv.IsAlive;
 
+            public long GetDomainId()
+            {
+                LuaEnv env = _luaEnv;
+                return env != null && env.IsAlive ? env.DomainId : 0;
+            }
+
             public void Initialize(Func<string, object> moduleLoader)
             {
                 LuaMonoAppDomain.Initialize(moduleLoader);
@@ -259,6 +265,12 @@ namespace ZLua
                 {
                     _luaEnv.SetModuleLoader(moduleLoader);
                 }
+            }
+
+            public Func<string, object> GetModuleLoader()
+            {
+                LuaMainThread.EnsureMainThread();
+                return _luaEnv != null && _luaEnv.IsAlive ? _luaEnv.ModuleLoader : null;
             }
 
             public void SetModuleLoader(Func<string, object> moduleLoader)
@@ -301,8 +313,8 @@ namespace ZLua
 
             public int NewTableRef() => XLuaCompatRuntimeMono.NewTableRef(LuaEnv);
 
-            public void ReleaseRef(int luaRef, bool fromFinalizer) =>
-                XLuaCompatRuntimeMono.ReleaseRef(_luaEnv, luaRef, fromFinalizer);
+            public void ReleaseRef(long domainId, int luaRef, bool fromFinalizer) =>
+                XLuaCompatRuntimeMono.ReleaseRef(_luaEnv, domainId, luaRef, fromFinalizer);
 
             public bool RefEquals(int refA, int refB) => XLuaCompatRuntimeMono.RefEquals(LuaEnv, refA, refB);
 

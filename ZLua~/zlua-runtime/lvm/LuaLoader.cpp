@@ -45,7 +45,11 @@ void LuaLoader::RegisterRoots()
 
 void LuaLoader::SetModuleLoader(Il2CppDelegate* moduleLoader)
 {
-    IL2CPP_ASSERT(moduleLoader != nullptr);
+    if (moduleLoader == nullptr)
+    {
+        Clear();
+        return;
+    }
     s_ModuleLoader = moduleLoader;
     s_moduleLoaderInvoker = il2cpp::vm::Runtime::GetDelegateInvoke(s_ModuleLoader->object.klass);
     IL2CPP_ASSERT(s_moduleLoaderInvoker);

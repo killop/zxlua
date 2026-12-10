@@ -214,7 +214,7 @@ namespace XLua
         public void SetMetaTable(LuaTable metaTable)
         {
             EnsureNotDisposed();
-            Runtime.TableSetMetaTable(luaReference, metaTable != null ? metaTable.luaReference : -1);
+            Runtime.TableSetMetaTable(luaReference, metaTable != null ? metaTable.GetValidatedLuaReference() : -1);
         }
 
         public T Cast<T>()

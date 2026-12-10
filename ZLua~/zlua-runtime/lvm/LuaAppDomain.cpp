@@ -129,7 +129,7 @@ void LuaAppDomain::ResetFromManaged(Il2CppDelegate* moduleLoaderDelegate)
 
 bool LuaAppDomain::IsInitialized()
 {
-    return LuaEnv::GetState() != nullptr;
+    return s_hostInitialized && LuaEnv::GetState() != nullptr;
 }
 
 void LuaAppDomain::EnsureInitializedFromManaged(Il2CppDelegate* moduleLoaderDelegate)
@@ -147,13 +147,16 @@ void LuaAppDomain::EnsureInitializedFromManaged(Il2CppDelegate* moduleLoaderDele
     s_hostInitialized = true;
 }
 
+Il2CppDelegate* LuaAppDomain::GetModuleLoaderFromManaged()
+{
+    LuaEnv::EnsureMainThread();
+    return LuaLoader::GetModuleLoader();
+}
+
 void LuaAppDomain::SetModuleLoaderFromManaged(Il2CppDelegate* moduleLoaderDelegate)
 {
     LuaEnv::EnsureMainThread();
-    if (moduleLoaderDelegate != nullptr)
-    {
-        LuaLoader::SetModuleLoader(moduleLoaderDelegate);
-    }
+    LuaLoader::SetModuleLoader(moduleLoaderDelegate);
 }
 
 void LuaAppDomain::ShutdownFromManaged()

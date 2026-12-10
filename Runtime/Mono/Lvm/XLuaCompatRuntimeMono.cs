@@ -125,9 +125,9 @@ namespace ZLua.Lvm
             }
         }
 
-        internal static void ReleaseRef(LuaEnv env, int luaRef, bool fromFinalizer)
+        internal static void ReleaseRef(LuaEnv env, long domainId, int luaRef, bool fromFinalizer)
         {
-            if (env == null || !env.IsAlive || luaRef <= 0)
+            if (env == null || !env.IsAlive || domainId == 0 || env.DomainId != domainId || luaRef <= 0)
             {
                 return;
             }
@@ -139,7 +139,10 @@ namespace ZLua.Lvm
             else
             {
                 LuaMainThread.EnsureMainThread();
-                LuaDll.luaL_unref(env.L, LuaConsts.LuaRegistryIndex, luaRef);
+                if (env.IsAlive && env.DomainId == domainId)
+                {
+                    LuaDll.luaL_unref(env.L, LuaConsts.LuaRegistryIndex, luaRef);
+                }
             }
         }
 

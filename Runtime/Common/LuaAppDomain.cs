@@ -115,6 +115,7 @@ namespace ZLua
             Func<string, object> loader = s_pendingResetLoader;
             s_pendingResetLoader = null;
             s_runtime.Reset(loader);
+            XLua.LuaEnv.OnDomainReset();
             LuaFramePump.EnsureRegistered();
         }
 

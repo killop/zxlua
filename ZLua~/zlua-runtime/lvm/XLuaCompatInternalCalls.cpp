@@ -321,9 +321,19 @@ static bool LuaIl2CppAppDomain_IsInitializedInternal()
     return LuaAppDomain::IsInitialized();
 }
 
+static int64_t LuaIl2CppAppDomain_GetDomainIdInternal()
+{
+    return LuaEnv::GetState() != nullptr ? static_cast<int64_t>(LuaEnv::GetDomainId()) : 0;
+}
+
 static void LuaIl2CppAppDomain_EnsureInitializedInternal(Il2CppDelegate* moduleLoader)
 {
     LuaAppDomain::EnsureInitializedFromManaged(moduleLoader);
+}
+
+static Il2CppDelegate* LuaIl2CppAppDomain_GetModuleLoaderInternal()
+{
+    return LuaAppDomain::GetModuleLoaderFromManaged();
 }
 
 static void LuaIl2CppAppDomain_SetModuleLoaderInternal(Il2CppDelegate* moduleLoader)
@@ -418,18 +428,19 @@ static int32_t LuaIl2CppAppDomain_NewTableRefInternal()
     return LuaUtil::ToLuaRef(L);
 }
 
-static void LuaIl2CppAppDomain_ReleaseRefInternal(int32_t luaRef, bool fromFinalizer)
+static void LuaIl2CppAppDomain_ReleaseRefInternal(int64_t domainId, int32_t luaRef, bool fromFinalizer)
 {
-    if (luaRef <= 0)
+    if (luaRef <= 0 || domainId <= 0)
         return;
+    const uintptr_t expectedDomain = static_cast<uintptr_t>(domainId);
     if (fromFinalizer)
     {
-        LuaEnv::AddPendingRef(LuaEnv::GetDomainId(), luaRef);
+        LuaEnv::AddPendingRef(expectedDomain, luaRef);
         return;
     }
     LuaEnv::EnsureMainThread();
     lua_State* L = LuaEnv::GetState();
-    if (L != nullptr)
+    if (L != nullptr && LuaEnv::GetDomainId() == expectedDomain)
         luaL_unref(L, LUA_REGISTRYINDEX, luaRef);
 }
 
@@ -1382,7 +1393,9 @@ static void LuaIl2CppAppDomain_AddBuiltinLoaderInternal(Il2CppString* name, Il2C
 void XLuaCompatInternalCalls::Register()
 {
     il2cpp::vm::InternalCalls::Add("ZLua.LuaIl2CppAppDomain::IsInitializedInternal", (Il2CppMethodPointer)LuaIl2CppAppDomain_IsInitializedInternal);
+    il2cpp::vm::InternalCalls::Add("ZLua.LuaIl2CppAppDomain::GetDomainIdInternal", (Il2CppMethodPointer)LuaIl2CppAppDomain_GetDomainIdInternal);
     il2cpp::vm::InternalCalls::Add("ZLua.LuaIl2CppAppDomain::EnsureInitializedInternal", (Il2CppMethodPointer)LuaIl2CppAppDomain_EnsureInitializedInternal);
+    il2cpp::vm::InternalCalls::Add("ZLua.LuaIl2CppAppDomain::GetModuleLoaderInternal", (Il2CppMethodPointer)LuaIl2CppAppDomain_GetModuleLoaderInternal);
     il2cpp::vm::InternalCalls::Add("ZLua.LuaIl2CppAppDomain::SetModuleLoaderInternal", (Il2CppMethodPointer)LuaIl2CppAppDomain_SetModuleLoaderInternal);
     il2cpp::vm::InternalCalls::Add("ZLua.LuaIl2CppAppDomain::ShutdownForXLuaInternal", (Il2CppMethodPointer)LuaIl2CppAppDomain_ShutdownForXLuaInternal);
     il2cpp::vm::InternalCalls::Add("ZLua.LuaIl2CppAppDomain::DoStringInternal", (Il2CppMethodPointer)LuaIl2CppAppDomain_DoStringInternal);

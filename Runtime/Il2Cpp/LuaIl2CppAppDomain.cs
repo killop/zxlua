@@ -45,7 +45,13 @@ namespace ZLua
         private static extern bool IsInitializedInternal();
 
         [MethodImpl(MethodImplOptions.InternalCall)]
+        private static extern long GetDomainIdInternal();
+
+        [MethodImpl(MethodImplOptions.InternalCall)]
         private static extern void EnsureInitializedInternal(Func<string, object> moduleLoader);
+
+        [MethodImpl(MethodImplOptions.InternalCall)]
+        private static extern Func<string, object> GetModuleLoaderInternal();
 
         [MethodImpl(MethodImplOptions.InternalCall)]
         private static extern void SetModuleLoaderInternal(Func<string, object> moduleLoader);
@@ -66,7 +72,7 @@ namespace ZLua
         private static extern int NewTableRefInternal();
 
         [MethodImpl(MethodImplOptions.InternalCall)]
-        private static extern void ReleaseRefInternal(int luaRef, bool fromFinalizer);
+        private static extern void ReleaseRefInternal(long domainId, int luaRef, bool fromFinalizer);
 
         [MethodImpl(MethodImplOptions.InternalCall)]
         private static extern bool RefEqualsInternal(int refA, int refB);
@@ -193,9 +199,9 @@ namespace ZLua
                 throw new ArgumentNullException(nameof(delegateType));
             }
 
-            if (!typeof(MulticastDelegate).IsAssignableFrom(delegateType))
+            if (delegateType.IsAbstract || !typeof(MulticastDelegate).IsAssignableFrom(delegateType))
             {
-                throw new ArgumentException($"Type '{delegateType.FullName}' is not a MulticastDelegate.", nameof(delegateType));
+                throw new ArgumentException($"Type '{delegateType.FullName}' is not a concrete MulticastDelegate.", nameof(delegateType));
             }
 
             return GetFunctionInternal(delegateType, luaModule, luaMethodName);
@@ -241,7 +247,11 @@ namespace ZLua
 
             public bool IsInitialized => IsInitializedInternal();
 
+            public long GetDomainId() => GetDomainIdInternal();
+
             public void EnsureInitialized(Func<string, object> moduleLoader) => EnsureInitializedInternal(moduleLoader);
+
+            public Func<string, object> GetModuleLoader() => GetModuleLoaderInternal();
 
             public void SetModuleLoader(Func<string, object> moduleLoader) => SetModuleLoaderInternal(moduleLoader);
 
@@ -255,7 +265,7 @@ namespace ZLua
 
             public int NewTableRef() => NewTableRefInternal();
 
-            public void ReleaseRef(int luaRef, bool fromFinalizer) => ReleaseRefInternal(luaRef, fromFinalizer);
+            public void ReleaseRef(long domainId, int luaRef, bool fromFinalizer) => ReleaseRefInternal(domainId, luaRef, fromFinalizer);
 
             public bool RefEquals(int refA, int refB) => RefEqualsInternal(refA, refB);
 

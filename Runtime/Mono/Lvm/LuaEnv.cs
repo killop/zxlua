@@ -33,8 +33,10 @@ namespace ZLua.Lvm
     {
         private static readonly LuaCSFunction s_print = Print;
         private static readonly LuaCSFunction s_loadModule = LoadModule;
+        private static long s_nextDomainId;
         private static LuaEnv s_activeEnv;
 
+        private readonly long _domainId;
         private readonly List<int> _freePendingRefs = new List<int>();
         private readonly Dictionary<string, int> _moduleRefs = new Dictionary<string, int>(StringComparer.Ordinal);
         private readonly Dictionary<string, int> _moduleFunctionRefs = new Dictionary<string, int>(StringComparer.Ordinal);
@@ -65,6 +67,8 @@ namespace ZLua.Lvm
 
         internal static LuaEnv Active => s_activeEnv;
 
+        internal long DomainId => _domainId;
+
         internal bool IsAlive => !_disposed && _state != IntPtr.Zero;
 
         internal int ErrorHandlerRef => EnsureErrorHandlerRef();
@@ -72,6 +76,7 @@ namespace ZLua.Lvm
         public LuaEnv()
         {
             LuaMainThread.EnsureMainThread();
+            _domainId = System.Threading.Interlocked.Increment(ref s_nextDomainId);
             _state = LuaDll.luaL_newstate();
             if (_state == IntPtr.Zero)
             {
@@ -289,6 +294,11 @@ namespace ZLua.Lvm
         {
             lock (_freePendingRefs)
             {
+                if (_disposed || _state == IntPtr.Zero)
+                {
+                    return;
+                }
+
                 _freePendingRefs.Add(refIndex);
             }
         }

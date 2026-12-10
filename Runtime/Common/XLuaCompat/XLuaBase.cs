@@ -11,8 +11,12 @@ namespace XLua
         protected readonly int luaReference;
         protected readonly LuaEnv luaEnv;
         private readonly IXLuaCompatRuntime _runtime;
+        private readonly long _domainId;
+        private readonly int _cachedHashCode;
 
         internal int LuaReference => luaReference;
+
+        internal long DomainId => _domainId;
 
         internal IXLuaCompatRuntime Runtime => _runtime;
 
@@ -21,6 +25,10 @@ namespace XLua
             luaReference = reference;
             luaEnv = luaenv;
             _runtime = luaenv != null ? luaenv.Runtime : LuaAppDomain.GetXLuaCompatRuntime();
+            _domainId = luaenv != null ? luaenv.DomainId : (_runtime != null ? _runtime.GetDomainId() : 0);
+            _cachedHashCode = (luaReference > 0 && _runtime != null && _runtime.IsInitialized)
+                ? _runtime.RefHashCode(luaReference)
+                : luaReference;
         }
 
         ~LuaBase()
@@ -42,9 +50,9 @@ namespace XLua
             }
 
             disposed = true;
-            if (luaReference > 0 && _runtime != null && _runtime.IsInitialized)
+            if (luaReference > 0 && _domainId != 0 && _runtime != null)
             {
-                _runtime.ReleaseRef(luaReference, fromFinalizer: !disposeManagedResources);
+                _runtime.ReleaseRef(_domainId, luaReference, fromFinalizer: !disposeManagedResources);
             }
         }
 
@@ -54,17 +62,33 @@ namespace XLua
             {
                 throw new ObjectDisposedException(GetType().Name);
             }
+
+            if (_domainId != 0 && _runtime != null && _runtime.GetDomainId() != _domainId)
+            {
+                throw new ObjectDisposedException(GetType().Name, "Associated LuaEnv has been disposed or reset.");
+            }
+        }
+
+        internal int GetValidatedLuaReference()
+        {
+            EnsureNotDisposed();
+            return luaReference;
         }
 
         public override bool Equals(object o)
         {
+            if (ReferenceEquals(this, o))
+            {
+                return true;
+            }
+
             if (o == null || GetType() != o.GetType())
             {
                 return false;
             }
 
             LuaBase rhs = (LuaBase)o;
-            if (disposed || rhs.disposed)
+            if (disposed || rhs.disposed || _domainId != rhs._domainId)
             {
                 return false;
             }
@@ -74,17 +98,17 @@ namespace XLua
                 return true;
             }
 
-            return _runtime != null && _runtime.RefEquals(luaReference, rhs.luaReference);
+            if (_runtime == null || !_runtime.IsInitialized || (_domainId != 0 && _runtime.GetDomainId() != _domainId))
+            {
+                return false;
+            }
+
+            return _runtime.RefEquals(luaReference, rhs.luaReference);
         }
 
         public override int GetHashCode()
         {
-            if (disposed || _runtime == null || !_runtime.IsInitialized)
-            {
-                return luaReference;
-            }
-
-            return _runtime.RefHashCode(luaReference);
+            return _cachedHashCode;
         }
 
         internal static LuaTable CreateTable(int luaRef)

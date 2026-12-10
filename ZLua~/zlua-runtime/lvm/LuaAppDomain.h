@@ -39,6 +39,7 @@ namespace zlua
         /// xLua compatibility lifecycle helpers.
         static bool IsInitialized();
         static void EnsureInitializedFromManaged(Il2CppDelegate* moduleLoaderDelegate);
+        static Il2CppDelegate* GetModuleLoaderFromManaged();
         static void SetModuleLoaderFromManaged(Il2CppDelegate* moduleLoaderDelegate);
         static void ShutdownFromManaged();
 

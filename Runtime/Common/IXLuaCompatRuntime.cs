@@ -14,7 +14,11 @@ namespace ZLua
     {
         bool IsInitialized { get; }
 
+        long GetDomainId();
+
         void EnsureInitialized(Func<string, object> moduleLoader);
+
+        Func<string, object> GetModuleLoader();
 
         void SetModuleLoader(Func<string, object> moduleLoader);
 
@@ -28,7 +32,7 @@ namespace ZLua
 
         int NewTableRef();
 
-        void ReleaseRef(int luaRef, bool fromFinalizer);
+        void ReleaseRef(long domainId, int luaRef, bool fromFinalizer);
 
         bool RefEquals(int refA, int refB);
 

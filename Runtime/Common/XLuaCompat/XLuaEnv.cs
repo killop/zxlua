@@ -21,10 +21,16 @@ namespace XLua
         private readonly IXLuaCompatRuntime _runtime;
         private readonly List<CustomLoader> _customLoaders = new List<CustomLoader>();
         private readonly bool _ownsRuntimeLifecycle;
+        private readonly Func<string, object> _moduleLoaderDelegate;
+        private readonly Func<string, object> _previousModuleLoader;
+        private readonly LuaEnv _previousActiveEnv;
+        private long _domainId;
         private LuaTable _global;
         private bool _disposed;
 
         internal static LuaEnv ActiveEnv => s_activeEnv;
+
+        internal long DomainId => _domainId;
 
         internal IXLuaCompatRuntime Runtime
         {
@@ -38,20 +44,37 @@ namespace XLua
         public LuaEnv()
         {
             _runtime = LuaAppDomain.GetXLuaCompatRuntime();
+            _moduleLoaderDelegate = ResolveModule;
             if (!_runtime.IsInitialized)
             {
-                _runtime.EnsureInitialized(ResolveModule);
+                _runtime.EnsureInitialized(_moduleLoaderDelegate);
                 LuaAppDomain.EnsureFramePump();
                 _ownsRuntimeLifecycle = true;
             }
             else
             {
-                _runtime.SetModuleLoader(ResolveModule);
+                _previousModuleLoader = _runtime.GetModuleLoader();
+                _runtime.SetModuleLoader(_moduleLoaderDelegate);
+                LuaAppDomain.EnsureFramePump();
                 _ownsRuntimeLifecycle = false;
             }
 
+            _domainId = _runtime.GetDomainId();
+            _previousActiveEnv = s_activeEnv;
             s_activeEnv = this;
             _global = new LuaTable(_runtime.GetGlobalTableRef(), this);
+        }
+
+        internal static void OnDomainReset()
+        {
+            LuaEnv env = s_activeEnv;
+            if (env == null || env._disposed || env._runtime == null || !env._runtime.IsInitialized)
+            {
+                return;
+            }
+
+            env._domainId = env._runtime.GetDomainId();
+            env._global = new LuaTable(env._runtime.GetGlobalTableRef(), env);
         }
 
         public LuaTable Global
@@ -100,7 +123,7 @@ namespace XLua
 
             try
             {
-                return _runtime.DoString(StripUtf8Bom(chunk), chunkName ?? "chunk", env != null ? env.LuaReference : -1);
+                return _runtime.DoString(StripUtf8Bom(chunk), chunkName ?? "chunk", env != null ? env.GetValidatedLuaReference() : -1);
             }
             catch (LuaException)
             {
@@ -126,7 +149,7 @@ namespace XLua
         public T LoadString<T>(byte[] chunk, string chunkName = "chunk", LuaTable env = null)
         {
             EnsureNotDisposed();
-            if (typeof(T) != typeof(LuaFunction) && !typeof(T).IsSubclassOf(typeof(Delegate)))
+            if (typeof(T) != typeof(LuaFunction) && (typeof(T).IsAbstract || !typeof(T).IsSubclassOf(typeof(MulticastDelegate))))
             {
                 throw new InvalidOperationException(typeof(T).Name + " is not a delegate type nor LuaFunction");
             }
@@ -141,7 +164,7 @@ namespace XLua
                 object result = _runtime.LoadString(
                     StripUtf8Bom(chunk),
                     chunkName ?? "chunk",
-                    env != null ? env.LuaReference : -1,
+                    env != null ? env.GetValidatedLuaReference() : -1,
                     typeof(T));
                 return (T)result;
             }
@@ -296,15 +319,25 @@ namespace XLua
                     _global = null;
                 }
 
-                if (_ownsRuntimeLifecycle && _runtime != null && _runtime.IsInitialized)
+                if (_ownsRuntimeLifecycle)
                 {
-                    _runtime.ShutdownForXLua();
+                    if (_runtime != null && _runtime.IsInitialized && _runtime.GetDomainId() == _domainId)
+                    {
+                        _runtime.ShutdownForXLua();
+                    }
+                }
+                else if (_runtime != null && _runtime.IsInitialized && _runtime.GetDomainId() == _domainId)
+                {
+                    if (ReferenceEquals(_runtime.GetModuleLoader(), _moduleLoaderDelegate))
+                    {
+                        _runtime.SetModuleLoader(_previousModuleLoader);
+                    }
                 }
             }
 
             if (ReferenceEquals(s_activeEnv, this))
             {
-                s_activeEnv = null;
+                s_activeEnv = _previousActiveEnv != null && !_previousActiveEnv._disposed ? _previousActiveEnv : null;
             }
         }
 
@@ -350,6 +383,15 @@ namespace XLua
             catch
             {
                 // Ignore if Application.streamingAssetsPath is unavailable.
+            }
+
+            if (_previousModuleLoader != null)
+            {
+                object fallback = _previousModuleLoader(moduleName);
+                if (fallback != null)
+                {
+                    return fallback;
+                }
             }
 
             return null;
