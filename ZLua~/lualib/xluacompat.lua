@@ -21,9 +21,13 @@ local import_generic_type = __zlua_xlua_import_generic_type
 -- Lua 5.1 pairs() does not honor __pairs metamethods on userdata; polyfill so pairs(csList/csArray) works.
 if _VERSION == 'Lua 5.1' then
     local _raw_pairs = pairs
+    local _dbg_getmt = debug and debug.getmetatable
     function pairs(t)
         local mt = getmetatable(t)
-        if mt ~= nil then
+        if type(mt) ~= 'table' and _dbg_getmt ~= nil then
+            mt = _dbg_getmt(t)
+        end
+        if type(mt) == 'table' then
             local pm = rawget(mt, '__pairs')
             if pm ~= nil then
                 return pm(t)
@@ -273,56 +277,105 @@ end
 
 -- 7. IEnumerable __pairs helper (used by Mono & Il2Cpp metatables)
 function __zlua_xlua_enumerable_pairs(obj)
-    -- Fast path for 1D C# arrays: avoid boxing through non-generic IEnumerator.Current (System.Object).
-    local okArr, arrLen, arrGet = pcall(function()
-        if obj.Rank == 1 and obj.get ~= nil then
-            return obj.Length, obj.get
+    -- Fast path for 1D C# arrays (SZArray, bounded 1D T[*], and System.Array typed refs).
+    local okArr, arrLen, arrLb, arrGet, arrNeedUnbox = pcall(function()
+        if obj.Rank == 1 then
+            local needUnbox = false
+            local okGet, getter = pcall(function() return obj.get end)
+            if not okGet or getter == nil then
+                okGet, getter = pcall(function() return obj.GetValue end)
+                needUnbox = true
+            end
+            if okGet and getter ~= nil then
+                local lb = 0
+                local okLb, lbVal = pcall(function() return obj:GetLowerBound(0) end)
+                if okLb and type(lbVal) == 'number' then
+                    lb = lbVal
+                end
+                return obj.Length, lb, getter, needUnbox
+            end
         end
-        return nil, nil
+        return nil, nil, nil, false
     end)
     if okArr and arrLen ~= nil and arrGet ~= nil then
-        local function arr_iter(a, k)
+        local arrEnd = arrLb + arrLen
+        if not arrNeedUnbox then
+            local function arr_iter(a, k)
+                local nextIdx = k + 1
+                if nextIdx < arrEnd then
+                    return nextIdx, arrGet(a, nextIdx)
+                end
+            end
+            return arr_iter, obj, arrLb - 1
+        end
+        local arr_unbox_kind = {}
+        local function arr_iter_unbox(a, k)
             local nextIdx = k + 1
-            if nextIdx < arrLen then
-                return nextIdx, arrGet(a, nextIdx)
+            if nextIdx < arrEnd then
+                local val = arrGet(a, nextIdx)
+                if type(val) == 'userdata' then
+                    local okT, rt = pcall(function() return val:GetType() end)
+                    if okT and rt ~= nil then
+                        local isBoxed = arr_unbox_kind[rt]
+                        if isBoxed == nil then
+                            isBoxed = (rt.IsPrimitive or rt.IsEnum) and true or false
+                            arr_unbox_kind[rt] = isBoxed
+                        end
+                        if isBoxed then
+                            local okU, unboxed = pcall(zlua.unbox, val)
+                            if okU then
+                                val = unboxed
+                            end
+                        end
+                    end
+                end
+                return nextIdx, val
             end
         end
-        return arr_iter, obj, -1
+        return arr_iter_unbox, obj, arrLb - 1
     end
 
-    -- Cache element classification per metatable (O(1)) so heterogeneous collections (e.g. List<object>/ArrayList)
-    -- and collections with leading nil entries still classify KeyValuePair and boxed primitives/enums accurately.
-    local mt_kind = {}
+    -- Cache element classification per runtime System.Type so heterogeneous collections
+    -- (e.g. List<object>/ArrayList returning System.Object-metatable wrappers) accurately
+    -- distinguish KeyValuePair, boxed primitives/enums, and regular objects.
+    local type_kind = {}
     local function classify_userdata(u)
-        local mt = getmetatable(u)
-        if mt ~= nil then
-            local cached = mt_kind[mt]
-            if cached ~= nil then
-                return cached
-            end
+        local ok, t = pcall(function() return u:GetType() end)
+        if not ok or t == nil then
+            return 'obj', nil
+        end
+        local cached = type_kind[t]
+        if cached ~= nil then
+            return cached, t
         end
         local kind = 'obj'
-        local ok, t = pcall(function() return u:GetType() end)
-        if ok and t ~= nil then
-            if t.Name == 'KeyValuePair`2' and t.Namespace == 'System.Collections.Generic' then
-                kind = 'kvp'
-            elseif t.IsPrimitive or t.IsEnum then
-                kind = 'unbox'
-            end
+        if t.Name == 'KeyValuePair`2' and t.Namespace == 'System.Collections.Generic' then
+            kind = 'kvp'
+        elseif t.IsPrimitive or t.IsEnum then
+            kind = 'unbox'
         end
-        if mt ~= nil then
-            mt_kind[mt] = kind
-        end
-        return kind
+        type_kind[t] = kind
+        return kind, t
     end
 
-    local function lua_iter(cs_iter, k)
+    local idx = -1
+    local function lua_iter(cs_iter)
         if cs_iter:MoveNext() then
+            idx = idx + 1
             local current = cs_iter.Current
             if type(current) == 'userdata' then
-                local kind = classify_userdata(current)
+                local kind, rt = classify_userdata(current)
                 if kind == 'kvp' then
-                    return current.Key, current.Value
+                    local okKv, kvKey, kvVal = pcall(function() return current.Key, current.Value end)
+                    if okKv then
+                        return kvKey, kvVal
+                    end
+                    if rt ~= nil then
+                        local okCast, casted = pcall(xlua.cast, current, rt)
+                        if okCast and casted ~= nil then
+                            return casted.Key, casted.Value
+                        end
+                    end
                 elseif kind == 'unbox' then
                     local okU, unboxed = pcall(zlua.unbox, current)
                     if okU then
@@ -330,10 +383,10 @@ function __zlua_xlua_enumerable_pairs(obj)
                     end
                 end
             end
-            return k + 1, current
+            return idx, current
         end
     end
-    return lua_iter, obj:GetEnumerator(), -1
+    return lua_iter, obj:GetEnumerator(), nil
 end
 
 -- 8. Built-in xlua.util module (preloaded so require 'xlua.util' works out of the box)
@@ -443,18 +496,39 @@ if package and package.preload then
             end
         end
 
-        -- Pure Lua bitwise OR compatible across Lua 5.1 / 5.2 / 5.3 / 5.4 / 5.5 / LuaJIT
-        local function bor2(a, b)
-            local res, bit = 0, 1
-            while a > 0 or b > 0 do
-                local ra = a % 2
-                local rb = b % 2
-                if ra ~= 0 or rb ~= 0 then
-                    res = res + bit
+        -- Bitwise OR compatible across Lua 5.1 / 5.2 / 5.3 / 5.4 / 5.5 / LuaJIT (including negative [Flags] enums)
+        local native_bor
+        local chunk_loader = loadstring or load
+        if chunk_loader ~= nil then
+            local okLoad, fn = pcall(chunk_loader, 'return function(a, b) return a | b end')
+            if okLoad and type(fn) == 'function' then
+                local ok, compiled = pcall(fn)
+                if ok and type(compiled) == 'function' then
+                    native_bor = compiled
                 end
-                a = (a - ra) / 2
-                b = (b - rb) / 2
-                bit = bit * 2
+            end
+        end
+
+        local function bor2(a, b)
+            if native_bor ~= nil then
+                return native_bor(a, b)
+            end
+            local was_neg = (a < 0) or (b < 0)
+            local ua = (a < 0) and (a % 4294967296) or a
+            local ub = (b < 0) and (b % 4294967296) or b
+            local res, mask = 0, 1
+            while ua > 0 or ub > 0 do
+                local ra = ua % 2
+                local rb = ub % 2
+                if ra ~= 0 or rb ~= 0 then
+                    res = res + mask
+                end
+                ua = (ua - ra) / 2
+                ub = (ub - rb) / 2
+                mask = mask * 2
+            end
+            if was_neg and res >= 2147483648 then
+                res = res - 4294967296
             end
             return res
         end
@@ -524,6 +598,9 @@ if package and package.preload then
                 end
             end
             debug.setmetatable(csobj, st)
+            if getmetatable(csobj) ~= st then
+                error('xlua.util.state: cannot attach per-instance state to an inline value-type struct', 2)
+            end
             return st
         end
 
