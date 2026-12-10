@@ -1,13 +1,12 @@
-# ZLua
+# ZXLua (ZLua + xLua Compat + ZLuaVM)
 
-ZLua是一个针对Il2Cpp极致优化的现代、简洁、易用的Unity Lua脚本方案。
+ZXLua 基于 [ZLua](https://github.com/focus-creative-games/zlua) 二次开发，是一个针对 Il2Cpp 极致优化的现代、简洁、易用的 Unity Lua 脚本方案，提供完整的 **xLua 双端兼容层** 与内置独立 C++ 虚拟机 **`ZLuaVM`**（含字节码 IC、16 字节非 GC 内联 `Vec2`/`Vec3` 及嵌入式 W^X Native JIT）。
 
-- 文档：[doc.zlua.cn](https://doc.zlua.cn)
-- Demo：[zlua-demo](https://github.com/focus-creative-games/zlua-demo)
-- 性能基准：[zlua-benchmark](https://github.com/focus-creative-games/zlua-benchmark)
-- 选型长文：[为什么选择 ZLua](https://doc.zlua.cn/docs/concepts/why-zlua)
+- **性能基准（最新实测）**：[BENCHMARK.md](BENCHMARK.md)（Unity 2022.3.60f1 IL2CPP Release vs 满配 GenWrap xLua：**23/23 全胜、全项 0.0 B GC**，纯 AOT **7.96×** / Native JIT **61.55×**）
 - **xLua 兼容层迁移指南**：[XLUA_COMPAT.md](XLUA_COMPAT.md)（支持 `CS.*`、`typeof`、`cast`、`xlua.*`、`uint64.*`、`xlua.util`、运算符/事件/索引器，以及 C# `XLua.LuaEnv`/`LuaTable`/`LuaFunction`/特性，覆盖 Editor Mono 与 Player Il2Cpp）
 - **二次开发与极限性能优化变更日志**：[CHANGELOG.md](CHANGELOG.md)
+- **两轮全量代码审核报告**：[CODE_REVIEW.md](CODE_REVIEW.md)
+- 上游文档：[doc.zlua.cn](https://doc.zlua.cn) · Demo：[zlua-demo](https://github.com/focus-creative-games/zlua-demo) · 选型长文：[为什么选择 ZLua](https://doc.zlua.cn/docs/concepts/why-zlua)
 
 ---
 
@@ -19,23 +18,24 @@ ZLua是一个针对Il2Cpp极致优化的现代、简洁、易用的Unity Lua脚�
 |--|--|
 | **更易用** | 设计更现代；极度简单；**零配置**（无需 per-type C# Wrap 白名单） |
 | **更完备** | 标准和完备的 C#↔Lua 交互，几乎覆盖全部常用 C# 特性 |
-| **更高效** | Il2Cpp 实测（相对 zlua 的平均 ratio，>1 更慢）：Lua→C# 上 xLua ≈ **2.57×**、toLua ≈ **3.52×**、SLua ≈ **7.68×**；C#→Lua 上 xLua ≈ **1.59×**、toLua ≈ **3.27×**、SLua ≈ **14.9×** |
+| **更高效** | Unity 2022.3.60f1 IL2CPP Release 实测（vs 满配 GenWrap xLua，23/23 全胜、全项 0.0 B GC）：`ZLuaVM` 纯 AOT（iOS/WebGL/主机）综合 **7.96×**（Lua→C# **8.23×**、C#→Lua **7.08×**）；嵌入式 Native JIT（PC/macOS/Android）综合 **61.55×**（Lua→C# **96.99×**、C#→Lua **11.97×**），详见 [BENCHMARK.md](BENCHMARK.md) |
 | **更少 GC** | 引用类型与 struct（含含引用字段的 struct）默认 **0 GC**；另有 OpaqueValue 等策略 |
 | **极小桥接** | 合并相同签名的桥接函数，并且直接生成c++代码；生成的桥接函数大小相比xlua的wrapper文件总大小小一个数量级；支持 **0 桥接函数**，即使不生成任何桥接函数在大多数情况下性能仍然高于其他方案生成wrapper时的性能 |
 | **版本更广** | Lua **5.1–5.5** 与 **LuaJIT 2.x**；Unity LTS **2022.3 / 6000.0 / 6000.3**；**团结引擎**全系列 |
 | **无缝兼容 HybridCLR** | 与 HybridCLR v9.0.0+ 版本原生兼容，支持与热更新代码无缝交互 |
 | **维护更积极** | 全职专业团队；Bug 响应与特性迭代更快 |
 
-### 性能摘要（2026-07-28）
+### 性能摘要（2026-12-10 · ZXLua / `ZLuaVM` IL2CPP Release 实测）
 
-条件：Unity 2022.3.62f3，Il2Cpp Win64 Release；主指标 `mid_ns_per_op`；ratio = 其他框架 / zlua（>1 更慢）。公开仓库：[zlua-benchmark](https://github.com/focus-creative-games/zlua-benchmark)。
+条件：Unity `2022.3.60f1`，Il2Cpp Win64 Release；主指标 `ns/op` 与 `GC B/op`；加速比 = `xLua (GenWrap) / ZXLua`（数值越大越快）。完整 23 项逐项对比、平台矩阵与正确性断言见 **[BENCHMARK.md](BENCHMARK.md)**。
 
-| direction | cases | xlua | tolua | slua |
-|-----------|------:|-----:|------:|-----:|
-| cs2lua（C#→Lua） | 54 | 1.59× | 3.27× | 14.9× |
-| lua2cs（Lua→C#） | 231 | 2.57× | 3.52× | 7.68× |
+| 交互方向 | 用例数 | 改造前 ZXLua | `ZLuaVM` 纯 AOT (`JIT=0`，iOS/WebGL/主机) | `ZLuaVM` Native JIT (`JIT=1`，PC/macOS/Android) |
+| :--- | :---: | :---: | :---: | :---: |
+| **Lua → C#**（字段 / 属性 / 结构体 / 方法 / 构造 / 运算符 / 数组 / `List` / `Dict` / 事件 / `CS.*`） | 18 | **3.81×** | **8.23×** | **96.99×** |
+| **C# → Lua**（委托 / `LuaTable` / `LuaFunction`） | 5 | **4.34×** | **7.08×** | **11.97×** |
+| **全部 23 项几何平均加速比（全项 0.0 B GC）** | **23** | **3.92×** | **7.96×** | **61.55×** |
 
-相对 xLua：约 **98.6%** 用例领先（281/285）。完整报告：[comparison_20260728_121554.md](https://github.com/focus-creative-games/zlua-benchmark/blob/main/reports/comparison_20260728_121554.md)。文档侧说明见 [性能对比](https://doc.zlua.cn/docs/compare/PERFORMANCE)。
+相对满配 GenWrap xLua：**100%** 用例领先（**23 / 23**），全部 23 项 **0.0 B/op GC**。完整 23 项数据与验证细节见 [BENCHMARK.md](BENCHMARK.md)。
 
 ---
 
@@ -43,7 +43,7 @@ ZLua是一个针对Il2Cpp极致优化的现代、简洁、易用的Unity Lua脚�
 
 - 极度易用，**零配置**，开箱即用。默认C#与lua之间既可任意相互调用，没有烦人的wrapper配置及各种复杂的配置
 - 统一和完备的C#与lua交互，lua中能像C#那样原生访问几乎所有C#特性
-- 显著高效：四方 Il2Cpp 基准见上表与 [zlua-benchmark](https://github.com/focus-creative-games/zlua-benchmark)
+- 显著高效：23 项 IL2CPP Release 实测（纯 AOT 7.96× / Native JIT 61.55×，全项 0.0 B GC）见上表与 [BENCHMARK.md](BENCHMARK.md)
 - 更少的GC，更统一和强大的参数传递策略，支持0GC传递任意对象，包括其他lua方案中不支持的含引用字段的struct类型。
 - 极小的桥接函数，通过合并相同签名的桥接函数，并且直接生成c++代码，即使全量生成的桥接函数，总大小相比于其他方案wrapper文件翻译的c++代码至少小了一个数量级。而且支持**0**桥接函数，即使不生成任何桥接函数，交互效率在大多数情况下也高于其他方案生成wrapper的情形
 - 内置支持 emmylua 调试

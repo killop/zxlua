@@ -8,6 +8,10 @@
 
 ## [Unreleased] - 2026-12-10
 
+### 文档更新：新增独立性能基准报告 `BENCHMARK.md` 并更新 README 基准指向
+- 新增根目录 [BENCHMARK.md](BENCHMARK.md)，沉淀完整的 Unity 2022.3.60f1 IL2CPP Release 23 项实测对比（vs 满配 GenWrap xLua：23/23 全胜、全项 0.0 B GC，纯 AOT 综合 **7.96×** / Native JIT 综合 **61.55×**）、方向汇总（`Lua→C#` 8.23× / 96.99×，`C#→Lua` 7.08× / 11.97×）、平台执行层矩阵与零作弊校验断言。
+- 更新 [README.md](README.md) 与 [README_EN.md](README_EN.md)，将全部性能基准链接与摘要表直接指向本仓库 [BENCHMARK.md](BENCHMARK.md)。
+
 ### 第二轮全量代码审核修复（全部 46 / 46 审核缺陷清零：Part A ZXLua 二开 38/38 + Part B ZLua 原生核心 8/8）
 - **ZLuaVM 核心虚拟机、GC、IC 与内联 `Vec` 加固（`R2-A-C11`, `R2-A-C13`, `R2-A-C15`, `R2-A-H7`–`R2-A-H12`, `R2-A-M3`–`R2-A-M5`, `R2-A-M8`）**：
   - `ldo.cpp` 为 `luaD_rawrunprotected`、`luaD_call` 及受保护入口引入 RAII 状态守卫，防止非 Lua C++ 异常穿透后留下悬空 `L->errorJmp` 与失步的 `L->nCcalls`/`L->ci`；`lprefix.h` 补齐 `_DARWIN_C_SOURCE`/`_DEFAULT_SOURCE`；`luaconf.h`/`zlua_vm_config.h` 引入 `<winapifamily.h>` 分区检测与 `_XBOX_ONE` 排除（UWP/Xbox 强制 `ZLUA_VM_NATIVE_JIT = 0` 且不启用桌面 `LUA_USE_WINDOWS`），并在 `!ZLUA_FAST_METATABLE` 时自动关闭 `ZLUA_VM_INLINE_VEC`/`ZLUA_VM_NATIVE_JIT`；`loslib.cpp` 直接以 `LUA_USE_IOS` 门控 `os_execute` 消除 Lump 编译隐患；`loadlib.cpp` 补 `WIN32_LEAN_AND_MEAN`/`NOMINMAX`。
