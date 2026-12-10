@@ -19,11 +19,14 @@ namespace ZLua.CppCodeGen
 
             string globalsPath = CommonPaths.GetLuaLibScriptPath("globals.lua");
             string libPath = CommonPaths.GetLuaLibScriptPath("zlualib.lua");
+            string xluaCompatPath = CommonPaths.GetLuaLibScriptPath("xluacompat.lua");
 
             var writer = new CodeWriter();
             writer.WriteLine(EmbedLua("kZLuaGlobalsLua", File.Exists(globalsPath) ? File.ReadAllText(globalsPath, Encoding.UTF8) : string.Empty));
             writer.WriteLine();
             writer.WriteLine(EmbedLua("kZLuaLibLua", File.Exists(libPath) ? File.ReadAllText(libPath, Encoding.UTF8) : string.Empty));
+            writer.WriteLine();
+            writer.WriteLine(EmbedLua("kZLuaXLuaCompatLua", File.Exists(xluaCompatPath) ? File.ReadAllText(xluaCompatPath, Encoding.UTF8) : string.Empty));
             writer.Save(Path.Combine(_outputDir, "BuiltinScripts.inc"));
         }
 

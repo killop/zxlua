@@ -11,10 +11,13 @@
     <type fullname="UnityEngine.Vector4" preserve="all"/>
   </assembly>
 
-  <!-- MetadataUtil::ResolveParamArrayAttributeClass / IsSystemDecimal. -->
+  <!-- MetadataUtil::ResolveParamArrayAttributeClass / IsSystemDecimal / IEnumerable / Delegate. -->
   <assembly fullname="mscorlib">
     <type fullname="System.ParamArrayAttribute" preserve="all"/>
     <type fullname="System.Runtime.CompilerServices.ExtensionAttribute" preserve="all"/>
     <type fullname="System.Decimal" preserve="all"/>
+    <type fullname="System.Collections.IEnumerable" preserve="all"/>
+    <type fullname="System.Delegate" preserve="all"/>
+    <type fullname="System.WeakReference" preserve="all"/>
   </assembly>
 </linker>

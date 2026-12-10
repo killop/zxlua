@@ -29,8 +29,36 @@ namespace ZLua.Lvm
     {
         public const string PackageName = "com.code-philosophy.zlua";
 
+        /// <summary>Optional directory override (useful for standalone tests or non-UPM layouts).</summary>
+        public static string OverrideLuaLibDirectory { get; set; }
+
         public static string LuaLibDirectoryInPackage =>
-            Path.GetFullPath(Path.Combine(Application.dataPath, "..", "Packages", PackageName, "ZLua~", "lualib"));
+            !string.IsNullOrEmpty(OverrideLuaLibDirectory)
+                ? OverrideLuaLibDirectory
+                : ResolvePackageLuaLibDir();
+
+        private static string ResolvePackageLuaLibDir()
+        {
+            string dataPath = Application.dataPath;
+            if (!string.IsNullOrEmpty(dataPath))
+            {
+                string upmPath = Path.GetFullPath(Path.Combine(dataPath, "..", "Packages", PackageName, "ZLua~", "lualib"));
+                if (Directory.Exists(upmPath))
+                {
+                    return upmPath;
+                }
+
+                string assetsPath = Path.GetFullPath(Path.Combine(dataPath, "ZLua", "ZLua~", "lualib"));
+                if (Directory.Exists(assetsPath))
+                {
+                    return assetsPath;
+                }
+
+                return upmPath;
+            }
+
+            return Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "ZLua~", "lualib"));
+        }
 
         public static string Load(string fileName)
         {
@@ -52,6 +80,10 @@ namespace ZLua.Lvm
 
         private static string ResolveScriptPath(string fileName)
         {
+            if (!string.IsNullOrEmpty(OverrideLuaLibDirectory))
+            {
+                return Path.Combine(OverrideLuaLibDirectory, fileName);
+            }
 #if UNITY_EDITOR
             return Path.Combine(LuaLibDirectoryInPackage, fileName);
 #else
