@@ -31,6 +31,9 @@
 #include "lvm.h"
 #include "zlua_fastmt.h"
 #include "zlua_ic.h"
+#if defined(ZLUA_VM) && ZLUA_FAST_METATABLE
+#include "jit/zlua_jit.h"
+#endif
 
 #if defined(ZLUA_VM) && ZLUA_FAST_METATABLE
 #if defined(__GNUC__) || defined(__clang__)
@@ -120,6 +123,21 @@ static inline int zlua_ic_try_call (lua_State *L, CallInfo *ci, const ZLuaICSlot
       L->ci = sub;
     }
     r = zlua_rt_call_static_i4_i4_r4(L, ic->ptrB, ic->ptrC, (int32_t)a0, (int32_t)a1);
+    L->ci = ci;
+  }
+  else if (kind == ZLUA_IC_CALL_INST_STR_R4) {
+    if (ZLUA_VM_UNLIKELY(b != 3 || !ttisfulluserdata(ra + 1) || uvalue(ra + 1)->metatable != (const Table *)ic->ptrD ||
+                         !ttisshrstring(ra + 2)))
+      return 0;
+    void *self = *(void **)((const uint8_t *)getudatamem(uvalue(ra + 1)) + g_zlua_rt_layout.objPtrOffsetInUd);
+    if (ZLUA_VM_UNLIKELY(self == NULL))
+      return 0;
+    if (!isLeaf) {
+      CallInfo *sub = ci->next ? ci->next : luaE_extendCI(L);
+      sub->nresults = nresults; sub->func = ra; sub->top = L->top + LUA_MINSTACK; sub->callstatus = 0;
+      L->ci = sub;
+    }
+    r = zlua_rt_call_inst_str_r4(L, ic->ptrB, ic->ptrC, self, tsvalue(ra + 2));
     L->ci = ci;
   }
 #if ZLUA_VM_INLINE_VEC
@@ -1685,10 +1703,10 @@ void luaV_execute (lua_State *L) {
         {
           const TValue *slot;
           if (luaV_fastget(L, rb, rc, slot, luaH_get)) {
+            Table *h = ttistable(rb) ? hvalue(rb) : NULL;
             setobj2s(L, ra, slot);
             if ((ic->kind == ZLUA_IC_EMPTY || ic->epoch != curEpoch) &&
-                ISK(GETARG_C(i)) && ttisshrstring(rc) && ttistable(rb) && hvalue(rb)->zlua_mt_kind == 0) {
-              Table *h = hvalue(rb);
+                ISK(GETARG_C(i)) && ttisshrstring(rc) && h != NULL && h->zlua_mt_kind == 0) {
               ic->kind = ZLUA_IC_LUA_TABLE_SLOT;
               ic->ptrA = h;
               ic->ptrB = slot;
@@ -1698,9 +1716,22 @@ void luaV_execute (lua_State *L) {
             }
           }
           else {
+            const int needAnchor = (GETARG_A(i) == GETARG_B(i)) && (ic->kind == ZLUA_IC_EMPTY || ic->epoch != curEpoch);
+            ptrdiff_t anchorOff = 0;
+            if (needAnchor) {
+              Protect(luaD_checkstack(L, 1));
+              ra = RA(i); rb = RB(i); rc = RKC(i);
+              anchorOff = savestack(L, L->top);
+              setobjs2s(L, L->top, rb);
+              L->top++;
+            }
             Protect(luaV_finishget(L, rb, rc, ra, slot));
             if (ic->kind == ZLUA_IC_EMPTY || ic->epoch != G(L)->zlua_ic_epoch) {
-              zlua_ic_populate_get_cold(L, ic, RB(i), RKC(i), ISK(GETARG_C(i)));
+              const TValue *origTbl = needAnchor ? restorestack(L, anchorOff) : RB(i);
+              zlua_ic_populate_get_cold(L, ic, origTbl, RKC(i), ISK(GETARG_C(i)));
+            }
+            if (needAnchor) {
+              L->top = ci->top;
             }
           }
         }
@@ -1781,7 +1812,8 @@ void luaV_execute (lua_State *L) {
         else {
           Protect(luaV_finishget(L, rb, rc, ra, aux));
           if (g_zlua_rt_layout.initialized && (ic->kind == ZLUA_IC_EMPTY || ic->epoch != G(L)->zlua_ic_epoch)) {
-            rb = RB(i);
+            /* Receiver was copied to RA(i) + 1 before finishget (safe even when A == B!). */
+            rb = RA(i) + 1;
             rc = RKC(i);
             if (ttisfulluserdata(rb) && ISK(GETARG_C(i)) && ttisshrstring(rc)) {
               Table *mt = uvalue(rb)->metatable;
@@ -2196,9 +2228,19 @@ void luaV_execute (lua_State *L) {
           lua_Integer idx = intop(+, ivalue(ra), step); /* increment index */
           lua_Integer limit = ivalue(ra + 1);
           if ((0 < step) ? (idx <= limit) : (limit <= idx)) {
+#if defined(ZLUA_VM) && ZLUA_FAST_METATABLE && ZLUA_VM_NATIVE_JIT
+            const int forPc = (int)(ci->u.l.savedpc - codeStart - 1);
+#endif
             ci->u.l.savedpc += GETARG_sBx(i);  /* jump back */
             chgivalue(ra, idx);  /* update internal index... */
             setivalue(ra + 3, idx);  /* ...and external index */
+#if defined(ZLUA_VM) && ZLUA_FAST_METATABLE && ZLUA_VM_NATIVE_JIT
+            if (ZLUA_VM_LIKELY(L->hookmask == 0 && cl->p->zlua_jit_state != ZLUA_JIT_STATE_FAILED)) {
+              if (zlua_jit_exec_or_compile_loop(L, ci, cl, forPc) != 0) {
+                base = ci->u.l.base;
+              }
+            }
+#endif
           }
         }
         else {  /* floating loop */

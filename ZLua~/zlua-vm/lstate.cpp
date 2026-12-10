@@ -26,6 +26,9 @@
 #include "lstring.h"
 #include "ltable.h"
 #include "ltm.h"
+#if defined(ZLUA_VM) && ZLUA_FAST_METATABLE
+#include "jit/zlua_jit.h"
+#endif
 
 
 #if !defined(LUAI_GCPAUSE)
@@ -244,6 +247,9 @@ static void close_state (lua_State *L) {
   luaF_close(L, L->stack);  /* close all upvalues for this thread */
   luaC_freeallobjects(L);  /* collect all objects */
 #if ZLUA_FAST_METATABLE
+#if defined(ZLUA_VM)
+  zlua_jit_close_state(g);
+#endif
   while (g->zlua_ud_freelist != NULL) {
     GCObject *p = g->zlua_ud_freelist;
     g->zlua_ud_freelist = p->next;
@@ -344,6 +350,9 @@ LUA_API lua_State *lua_newstate (lua_Alloc f, void *ud) {
 #if ZLUA_VM_INLINE_VEC
   g->zlua_vtype_count = 1;
   memset(g->zlua_vtypes, 0, sizeof(g->zlua_vtypes));
+#endif
+#if ZLUA_VM_NATIVE_JIT
+  g->zlua_jit_pool = NULL;
 #endif
 #endif
 #endif

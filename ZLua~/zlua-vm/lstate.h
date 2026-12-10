@@ -185,6 +185,9 @@ typedef struct global_State {
     uint8_t fieldChar[3];      /* e.g. 'x','y','z' */
   } zlua_vtypes[128];
 #endif
+#if ZLUA_VM_NATIVE_JIT
+  void *zlua_jit_pool;         /* W^X executable code pool owned by global_State */
+#endif
 #endif
 #endif
 } global_State;

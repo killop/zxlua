@@ -20,6 +20,7 @@
 #include "lobject.h"
 #include "lstate.h"
 #include "zlua_ic.h"
+#include "jit/zlua_jit.h"
 
 
 
@@ -133,6 +134,7 @@ Proto *luaF_newproto (lua_State *L) {
 
 void luaF_freeproto (lua_State *L, Proto *f) {
 #if defined(ZLUA_VM) && ZLUA_FAST_METATABLE
+  zlua_jit_free_proto(f);
   if (f->zlua_ic != NULL)
     luaM_freearray(L, f->zlua_ic, f->sizecode);
 #endif

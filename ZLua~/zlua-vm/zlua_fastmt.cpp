@@ -24,6 +24,9 @@
 #include "ltm.h"
 #include "zlua_fastmt.h"
 #include "zlua_ic.h"
+#if defined(ZLUA_VM) && ZLUA_FAST_METATABLE
+#include "jit/zlua_jit.h"
+#endif
 
 #if ZLUA_FAST_METATABLE
 
@@ -655,6 +658,51 @@ LUA_API int zlua_fast_pcall_prim (lua_State *L, int errRef, int funcRef,
   int i;
   ZLuaCallS c;
   int status;
+#if defined(ZLUA_VM) && ZLUA_VM_NATIVE_JIT
+  if (L->hookmask == 0) {
+    const TValue *fnv = luaH_getint(reg, funcRef);
+    if (ttisLclosure(fnv)) {
+      Proto *p = clLvalue(fnv)->p;
+      uint8_t csig = p->zlua_jit_c_sig;
+      if (csig == ZLUA_JIT_CSIG_NONE && p->zlua_jit_state == ZLUA_JIT_STATE_NONE) {
+        if (++p->zlua_hot_count >= ZLUA_JIT_HOT_THRESHOLD) {
+          zlua_jit_try_compile_direct_c(L, p);
+          csig = p->zlua_jit_c_sig;
+        }
+      }
+      if (csig == ZLUA_JIT_CSIG_I64_I64_RI64 && nargs == 2 &&
+          args[0].tag == 1 && args[1].tag == 1 &&
+          (expectedRetTag == 1 || expectedRetTag == 2 || expectedRetTag == 5)) {
+        int64_t r = ((ZLuaJitFnI64_I64_RI64)p->zlua_jit_native_c)(args[0].u.i, args[1].u.i);
+        if (expectedRetTag == 2 ||
+            (expectedRetTag == 1 && r >= INT32_MIN && r <= INT32_MAX) ||
+            (expectedRetTag == 5 && r >= 0 && r <= (int64_t)UINT32_MAX)) {
+          outRet->u.i = (lua_Integer)r;
+          return LUA_OK;
+        }
+      }
+      else if (csig == ZLUA_JIT_CSIG_I64_RI64 && nargs == 1 &&
+               args[0].tag == 1 &&
+               (expectedRetTag == 1 || expectedRetTag == 2 || expectedRetTag == 5)) {
+        int64_t r = ((ZLuaJitFnI64_RI64)p->zlua_jit_native_c)(args[0].u.i);
+        if (expectedRetTag == 2 ||
+            (expectedRetTag == 1 && r >= INT32_MIN && r <= INT32_MAX) ||
+            (expectedRetTag == 5 && r >= 0 && r <= (int64_t)UINT32_MAX)) {
+          outRet->u.i = (lua_Integer)r;
+          return LUA_OK;
+        }
+      }
+#if ZLUA_VM_INLINE_VEC
+      else if (csig == ZLUA_JIT_CSIG_V3_RV3 && nargs == 1 &&
+               args[0].tag == 4 && expectedRetTag == 6 &&
+               args[0].u.v3.fullTt == outRet->u.v3.fullTt) {
+        ((ZLuaJitFnV3_RV3)p->zlua_jit_native_c)(&args[0].u.v3.x, &outRet->u.v3.x);
+        return LUA_OK;
+      }
+#endif
+    }
+  }
+#endif
   if (L->stack_last - base <= needed) {
     if (!lua_checkstack(L, needed)) {
       /* EXTRA_STACK guarantees >= 2 slots for ThrowPCallErrorAndPop(L, 2). */

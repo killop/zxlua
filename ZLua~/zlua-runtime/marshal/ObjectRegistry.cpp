@@ -28,6 +28,9 @@
 #include "../mt/MetaTableCache.h"
 #include "../mt/TypeRegistry.h"
 #include "../utils/LuaException.h"
+#if defined(ZLUA_VM) && ZLUA_FAST_METATABLE
+#include "lua/zlua_ic.h"
+#endif
 
 #include "gc/GarbageCollector.h"
 #include "utils/Memory.h"
@@ -430,6 +433,9 @@ void ObjectRegistry::ReleaseObject(lua_State* L, int idx)
     ud->slotIndex = kInvalidSlotIndex;
     ud->obj = nullptr;
     RemoveFromObjectCache(L, obj, viewKlass, ud);
+#if defined(ZLUA_VM) && ZLUA_FAST_METATABLE
+    zlua_ic_invalidate_all(L);
+#endif
 }
 
 int ObjectRegistry::OnReleaseObjectUserData(lua_State* L)

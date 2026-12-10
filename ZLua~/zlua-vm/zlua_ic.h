@@ -70,7 +70,11 @@ typedef enum ZLuaICKind {
   /* ZLua Step 3 inline non-GC Vec2/Vec3 ICs. */
   ZLUA_IC_OBJ_FIELD_ZVEC3    = 30,
   ZLUA_IC_OBJ_FIELD_ZVEC2    = 31,
-  ZLUA_IC_ZVEC_FIELD         = 32
+  ZLUA_IC_ZVEC_FIELD         = 32,
+
+  /* ZLua Step 4 additional call ICs (Dict<string,int> / Event). */
+  ZLUA_IC_CALL_INST_STR_R4   = 33,
+  ZLUA_IC_CALL_EVENT         = 34
 } ZLuaICKind;
 
 /*
@@ -140,6 +144,32 @@ LUA_API void zlua_rt_call_ctor_f3 (lua_State *L, const void *fnPtr, const void *
                                    float x, float y, float z,
                                    float *outX, float *outY, float *outZ);
 #endif
+LUA_API int32_t zlua_rt_call_inst_str_r4 (lua_State *L, const void *fnPtr, const void *methodInfo,
+                                          void *self, const void *keyTs);
+
+/* Exception-safe JIT call trampolines: return 0 on OK, 1 on C# exception (*outExc set; never throws across JIT frame). */
+LUA_API void zlua_rt_raise_pending_exc (lua_State *L, void *exc);
+LUA_API int zlua_jit_tramp_inst_i4_i4_r4 (const void *fnPtr, const void *methodInfo,
+                                          void *self, int32_t a0, int32_t a1,
+                                          int32_t *outRet, void **outExc);
+LUA_API int zlua_jit_tramp_inst_obj_r4 (const void *fnPtr, const void *methodInfo,
+                                        void *self, void *arg0,
+                                        int32_t *outRet, void **outExc);
+LUA_API int zlua_jit_tramp_inst_i4_r4 (const void *fnPtr, const void *methodInfo,
+                                       void *self, int32_t a0,
+                                       int32_t *outRet, void **outExc);
+LUA_API int zlua_jit_tramp_static_i4_i4_r4 (const void *fnPtr, const void *methodInfo,
+                                            int32_t a0, int32_t a1,
+                                            int32_t *outRet, void **outExc);
+LUA_API int zlua_jit_tramp_inst_v3_rv3 (const void *fnPtr, const void *methodInfo,
+                                        void *self, const float *in3,
+                                        float *out3, void **outExc);
+LUA_API int zlua_jit_tramp_inst_str_r4 (const void *fnPtr, const void *methodInfo,
+                                        void *self, const void *keyTs,
+                                        int32_t *outRet, void **outExc);
+LUA_API int zlua_jit_tramp_event (lua_State *L, const void *accessorFn, const void *accessorMethod,
+                                  void *self, const void *cbTv, void *handlerKlass,
+                                  void **outExc);
 
 #if defined(__cplusplus)
 }

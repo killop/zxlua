@@ -2097,6 +2097,41 @@ extern "C" LUA_API int zlua_rt_populate_call_ic(lua_State* L, const void* rawClo
             }
         }
     }
+    else if (cl->f == zlua_fast_call_event)
+    {
+        if (cl->nupvalues >= 1 && ttislightuserdata(&cl->upvalue[0]) && nargs == 3 &&
+            ttisfulluserdata(&args[0]) && ttisshrstring(&args[1]) && tsvalue(&args[1])->shrlen == 1 &&
+            ttisfunction(&args[2]))
+        {
+            const EventMarshalCtx* evCtx = static_cast<const EventMarshalCtx*>(pvalue(&cl->upvalue[0]));
+            if (evCtx != nullptr && !evCtx->isStatic && !evCtx->isByVal)
+            {
+                const char opChar = getstr(tsvalue(&args[1]))[0];
+                const MethodInfo* accessor = (opChar == '+') ? evCtx->addMethod : ((opChar == '-') ? evCtx->removeMethod : nullptr);
+                if (accessor != nullptr)
+                {
+                    Il2CppObject* self = ExtractRefSelf(args[0], accessor->klass);
+                    if (self != nullptr)
+                    {
+                        if ((accessor->flags & METHOD_ATTRIBUTE_VIRTUAL) != 0)
+                            accessor = il2cpp::vm::Object::GetVirtualMethod(self, accessor);
+                        if (accessor != nullptr && ZLuaCanDirectCallMethodPointer(accessor) && !MetadataUtil::IsValueTypeClass(accessor->klass))
+                        {
+                            outSlot->kind = ZLUA_IC_CALL_EVENT;
+                            outSlot->flags = 0;
+                            outSlot->aux16 = static_cast<uint16_t>(static_cast<uint8_t>(opChar));
+                            outSlot->ptrB = reinterpret_cast<const void*>(accessor->methodPointer);
+                            outSlot->ptrC = accessor;
+                            outSlot->ptrD = uvalue(&args[0])->metatable;
+                            outSlot->ptrE = evCtx->handlerKlass;
+                            return 1;
+                        }
+                    }
+                }
+            }
+        }
+        return 0;
+    }
     else if (cl->f == zlua_fast_call_struct_ctor)
     {
         if (cl->nupvalues >= 1 && ttislightuserdata(&cl->upvalue[0]))
@@ -2182,6 +2217,16 @@ extern "C" LUA_API int zlua_rt_populate_call_ic(lua_State* L, const void* rawClo
         outSlot->ptrC = m;
         outSlot->ptrD = selfMt;
         outSlot->ptrE = uvalue(&args[1])->metatable;
+        return 1;
+    }
+    if (mctx->fastSig == FastCallSig::InstRef_Str_RetI4 && nargs == 2 && ttisshrstring(&args[1]))
+    {
+        outSlot->kind = ZLUA_IC_CALL_INST_STR_R4;
+        outSlot->flags = 0;
+        outSlot->ptrB = reinterpret_cast<const void*>(fn);
+        outSlot->ptrC = m;
+        outSlot->ptrD = selfMt;
+        outSlot->ptrE = tsvalue(&args[1]);
         return 1;
     }
 #if ZLUA_VM_INLINE_VEC
@@ -2317,6 +2362,171 @@ extern "C" LUA_API void zlua_rt_call_ctor_f3(lua_State* L, const void* fnPtr, co
     *outZ = r.c;
 }
 #endif
+
+extern "C" LUA_API int32_t zlua_rt_call_inst_str_r4(lua_State* L, const void* fnPtr, const void* methodInfo,
+                                                    void* self, const void* keyTs)
+{
+    using namespace zlua;
+    int32_t r = 0;
+    Il2CppException* caught = nullptr;
+    try
+    {
+        StructPayloadCallScope scope;
+        const TString* ts = static_cast<const TString*>(keyTs);
+        Il2CppString* strObj = StringMarshal::PopFromRawUtf8(getstr(ts), ts->shrlen, ts->hash);
+        r = reinterpret_cast<int32_t (*)(void*, Il2CppString*, const MethodInfo*)>(fnPtr)(
+            self, strObj, static_cast<const MethodInfo*>(methodInfo));
+    }
+    catch (Il2CppExceptionWrapper& e) { caught = e.ex; }
+    if (ZLUA_UNLIKELY(caught != nullptr)) { LuaException::CallLuaError(L, caught); }
+    return r;
+}
+
+extern "C" LUA_API void zlua_rt_raise_pending_exc(lua_State* L, void* exc)
+{
+    if (exc != nullptr)
+        zlua::LuaException::CallLuaError(L, static_cast<Il2CppException*>(exc));
+}
+
+extern "C" LUA_API int zlua_jit_tramp_inst_i4_i4_r4(const void* fnPtr, const void* methodInfo,
+                                                    void* self, int32_t a0, int32_t a1,
+                                                    int32_t* outRet, void** outExc)
+{
+    try
+    {
+        zlua::StructPayloadCallScope scope;
+        *outRet = reinterpret_cast<int32_t (*)(void*, int32_t, int32_t, const MethodInfo*)>(fnPtr)(
+            self, a0, a1, static_cast<const MethodInfo*>(methodInfo));
+        return 0;
+    }
+    catch (Il2CppExceptionWrapper& e)
+    {
+        *outExc = e.ex;
+        return 1;
+    }
+}
+
+extern "C" LUA_API int zlua_jit_tramp_inst_obj_r4(const void* fnPtr, const void* methodInfo,
+                                                  void* self, void* arg0,
+                                                  int32_t* outRet, void** outExc)
+{
+    try
+    {
+        zlua::StructPayloadCallScope scope;
+        *outRet = reinterpret_cast<int32_t (*)(void*, void*, const MethodInfo*)>(fnPtr)(
+            self, arg0, static_cast<const MethodInfo*>(methodInfo));
+        return 0;
+    }
+    catch (Il2CppExceptionWrapper& e)
+    {
+        *outExc = e.ex;
+        return 1;
+    }
+}
+
+extern "C" LUA_API int zlua_jit_tramp_inst_i4_r4(const void* fnPtr, const void* methodInfo,
+                                                 void* self, int32_t a0,
+                                                 int32_t* outRet, void** outExc)
+{
+    try
+    {
+        zlua::StructPayloadCallScope scope;
+        *outRet = reinterpret_cast<int32_t (*)(void*, int32_t, const MethodInfo*)>(fnPtr)(
+            self, a0, static_cast<const MethodInfo*>(methodInfo));
+        return 0;
+    }
+    catch (Il2CppExceptionWrapper& e)
+    {
+        *outExc = e.ex;
+        return 1;
+    }
+}
+
+extern "C" LUA_API int zlua_jit_tramp_static_i4_i4_r4(const void* fnPtr, const void* methodInfo,
+                                                      int32_t a0, int32_t a1,
+                                                      int32_t* outRet, void** outExc)
+{
+    try
+    {
+        zlua::StructPayloadCallScope scope;
+        *outRet = reinterpret_cast<int32_t (*)(int32_t, int32_t, const MethodInfo*)>(fnPtr)(
+            a0, a1, static_cast<const MethodInfo*>(methodInfo));
+        return 0;
+    }
+    catch (Il2CppExceptionWrapper& e)
+    {
+        *outExc = e.ex;
+        return 1;
+    }
+}
+
+extern "C" LUA_API int zlua_jit_tramp_inst_v3_rv3(const void* fnPtr, const void* methodInfo,
+                                                  void* self, const float* in3,
+                                                  float* out3, void** outExc)
+{
+    try
+    {
+        zlua::StructPayloadCallScope scope;
+        BlitF3 in{ in3[0], in3[1], in3[2] };
+        BlitF3 r = reinterpret_cast<BlitF3 (*)(void*, BlitF3, const MethodInfo*)>(fnPtr)(
+            self, in, static_cast<const MethodInfo*>(methodInfo));
+        out3[0] = r.a;
+        out3[1] = r.b;
+        out3[2] = r.c;
+        return 0;
+    }
+    catch (Il2CppExceptionWrapper& e)
+    {
+        *outExc = e.ex;
+        return 1;
+    }
+}
+
+extern "C" LUA_API int zlua_jit_tramp_inst_str_r4(const void* fnPtr, const void* methodInfo,
+                                                  void* self, const void* keyTs,
+                                                  int32_t* outRet, void** outExc)
+{
+    try
+    {
+        zlua::StructPayloadCallScope scope;
+        const TString* ts = static_cast<const TString*>(keyTs);
+        Il2CppString* strObj = zlua::StringMarshal::PopFromRawUtf8(getstr(ts), ts->shrlen, ts->hash);
+        *outRet = reinterpret_cast<int32_t (*)(void*, Il2CppString*, const MethodInfo*)>(fnPtr)(
+            self, strObj, static_cast<const MethodInfo*>(methodInfo));
+        return 0;
+    }
+    catch (Il2CppExceptionWrapper& e)
+    {
+        *outExc = e.ex;
+        return 1;
+    }
+}
+
+extern "C" LUA_API int zlua_jit_tramp_event(lua_State* L, const void* accessorFn, const void* accessorMethod,
+                                            void* self, const void* cbTv, void* handlerKlass,
+                                            void** outExc)
+{
+    using namespace zlua;
+    const TValue* cb = static_cast<const TValue*>(cbTv);
+    if (ZLUA_UNLIKELY(!ttisfunction(cb)))
+        return -1; /* deopt to Lua path */
+    Il2CppDelegate* handler = DelegateMarshal::TryGetCachedDelegateFromTValue(
+        L, cb, static_cast<Il2CppClass*>(handlerKlass));
+    if (ZLUA_UNLIKELY(handler == nullptr))
+        return -1; /* deopt so full DelegateMarshal::Pop creates and caches it */
+    try
+    {
+        StructPayloadCallScope scope;
+        typedef void (*FnInstanceEvent)(void*, Il2CppDelegate*, const MethodInfo*);
+        reinterpret_cast<FnInstanceEvent>(accessorFn)(self, handler, static_cast<const MethodInfo*>(accessorMethod));
+        return 0;
+    }
+    catch (Il2CppExceptionWrapper& e)
+    {
+        *outExc = e.ex;
+        return 1;
+    }
+}
 #endif /* ZLUA_VM */
 #endif /* ZLUA_FASTMT_V3 */
 #endif /* ZLUA_FASTMT_V2 */
