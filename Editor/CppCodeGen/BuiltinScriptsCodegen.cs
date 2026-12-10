@@ -30,10 +30,30 @@ namespace ZLua.CppCodeGen
             writer.Save(Path.Combine(_outputDir, "BuiltinScripts.inc"));
         }
 
-        private static string EmbedLua( string name, string content)
+        private static string EmbedLua(string name, string content)
         {
-            var sb = new StringBuilder();
-            sb.Append("static const char ").Append(name).Append("[] = R\"zlua(").Append(content).Append(")zlua\";");
+            // Emit as a null-terminated char byte array instead of a raw string literal so
+            // large scripts never hit MSVC error C2026 (16380-byte string literal limit) or delimiter collisions.
+            byte[] bytes = Encoding.UTF8.GetBytes(content ?? string.Empty);
+            var sb = new StringBuilder(bytes.Length * 6 + 64);
+            sb.Append("static const char ").Append(name).Append("[] = {\n");
+            for (int i = 0; i < bytes.Length; i++)
+            {
+                if ((i % 16) == 0)
+                {
+                    sb.Append("    ");
+                }
+                sb.Append("static_cast<char>(0x").Append(bytes[i].ToString("X2")).Append("),");
+                if ((i % 16) == 15 || i == bytes.Length - 1)
+                {
+                    sb.Append('\n');
+                }
+                else
+                {
+                    sb.Append(' ');
+                }
+            }
+            sb.Append("    '\\0'\n};");
             return sb.ToString();
         }
     }

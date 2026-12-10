@@ -215,6 +215,8 @@ namespace XLua
             }
 
             _runtime.RegisterTypeAlias(type, alias);
+            // Clear any negative CS.* placeholder table cached before this alias was registered.
+            DoString("if __zlua_xlua_clear_ns_cache then __zlua_xlua_clear_ns_cache() end", "xlua_alias");
         }
 
         public void Tick()
@@ -354,7 +356,16 @@ namespace XLua
                 byte[] bytes = _customLoaders[i](ref filepath);
                 if (bytes != null)
                 {
-                    return StripUtf8Bom(bytes);
+                    byte[] stripped = StripUtf8Bom(bytes);
+                    if (!string.IsNullOrEmpty(filepath) && !string.Equals(filepath, moduleName, StringComparison.Ordinal))
+                    {
+                        string chunkName = filepath.StartsWith("@", StringComparison.Ordinal) || filepath.StartsWith("=", StringComparison.Ordinal)
+                            ? filepath
+                            : "@" + filepath;
+                        return new LuaModuleSource(stripped, chunkName);
+                    }
+
+                    return stripped;
                 }
             }
 

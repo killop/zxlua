@@ -29,6 +29,8 @@
 #include "vm/String.h"
 #include "vm/Exception.h"
 #include "vm/Array.h"
+#include "vm/Class.h"
+#include "vm/Field.h"
 #include "gc/GarbageCollector.h"
 
 namespace zlua
@@ -66,8 +68,10 @@ void LuaLoader::Clear()
     s_moduleLoaderInvoker = nullptr;
 }
 
-static bool LoadModuleSource(const char* moduleName, std::string& source)
+static bool LoadModuleSource(const char* moduleName, std::string& source, std::string& chunkName, bool& hasChunkName)
 {
+    hasChunkName = false;
+    chunkName.clear();
     if (s_ModuleLoader == nullptr)
     {
         return false;
@@ -86,13 +90,41 @@ static bool LoadModuleSource(const char* moduleName, std::string& source)
     {
         return false;
     }
+
+    // Unwrap optional ZLua.LuaModuleSource { Source, ChunkName } wrapper for custom loader chunk names.
+    if (result->klass != nullptr &&
+        std::strcmp(result->klass->namespaze, "ZLua") == 0 &&
+        std::strcmp(result->klass->name, "LuaModuleSource") == 0)
+    {
+        FieldInfo* srcField = il2cpp::vm::Class::GetFieldFromName(result->klass, "Source");
+        FieldInfo* nameField = il2cpp::vm::Class::GetFieldFromName(result->klass, "ChunkName");
+        Il2CppObject* innerSource = nullptr;
+        Il2CppString* innerChunkName = nullptr;
+        if (srcField != nullptr)
+            il2cpp::vm::Field::GetValue(result, srcField, &innerSource);
+        if (nameField != nullptr)
+            il2cpp::vm::Field::GetValue(result, nameField, &innerChunkName);
+        if (innerChunkName != nullptr)
+        {
+            chunkName = il2cpp::utils::StringUtils::Utf16ToUtf8(
+                il2cpp::utils::StringUtils::GetChars(innerChunkName),
+                il2cpp::utils::StringUtils::GetLength(innerChunkName));
+            hasChunkName = !chunkName.empty();
+        }
+        result = innerSource;
+        if (result == nullptr)
+        {
+            return false;
+        }
+    }
+
     switch (result->klass->byval_arg.type)
     {
     case IL2CPP_TYPE_STRING:
     {
         Il2CppString* sourceStr = (Il2CppString*)result;
         source = il2cpp::utils::StringUtils::Utf16ToUtf8(il2cpp::utils::StringUtils::GetChars(sourceStr), il2cpp::utils::StringUtils::GetLength(sourceStr));
-        return !source.empty();
+        return true;
     }
     case IL2CPP_TYPE_SZARRAY:
     {
@@ -105,10 +137,10 @@ static bool LoadModuleSource(const char* moduleName, std::string& source)
                 byteArray->klass->namespaze,
                 byteArray->klass->name);
         }
-        source = std::string(
+        source.assign(
             reinterpret_cast<const char*>(il2cpp::vm::Array::GetFirstElementAddress(byteArray)),
             static_cast<size_t>(byteArray->max_length));
-        return !source.empty();
+        return true;
     }
     default:
     {
@@ -125,12 +157,19 @@ static int ZLuaLoadModule(lua_State* L)
         LuaException::Throw("zlua: module name must be a string");
     const char* moduleName = lua_tostring(L, 1);
     std::string source;
-    if (!LoadModuleSource(moduleName, source))
+    std::string chunkName;
+    bool hasChunkName = false;
+    if (!LoadModuleSource(moduleName, source, chunkName, hasChunkName))
     {
         lua_pushnil(L);
         return 1;
     }
     lua_pushlstring(L, source.c_str(), source.size());
+    if (hasChunkName)
+    {
+        lua_pushlstring(L, chunkName.c_str(), chunkName.size());
+        return 2;
+    }
     return 1;
     ZLUA_TRY_END(L)
 }
@@ -143,11 +182,11 @@ void LuaLoader::InstallHooks()
 
     const char* installSearcherChunk = R"(
 local function zlua_module_searcher(modname)
-    local src = __zlua_load_module(modname)
+    local src, chunkname = __zlua_load_module(modname)
     if src == nil then
         return nil
     end
-    local name = '@' .. modname:gsub('%.', '/') .. '.lua'
+    local name = chunkname or ('@' .. modname:gsub('%.', '/') .. '.lua')
     local chunk, err = (loadstring or load)(src, name)
     if not chunk then
         error(err, 2)

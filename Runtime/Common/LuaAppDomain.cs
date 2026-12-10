@@ -24,6 +24,22 @@ using System.Reflection;
 namespace ZLua
 {
     /// <summary>
+    /// Optional return wrapper for custom module loaders that need to override the Lua chunk name
+    /// (e.g. xLua CustomLoader modifying <c>ref string filepath</c>).
+    /// </summary>
+    public sealed class LuaModuleSource
+    {
+        public readonly object Source;
+        public readonly string ChunkName;
+
+        public LuaModuleSource(object source, string chunkName)
+        {
+            Source = source;
+            ChunkName = chunkName;
+        }
+    }
+
+    /// <summary>
     /// Host-facing facade. Concrete work is performed by an <see cref="ILuaRuntime"/>
     /// created on demand from <c>ZLua.Mono</c> (Editor) or <c>ZLua.Il2Cpp</c> (Player).
     /// </summary>

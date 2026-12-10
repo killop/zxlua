@@ -8,6 +8,10 @@ function zlua.get_type_from_name(typeFullName)
     return __zlua_get_type_from_name(typeFullName)
 end
 
+function zlua.signature(...)
+    return __zlua_create_signature(...)
+end
+
 function zlua.make_generic_type(genericType, ...)
     return __zlua_make_generic_type(genericType, ...)
 end

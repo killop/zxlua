@@ -501,11 +501,11 @@ namespace ZLua.Lvm
             // 5.1: package.loaders + loadstring; 5.2+: package.searchers + load(string).
             const string installSearcherChunk = @"
 local function zlua_module_searcher(modname)
-    local src = __zlua_load_module(modname)
+    local src, chunkname = __zlua_load_module(modname)
     if src == nil then
         return nil
     end
-    local name = '@' .. modname:gsub('%.', '/') .. '.lua'
+    local name = chunkname or ('@' .. modname:gsub('%.', '/') .. '.lua')
     local chunk, err = (loadstring or load)(src, name)
     if not chunk then
         error(err, 2)
@@ -555,6 +555,13 @@ table.insert(searchers, 2, zlua_module_searcher)
                 }
 
                 object loaded = env._moduleLoader(moduleName);
+                string chunkName = null;
+                if (loaded is LuaModuleSource moduleSource)
+                {
+                    chunkName = moduleSource.ChunkName;
+                    loaded = moduleSource.Source;
+                }
+
                 if (loaded == null)
                 {
                     LuaDll.lua_pushnil(luaState);
@@ -563,25 +570,25 @@ table.insert(searchers, 2, zlua_module_searcher)
 
                 if (loaded is string source)
                 {
-                    if (string.IsNullOrEmpty(source))
+                    BytesMarshal.PushStringAsOctets(luaState, source);
+                    if (!string.IsNullOrEmpty(chunkName))
                     {
-                        LuaDll.lua_pushnil(luaState);
-                        return 1;
+                        BytesMarshal.PushStringAsOctets(luaState, chunkName);
+                        return 2;
                     }
 
-                    LuaDll.lua_pushstring(luaState, source);
                     return 1;
                 }
 
                 if (loaded is byte[] bytes)
                 {
-                    if (bytes.Length == 0)
+                    BytesMarshal.PushByteArray(luaState, bytes);
+                    if (!string.IsNullOrEmpty(chunkName))
                     {
-                        LuaDll.lua_pushnil(luaState);
-                        return 1;
+                        BytesMarshal.PushStringAsOctets(luaState, chunkName);
+                        return 2;
                     }
 
-                    BytesMarshal.PushByteArray(luaState, bytes);
                     return 1;
                 }
 

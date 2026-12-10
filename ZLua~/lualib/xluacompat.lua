@@ -11,12 +11,46 @@ local select = select
 local error = error
 local tostring = tostring
 local unpack = unpack or table.unpack
+local function pack_n(...)
+    return { n = select('#', ...), ... }
+end
 
 local import_type = __zlua_xlua_import_type
 local import_generic_type = __zlua_xlua_import_generic_type
 
+-- Lua 5.1 pairs() does not honor __pairs metamethods on userdata; polyfill so pairs(csList/csArray) works.
+if _VERSION == 'Lua 5.1' then
+    local _raw_pairs = pairs
+    function pairs(t)
+        local mt = getmetatable(t)
+        if mt ~= nil then
+            local pm = rawget(mt, '__pairs')
+            if pm ~= nil then
+                return pm(t)
+            end
+        end
+        return _raw_pairs(t)
+    end
+end
+
 -- 1. Dynamic CS.* namespace root (zero-config, lazy, cached via rawset)
 local cs_ns_mt = {}
+local cs_ns_tables = setmetatable({}, { __mode = 'k' })
+
+local function register_ns_table(tbl)
+    cs_ns_tables[tbl] = true
+    return tbl
+end
+
+local function clear_ns_placeholders()
+    for tbl in pairs(cs_ns_tables) do
+        for k, v in pairs(tbl) do
+            if k ~= '.fqn' and type(v) == 'table' and getmetatable(v) == cs_ns_mt then
+                rawset(tbl, k, nil)
+            end
+        end
+    end
+end
 
 function cs_ns_mt:__index(key)
     if type(key) ~= 'string' then
@@ -27,7 +61,7 @@ function cs_ns_mt:__index(key)
 
     local obj = import_type(full)
     if obj == nil then
-        obj = { ['.fqn'] = full }
+        obj = register_ns_table({ ['.fqn'] = full })
         setmetatable(obj, cs_ns_mt)
     end
 
@@ -54,12 +88,17 @@ end
 
 -- Helper exposed to C#/C++ for nested open-generic placeholder tables (e.g. Outer.Inner(Int32))
 function __zlua_xlua_make_ns_table(fqn)
-    local obj = { ['.fqn'] = fqn }
+    local obj = register_ns_table({ ['.fqn'] = fqn })
     setmetatable(obj, cs_ns_mt)
     return obj
 end
 
+function __zlua_xlua_clear_ns_cache()
+    clear_ns_placeholders()
+end
+
 CS = CS or {}
+register_ns_table(CS)
 setmetatable(CS, cs_ns_mt)
 
 if package and package.preload then
@@ -101,7 +140,11 @@ end
 xlua = xlua or {}
 xlua.import_type = import_type
 xlua.import_generic_type = import_generic_type
-xlua.load_assembly = __zlua_xlua_load_assembly
+xlua.load_assembly = function(name)
+    local res = __zlua_xlua_load_assembly(name)
+    clear_ns_placeholders()
+    return res
+end
 xlua.cast = __zlua_xlua_cast
 xlua.structclone = __zlua_xlua_structclone
 xlua.access = __zlua_xlua_access
@@ -147,12 +190,26 @@ uint64.parse = __zlua_xlua_uint64_parse
 -- 5. setfenv / getfenv polyfill for Lua 5.2+
 if not setfenv or not getfenv then
     local function getfunction(level)
+        if level < 0 then
+            error('bad argument #1 (level must be non-negative)', 3)
+        end
         local info = debug.getinfo(level + 1, 'f')
         return info and info.func
     end
 
     function setfenv(fn, env)
-        if type(fn) == 'number' then fn = getfunction(fn + 1) end
+        if type(env) ~= 'table' then
+            error("bad argument #2 to 'setfenv' (table expected)", 2)
+        end
+        if fn == 0 then
+            return nil
+        end
+        if type(fn) == 'number' then
+            fn = getfunction(fn + 1)
+        end
+        if type(fn) ~= 'function' then
+            error("bad argument #1 to 'setfenv' (function or valid stack level expected)", 2)
+        end
         local i = 1
         while true do
             local name = debug.getupvalue(fn, i)
@@ -170,7 +227,18 @@ if not setfenv or not getfenv then
     end
 
     function getfenv(fn)
-        if type(fn) == 'number' then fn = getfunction(fn + 1) end
+        if fn == nil then
+            fn = 1
+        end
+        if fn == 0 then
+            return _G
+        end
+        if type(fn) == 'number' then
+            fn = getfunction(fn + 1)
+        end
+        if type(fn) ~= 'function' then
+            return _G
+        end
         local i = 1
         while true do
             local name, val = debug.getupvalue(fn, i)
@@ -181,6 +249,7 @@ if not setfenv or not getfenv then
             end
             i = i + 1
         end
+        return _G
     end
 end
 
@@ -217,37 +286,47 @@ function __zlua_xlua_enumerable_pairs(obj)
         return arr_iter, obj, -1
     end
 
-    local isKeyValuePair
-    local shouldUnbox
+    -- Cache element classification per metatable (O(1)) so heterogeneous collections (e.g. List<object>/ArrayList)
+    -- and collections with leading nil entries still classify KeyValuePair and boxed primitives/enums accurately.
+    local mt_kind = {}
+    local function classify_userdata(u)
+        local mt = getmetatable(u)
+        if mt ~= nil then
+            local cached = mt_kind[mt]
+            if cached ~= nil then
+                return cached
+            end
+        end
+        local kind = 'obj'
+        local ok, t = pcall(function() return u:GetType() end)
+        if ok and t ~= nil then
+            if t.Name == 'KeyValuePair`2' and t.Namespace == 'System.Collections.Generic' then
+                kind = 'kvp'
+            elseif t.IsPrimitive or t.IsEnum then
+                kind = 'unbox'
+            end
+        end
+        if mt ~= nil then
+            mt_kind[mt] = kind
+        end
+        return kind
+    end
+
     local function lua_iter(cs_iter, k)
         if cs_iter:MoveNext() then
             local current = cs_iter.Current
-            if isKeyValuePair == nil then
-                if type(current) == 'userdata' then
-                    local ok, t = pcall(function() return current:GetType() end)
-                    if ok and t ~= nil then
-                        isKeyValuePair = (t.Name == 'KeyValuePair`2' and t.Namespace == 'System.Collections.Generic')
-                        shouldUnbox = (not isKeyValuePair) and (t.IsPrimitive or t.IsEnum)
-                    else
-                        isKeyValuePair = false
-                        shouldUnbox = false
-                    end
-                else
-                    isKeyValuePair = false
-                    shouldUnbox = false
-                end
-            end
-            if isKeyValuePair then
-                return current.Key, current.Value
-            else
-                if shouldUnbox and type(current) == 'userdata' then
+            if type(current) == 'userdata' then
+                local kind = classify_userdata(current)
+                if kind == 'kvp' then
+                    return current.Key, current.Value
+                elseif kind == 'unbox' then
                     local okU, unboxed = pcall(zlua.unbox, current)
                     if okU then
                         current = unboxed
                     end
                 end
-                return k + 1, current
             end
+            return k + 1, current
         end
     end
     return lua_iter, obj:GetEnumerator(), -1
@@ -258,24 +337,37 @@ if package and package.preload then
     package.preload['xlua.util'] = function()
         local function async_to_sync(async_func, callback_pos)
             return function(...)
-                local _co = coroutine.running() or error('this function must be run in coroutine')
+                local _co, ismain = coroutine.running()
+                if not _co or ismain then
+                    error('this function must be run in coroutine', 2)
+                end
                 local rets
                 local waiting = false
                 local function cb_func(...)
                     if waiting then
                         assert(coroutine.resume(_co, ...))
                     else
-                        rets = { ... }
+                        rets = pack_n(...)
                     end
                 end
-                local params = { ... }
-                table.insert(params, callback_pos or (#params + 1), cb_func)
-                async_func(unpack(params))
+                local params = pack_n(...)
+                local pos = callback_pos or (params.n + 1)
+                if pos < 1 then
+                    pos = 1
+                elseif pos > params.n + 1 then
+                    pos = params.n + 1
+                end
+                for i = params.n, pos, -1 do
+                    params[i + 1] = params[i]
+                end
+                params[pos] = cb_func
+                params.n = params.n + 1
+                async_func(unpack(params, 1, params.n))
                 if rets == nil then
                     waiting = true
-                    rets = { coroutine.yield() }
+                    rets = pack_n(coroutine.yield())
                 end
-                return unpack(rets)
+                return unpack(rets, 1, rets.n)
             end
         end
 
@@ -305,10 +397,10 @@ if package and package.preload then
         }
 
         local function cs_generator(func, ...)
-            local params = { ... }
+            local params = pack_n(...)
             local generator = setmetatable({
                 w_func = function()
-                    func(unpack(params))
+                    func(unpack(params, 1, params.n))
                     return move_end
                 end,
             }, generator_mt)
@@ -334,9 +426,9 @@ if package and package.preload then
             assert(type(field) == 'string' and type(func) == 'function', 'invalid argument: #2 string needed, #3 function needed!')
             local function func_after(...)
                 xlua.hotfix(cs, field, nil)
-                local ret = { func(...) }
+                local ret = pack_n(func(...))
                 xlua.hotfix(cs, field, func_after)
-                return unpack(ret)
+                return unpack(ret, 1, ret.n)
             end
             xlua.hotfix(cs, field, func_after)
         end
@@ -392,29 +484,39 @@ if package and package.preload then
 
         local function state(csobj, st)
             local csobj_mt = getmetatable(csobj)
-            for k, v in pairs(csobj_mt) do
-                rawset(st, k, v)
+            if csobj_mt == nil then
+                error('xlua.util.state: target object has no metatable', 2)
             end
-            local csobj_index, csobj_newindex = st.__index, st.__newindex
+            -- Copy non-index metamethods (__gc, __tostring, __eq, operators, etc.) without clobbering user fields in st.
+            for k, v in pairs(csobj_mt) do
+                if type(k) == 'string' and k ~= '__index' and k ~= '__newindex' and rawget(st, k) == nil then
+                    rawset(st, k, v)
+                end
+            end
+            -- Delegate C# member access through the original metatable (works on Mono, slow IL2CPP, and sealed FastMetatable).
             st.__index = function(obj, k)
                 local v = rawget(st, k)
                 if v ~= nil then
                     return v
                 end
-                if type(csobj_index) == 'function' then
-                    return csobj_index(obj, k)
-                elseif type(csobj_index) == 'table' then
-                    return csobj_index[k]
+                debug.setmetatable(obj, csobj_mt)
+                local ok, res = pcall(function() return obj[k] end)
+                debug.setmetatable(obj, st)
+                if not ok then
+                    error(res, 2)
                 end
-                return nil
+                return res
             end
             st.__newindex = function(obj, k, v)
                 if rawget(st, k) ~= nil then
                     rawset(st, k, v)
-                elseif type(csobj_newindex) == 'function' then
-                    csobj_newindex(obj, k, v)
-                elseif type(csobj_newindex) == 'table' then
-                    csobj_newindex[k] = v
+                    return
+                end
+                debug.setmetatable(obj, csobj_mt)
+                local ok, err = pcall(function() obj[k] = v end)
+                debug.setmetatable(obj, st)
+                if not ok then
+                    error(err, 2)
                 end
             end
             debug.setmetatable(csobj, st)
