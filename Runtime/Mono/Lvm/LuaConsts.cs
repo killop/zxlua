@@ -47,6 +47,22 @@ namespace ZLua
         public const string MetaToString = "__tostring";
         public const string MetaLen = "__len";
         public const string MetaMode = "__mode";
+        public const string MetaAdd = "__add";
+        public const string MetaSub = "__sub";
+        public const string MetaMul = "__mul";
+        public const string MetaDiv = "__div";
+        public const string MetaMod = "__mod";
+        public const string MetaUnm = "__unm";
+        public const string MetaEq = "__eq";
+        public const string MetaLt = "__lt";
+        public const string MetaLe = "__le";
+        public const string MetaBand = "__band";
+        public const string MetaBor = "__bor";
+        public const string MetaBxor = "__bxor";
+        public const string MetaBnot = "__bnot";
+        public const string MetaShl = "__shl";
+        public const string MetaShr = "__shr";
+        public const string MetaPairs = "__pairs";
 
         public const string WeakModeValue = "v";
 

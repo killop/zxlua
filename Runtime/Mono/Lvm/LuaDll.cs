@@ -169,12 +169,24 @@ namespace ZLua
         [DllImport(LUA_DLL, EntryPoint = "lua_getfield", CallingConvention = CALLING_CONVENTION)]
         private static extern void lua_getfield_void(IntPtr luaState, int index, string key);
 
+        [DllImport(LUA_DLL, EntryPoint = "lua_getfield", CallingConvention = CALLING_CONVENTION)]
+        private static unsafe extern void lua_getfield_utf8_void(IntPtr luaState, int index, byte* key);
+
         [DllImport(LUA_DLL, CallingConvention = CALLING_CONVENTION)]
         public static extern void lua_setfield(IntPtr luaState, int index, string key);
+
+        [DllImport(LUA_DLL, EntryPoint = "lua_setfield", CallingConvention = CALLING_CONVENTION)]
+        internal static unsafe extern void lua_setfield_utf8(IntPtr luaState, int index, byte* key);
 
         public static LuaDataType lua_getfield(IntPtr luaState, int index, string key)
         {
             lua_getfield_void(luaState, index, key);
+            return lua_type(luaState, -1);
+        }
+
+        internal static unsafe LuaDataType lua_getfield_utf8(IntPtr luaState, int index, byte* key)
+        {
+            lua_getfield_utf8_void(luaState, index, key);
             return lua_type(luaState, -1);
         }
 
@@ -228,11 +240,17 @@ namespace ZLua
         [DllImport(LUA_DLL, CallingConvention = CALLING_CONVENTION)]
         public static extern LuaDataType lua_getfield(IntPtr luaState, int index, string key);
 
+        [DllImport(LUA_DLL, EntryPoint = "lua_getfield", CallingConvention = CALLING_CONVENTION)]
+        internal static unsafe extern LuaDataType lua_getfield_utf8(IntPtr luaState, int index, byte* key);
+
         [DllImport(LUA_DLL, CallingConvention = CALLING_CONVENTION)]
         public static extern void lua_setglobal(IntPtr luaState, string name);
 
         [DllImport(LUA_DLL, CallingConvention = CALLING_CONVENTION)]
         public static extern void lua_setfield(IntPtr luaState, int index, string key);
+
+        [DllImport(LUA_DLL, EntryPoint = "lua_setfield", CallingConvention = CALLING_CONVENTION)]
+        internal static unsafe extern void lua_setfield_utf8(IntPtr luaState, int index, byte* key);
 
         [DllImport(LUA_DLL, CallingConvention = CALLING_CONVENTION)]
         public static extern LuaDataType lua_rawgeti(IntPtr luaState, int index, long n);
@@ -243,6 +261,43 @@ namespace ZLua
 
         [DllImport(LUA_DLL, CallingConvention = CALLING_CONVENTION)]
         public static extern void lua_rawset(IntPtr luaState, int index);
+
+        [DllImport(LUA_DLL, CallingConvention = CALLING_CONVENTION)]
+        public static extern int lua_next(IntPtr luaState, int index);
+
+        [DllImport(LUA_DLL, CallingConvention = CALLING_CONVENTION)]
+        public static extern int lua_rawequal(IntPtr luaState, int index1, int index2);
+
+        [DllImport(LUA_DLL, CallingConvention = CALLING_CONVENTION)]
+        public static extern IntPtr lua_setupvalue(IntPtr luaState, int funcIndex, int n);
+
+#if ZLUA_MONO_LUA51_API
+        [DllImport(LUA_DLL, CallingConvention = CALLING_CONVENTION)]
+        public static extern int lua_setfenv(IntPtr luaState, int index);
+
+        [DllImport(LUA_DLL, EntryPoint = "lua_objlen", CallingConvention = CALLING_CONVENTION)]
+        public static extern UIntPtr lua_rawlen(IntPtr luaState, int index);
+#else
+        [DllImport(LUA_DLL, CallingConvention = CALLING_CONVENTION)]
+        public static extern UIntPtr lua_rawlen(IntPtr luaState, int index);
+#endif
+
+#if ZLUA_MONO_LUA_PRE53
+        [DllImport(LUA_DLL, EntryPoint = "lua_gettable", CallingConvention = CALLING_CONVENTION)]
+        private static extern void lua_gettable_void(IntPtr luaState, int index);
+
+        public static LuaDataType lua_gettable(IntPtr luaState, int index)
+        {
+            lua_gettable_void(luaState, index);
+            return lua_type(luaState, -1);
+        }
+#else
+        [DllImport(LUA_DLL, CallingConvention = CALLING_CONVENTION)]
+        public static extern LuaDataType lua_gettable(IntPtr luaState, int index);
+#endif
+
+        [DllImport(LUA_DLL, CallingConvention = CALLING_CONVENTION)]
+        public static extern void lua_settable(IntPtr luaState, int index);
 
 #if ZLUA_MONO_LUA_PRE53
         [DllImport(LUA_DLL, EntryPoint = "lua_rawseti", CallingConvention = CALLING_CONVENTION)]
@@ -363,14 +418,29 @@ namespace ZLua
 
         [DllImport(LUA_DLL, CallingConvention = CALLING_CONVENTION)]
         public static extern double lua_tonumber(IntPtr luaState, int index);
+
+        internal static bool lua_try_tointeger(IntPtr luaState, int index, out long value)
+        {
+            value = lua_tointeger(luaState, index);
+            return true;
+        }
 #else
         // lua_tointeger / lua_tonumber 在 Lua 5.4 是宏，真实导出是 *_x 版本。
         [DllImport(LUA_DLL, EntryPoint = "lua_tointegerx", CallingConvention = CALLING_CONVENTION)]
         private static extern long lua_tointegerx(IntPtr luaState, int index, IntPtr isNum);
 
+        [DllImport(LUA_DLL, EntryPoint = "lua_tointegerx", CallingConvention = CALLING_CONVENTION)]
+        private static extern long lua_tointegerx_out(IntPtr luaState, int index, out int isNum);
+
         public static long lua_tointeger(IntPtr luaState, int index)
         {
             return lua_tointegerx(luaState, index, IntPtr.Zero);
+        }
+
+        internal static bool lua_try_tointeger(IntPtr luaState, int index, out long value)
+        {
+            value = lua_tointegerx_out(luaState, index, out int isNum);
+            return isNum != 0;
         }
 
         [DllImport(LUA_DLL, EntryPoint = "lua_tonumberx", CallingConvention = CALLING_CONVENTION)]

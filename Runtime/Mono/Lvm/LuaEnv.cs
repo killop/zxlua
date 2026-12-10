@@ -114,6 +114,11 @@ namespace ZLua.Lvm
             DoStringIgnoreResult(BuiltinScripts.Load("zlualib.lua"));
         }
 
+        public void LoadBuiltinXLuaCompat()
+        {
+            DoStringIgnoreResult(BuiltinScripts.Load("xluacompat.lua"));
+        }
+
         public void EnsureBuiltinZLuaLib()
         {
             if (HasZLuaTypesTable())
@@ -387,6 +392,9 @@ namespace ZLua.Lvm
                 CompositeSpecialized.Shutdown();
                 ClosurePin.Shutdown();
                 StructOpaqueScope.Shutdown();
+                DelegateMarshal.Shutdown();
+                XLuaCompatLib.Shutdown();
+                XLuaCompatRuntimeMono.Shutdown();
 
                 if (_errorHandlerRef != LuaConsts.LuaNoRef)
                 {
@@ -545,7 +553,7 @@ table.insert(searchers, 2, zlua_module_searcher)
                         return 1;
                     }
 
-                    LuaDll.lua_pushstring(luaState, Encoding.UTF8.GetString(bytes));
+                    BytesMarshal.PushByteArray(luaState, bytes);
                     return 1;
                 }
 

@@ -80,7 +80,9 @@ namespace ZLua
 #endif
             AssemblyRegistry.EnsureCSharpRoot();
             ZLuaLib.RegisterGlobals(_luaEnv);
+            XLuaCompatLib.RegisterGlobals(_luaEnv);
             _luaEnv.EnsureBuiltinZLuaLib();
+            _luaEnv.LoadBuiltinXLuaCompat();
             DelegateBridges.Warmup();
 #if UNITY_EDITOR
             TryStartEmmyDebuggerFromSettings();
@@ -237,11 +239,41 @@ namespace ZLua
             }
         }
 
-        private sealed class Runtime : ILuaRuntime
+        private sealed class Runtime : ILuaRuntime, IXLuaCompatRuntime
         {
+            public bool IsInitialized => _luaEnv != null && _luaEnv.IsAlive;
+
             public void Initialize(Func<string, object> moduleLoader)
             {
                 LuaMonoAppDomain.Initialize(moduleLoader);
+            }
+
+            public void EnsureInitialized(Func<string, object> moduleLoader)
+            {
+                LuaMainThread.EnsureMainThread();
+                if (_luaEnv == null || !_luaEnv.IsAlive)
+                {
+                    CreateEnv(moduleLoader);
+                }
+                else if (moduleLoader != null)
+                {
+                    _luaEnv.SetModuleLoader(moduleLoader);
+                }
+            }
+
+            public void SetModuleLoader(Func<string, object> moduleLoader)
+            {
+                LuaMainThread.EnsureMainThread();
+                if (_luaEnv != null && _luaEnv.IsAlive)
+                {
+                    _luaEnv.SetModuleLoader(moduleLoader);
+                }
+            }
+
+            public void ShutdownForXLua()
+            {
+                LuaMainThread.EnsureMainThread();
+                ShutdownState();
             }
 
             public void Reset(Func<string, object> moduleLoader)
@@ -258,6 +290,123 @@ namespace ZLua
             {
                 return LuaMonoAppDomain.GetFunction(delegateType, luaModule, luaMethodName);
             }
+
+            public object[] DoString(byte[] chunk, string chunkName, int envTableRef) =>
+                XLuaCompatRuntimeMono.DoString(LuaEnv, chunk, chunkName, envTableRef);
+
+            public object LoadString(byte[] chunk, string chunkName, int envTableRef, Type returnType) =>
+                XLuaCompatRuntimeMono.LoadString(LuaEnv, chunk, chunkName, envTableRef, returnType);
+
+            public int GetGlobalTableRef() => XLuaCompatRuntimeMono.GetGlobalTableRef(LuaEnv);
+
+            public int NewTableRef() => XLuaCompatRuntimeMono.NewTableRef(LuaEnv);
+
+            public void ReleaseRef(int luaRef, bool fromFinalizer) =>
+                XLuaCompatRuntimeMono.ReleaseRef(_luaEnv, luaRef, fromFinalizer);
+
+            public bool RefEquals(int refA, int refB) => XLuaCompatRuntimeMono.RefEquals(LuaEnv, refA, refB);
+
+            public int RefHashCode(int luaRef) => XLuaCompatRuntimeMono.RefHashCode(LuaEnv, luaRef);
+
+            public object TableGet(int tableRef, object key, Type valueType, out bool found) =>
+                XLuaCompatRuntimeMono.TableGet(LuaEnv, tableRef, key, valueType, out found);
+
+            public void TableSet(int tableRef, object key, object value) =>
+                XLuaCompatRuntimeMono.TableSet(LuaEnv, tableRef, key, value);
+
+            public bool TableTryGetIntByString(int tableRef, string key, out int value) =>
+                XLuaCompatRuntimeMono.TableTryGetIntByString(LuaEnv, tableRef, key, out value);
+
+            public bool TableTryGetLongByString(int tableRef, string key, out long value) =>
+                XLuaCompatRuntimeMono.TableTryGetLongByString(LuaEnv, tableRef, key, out value);
+
+            public bool TableTryGetFloatByString(int tableRef, string key, out float value) =>
+                XLuaCompatRuntimeMono.TableTryGetFloatByString(LuaEnv, tableRef, key, out value);
+
+            public bool TableTryGetDoubleByString(int tableRef, string key, out double value) =>
+                XLuaCompatRuntimeMono.TableTryGetDoubleByString(LuaEnv, tableRef, key, out value);
+
+            public bool TableTryGetBoolByString(int tableRef, string key, out bool value) =>
+                XLuaCompatRuntimeMono.TableTryGetBoolByString(LuaEnv, tableRef, key, out value);
+
+            public bool TableTryGetStringByString(int tableRef, string key, out string value) =>
+                XLuaCompatRuntimeMono.TableTryGetStringByString(LuaEnv, tableRef, key, out value);
+
+            public void TableSetIntByString(int tableRef, string key, int value) =>
+                XLuaCompatRuntimeMono.TableSetIntByString(LuaEnv, tableRef, key, value);
+
+            public void TableSetLongByString(int tableRef, string key, long value) =>
+                XLuaCompatRuntimeMono.TableSetLongByString(LuaEnv, tableRef, key, value);
+
+            public void TableSetFloatByString(int tableRef, string key, float value) =>
+                XLuaCompatRuntimeMono.TableSetFloatByString(LuaEnv, tableRef, key, value);
+
+            public void TableSetDoubleByString(int tableRef, string key, double value) =>
+                XLuaCompatRuntimeMono.TableSetDoubleByString(LuaEnv, tableRef, key, value);
+
+            public void TableSetBoolByString(int tableRef, string key, bool value) =>
+                XLuaCompatRuntimeMono.TableSetBoolByString(LuaEnv, tableRef, key, value);
+
+            public void TableSetStringByString(int tableRef, string key, string value) =>
+                XLuaCompatRuntimeMono.TableSetStringByString(LuaEnv, tableRef, key, value);
+
+            public bool TableTryGetIntByInt(int tableRef, int key, out int value) =>
+                XLuaCompatRuntimeMono.TableTryGetIntByInt(LuaEnv, tableRef, key, out value);
+
+            public bool TableTryGetDoubleByInt(int tableRef, int key, out double value) =>
+                XLuaCompatRuntimeMono.TableTryGetDoubleByInt(LuaEnv, tableRef, key, out value);
+
+            public bool TableTryGetStringByInt(int tableRef, int key, out string value) =>
+                XLuaCompatRuntimeMono.TableTryGetStringByInt(LuaEnv, tableRef, key, out value);
+
+            public void TableSetIntByInt(int tableRef, int key, int value) =>
+                XLuaCompatRuntimeMono.TableSetIntByInt(LuaEnv, tableRef, key, value);
+
+            public void TableSetDoubleByInt(int tableRef, int key, double value) =>
+                XLuaCompatRuntimeMono.TableSetDoubleByInt(LuaEnv, tableRef, key, value);
+
+            public void TableSetStringByInt(int tableRef, int key, string value) =>
+                XLuaCompatRuntimeMono.TableSetStringByInt(LuaEnv, tableRef, key, value);
+
+            public bool TableContainsKey(int tableRef, object key) =>
+                XLuaCompatRuntimeMono.TableContainsKey(LuaEnv, tableRef, key);
+
+            public object TableGetInPath(int tableRef, string path, Type valueType, out bool found) =>
+                XLuaCompatRuntimeMono.TableGetInPath(LuaEnv, tableRef, path, valueType, out found);
+
+            public void TableSetInPath(int tableRef, string path, object value) =>
+                XLuaCompatRuntimeMono.TableSetInPath(LuaEnv, tableRef, path, value);
+
+            public int TableLength(int tableRef) => XLuaCompatRuntimeMono.TableLength(LuaEnv, tableRef);
+
+            public void TableSetMetaTable(int tableRef, int metaTableRef) =>
+                XLuaCompatRuntimeMono.TableSetMetaTable(LuaEnv, tableRef, metaTableRef);
+
+            public object TableCast(int tableRef, Type targetType) =>
+                XLuaCompatRuntimeMono.TableCast(LuaEnv, tableRef, targetType);
+
+            public object[] TableGetKeys(int tableRef, Type keyType) =>
+                XLuaCompatRuntimeMono.TableGetKeys(LuaEnv, tableRef, keyType);
+
+            public void TableGetEntries(int tableRef, Type keyType, Type valueType, out object[] keys, out object[] values) =>
+                XLuaCompatRuntimeMono.TableGetEntries(LuaEnv, tableRef, keyType, valueType, out keys, out values);
+
+            public object[] FunctionCall(int funcRef, object[] args, Type[] returnTypes) =>
+                XLuaCompatRuntimeMono.FunctionCall(LuaEnv, funcRef, args, returnTypes);
+
+            public Delegate FunctionCastDelegate(int funcRef, Type delegateType) =>
+                XLuaCompatRuntimeMono.FunctionCastDelegate(LuaEnv, funcRef, delegateType);
+
+            public void FunctionSetEnv(int funcRef, int envTableRef) =>
+                XLuaCompatRuntimeMono.FunctionSetEnv(LuaEnv, funcRef, envTableRef);
+
+            public void RegisterTypeAlias(Type targetType, string aliasTypeName) =>
+                XLuaCompatLib.RegisterTypeAlias(targetType, aliasTypeName);
+
+            public int LuaGc(int what, int data) => XLuaCompatRuntimeMono.LuaGc(LuaEnv, what, data);
+
+            public void AddBuiltinLoader(string name, Delegate initer) =>
+                XLuaCompatRuntimeMono.AddBuiltinLoader(LuaEnv, name, initer);
         }
     }
 }
