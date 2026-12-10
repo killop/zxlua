@@ -181,6 +181,11 @@ namespace ZLua.Marshaling
         /// </summary>
         internal static unsafe T PopValue<T>(IntPtr L, int index) where T : unmanaged
         {
+            if (LuaDll.lua_type(L, index) == LuaDataType.Table)
+            {
+                return (T)PopFromLuaTable(L, index, typeof(T));
+            }
+
             return AsRef<T>(L, index);
         }
 
@@ -234,6 +239,11 @@ namespace ZLua.Marshaling
         /// </summary>
         internal static object PopValue(IntPtr L, int index, Type structType)
         {
+            if (LuaDll.lua_type(L, index) == LuaDataType.Table)
+            {
+                return PopFromLuaTable(L, index, structType);
+            }
+
             unsafe
             {
                 ByValUserDataHeader* header = GetByValHeader(L, index);
@@ -265,6 +275,61 @@ namespace ZLua.Marshaling
 
                 return CopyValue(boxed, structType);
             }
+        }
+
+        internal static object PopFromLuaTable(IntPtr L, int index, Type targetType)
+        {
+            int absIndex = LuaDll.lua_absindex(L, index);
+            object instance = Activator.CreateInstance(targetType);
+            FieldInfo[] fields = targetType.GetFields(BindingFlags.Public | BindingFlags.Instance);
+            for (int i = 0; i < fields.Length; i++)
+            {
+                FieldInfo field = fields[i];
+                if (field.IsInitOnly || field.IsLiteral)
+                {
+                    continue;
+                }
+
+                LuaDataType fieldLuaType = LuaDll.lua_getfield(L, absIndex, field.Name);
+                try
+                {
+                    if (fieldLuaType != LuaDataType.Nil)
+                    {
+                        object val = TypedMarshal.PopObject(L, -1, field.FieldType);
+                        field.SetValue(instance, val);
+                    }
+                }
+                finally
+                {
+                    LuaDll.lua_pop(L, 1);
+                }
+            }
+
+            PropertyInfo[] props = targetType.GetProperties(BindingFlags.Public | BindingFlags.Instance);
+            for (int i = 0; i < props.Length; i++)
+            {
+                PropertyInfo prop = props[i];
+                if (!prop.CanWrite || prop.GetIndexParameters().Length != 0)
+                {
+                    continue;
+                }
+
+                LuaDataType propLuaType = LuaDll.lua_getfield(L, absIndex, prop.Name);
+                try
+                {
+                    if (propLuaType != LuaDataType.Nil)
+                    {
+                        object val = TypedMarshal.PopObject(L, -1, prop.PropertyType);
+                        prop.SetValue(instance, val, null);
+                    }
+                }
+                finally
+                {
+                    LuaDll.lua_pop(L, 1);
+                }
+            }
+
+            return instance;
         }
 
         private static IntPtr GetUnboxedDataPointer(object boxed, Type structType)

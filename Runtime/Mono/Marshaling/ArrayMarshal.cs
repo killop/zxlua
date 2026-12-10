@@ -69,6 +69,16 @@ namespace ZLua.Marshaling
                 case LuaDataType.UserData:
                     return PopFromArrayObject(L, index, arrayType);
 
+                case LuaDataType.String:
+                    if (arrayType == typeof(byte[]))
+                    {
+                        return BytesMarshal.ReadByteArray(L, index);
+                    }
+
+                    LuaCallbackBoundary.Throw(
+                        $"zlua argument mismatch: expected array or table, got: {valueType}");
+                    return null;
+
                 default:
                     LuaCallbackBoundary.Throw(
                         $"zlua argument mismatch: expected array or table, got: {valueType}");

@@ -19,6 +19,7 @@
 // SOFTWARE.
 
 using System;
+using System.Collections.Generic;
 using ZLua;
 using ZLua.DelegateImpl;
 using ZLua.Lvm;
@@ -28,6 +29,30 @@ namespace ZLua.Marshaling
 {
     internal static class DelegateMarshal
     {
+        private readonly struct DelegateCacheKey : IEquatable<DelegateCacheKey>
+        {
+            public readonly IntPtr FuncPtr;
+            public readonly Type DelegateType;
+
+            public DelegateCacheKey(IntPtr funcPtr, Type delegateType)
+            {
+                FuncPtr = funcPtr;
+                DelegateType = delegateType;
+            }
+
+            public bool Equals(DelegateCacheKey other) => FuncPtr == other.FuncPtr && DelegateType == other.DelegateType;
+            public override bool Equals(object obj) => obj is DelegateCacheKey other && Equals(other);
+            public override int GetHashCode() => unchecked((FuncPtr.GetHashCode() * 397) ^ (DelegateType != null ? DelegateType.GetHashCode() : 0));
+        }
+
+        private static readonly Dictionary<DelegateCacheKey, WeakReference<Delegate>> s_luaFuncDelegateCache =
+            new Dictionary<DelegateCacheKey, WeakReference<Delegate>>();
+
+        internal static void Shutdown()
+        {
+            s_luaFuncDelegateCache.Clear();
+        }
+
         internal static void Push(IntPtr L, Delegate del, Type viewType = null)
         {
             if (del == null)
@@ -77,8 +102,33 @@ namespace ZLua.Marshaling
                     LuaCallbackBoundary.Throw("zlua internal error: no active LuaEnv");
                 }
 
-                int funcRef = LuaDelegateBinder.CreateFunctionRef(L, index);
-                return LuaDelegateBinder.Create(env, delegateType, funcRef);
+                int absIndex = LuaDll.lua_absindex(L, index);
+                IntPtr funcPtr = LuaDll.lua_topointer(L, absIndex);
+                DelegateCacheKey cacheKey = new DelegateCacheKey(funcPtr, delegateType);
+                if (funcPtr != IntPtr.Zero
+                    && s_luaFuncDelegateCache.TryGetValue(cacheKey, out WeakReference<Delegate> weak)
+                    && weak.TryGetTarget(out Delegate cachedDel)
+                    && cachedDel != null
+                    && DynamicBridgeFactory.TryGetLuaMethod(cachedDel, out LuaMethod cachedMethod)
+                    && ReferenceEquals(cachedMethod.Env, env))
+                {
+                    LuaDll.lua_rawgeti(L, LuaConsts.LuaRegistryIndex, cachedMethod.RefIndex);
+                    bool same = LuaDll.lua_rawequal(L, -1, absIndex) != 0;
+                    LuaDll.lua_pop(L, 1);
+                    if (same)
+                    {
+                        return cachedDel;
+                    }
+                }
+
+                int funcRef = LuaDelegateBinder.CreateFunctionRef(L, absIndex);
+                Delegate created = LuaDelegateBinder.Create(env, delegateType, funcRef);
+                if (funcPtr != IntPtr.Zero)
+                {
+                    s_luaFuncDelegateCache[cacheKey] = new WeakReference<Delegate>(created);
+                }
+
+                return created;
             }
 
             case LuaDataType.UserData:

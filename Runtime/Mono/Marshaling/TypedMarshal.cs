@@ -36,6 +36,18 @@ namespace ZLua.Marshaling
                 return;
             }
 
+            if (value is XLua.LuaBase luaBase)
+            {
+                LuaDll.lua_rawgeti(L, LuaConsts.LuaRegistryIndex, luaBase.LuaReference);
+                return;
+            }
+
+            if (value is XLua.RawObject rawObj)
+            {
+                PushObject(L, rawObj.Target, rawObj.Target?.GetType());
+                return;
+            }
+
             Type runtimeType = value.GetType();
             if (declaredType == null)
             {
@@ -104,6 +116,14 @@ namespace ZLua.Marshaling
             if (declaredType == null)
             {
                 LuaCallbackBoundary.Throw("zlua internal error: declaredType is null");
+            }
+
+            if (declaredType == typeof(XLua.LuaTable)
+                || declaredType == typeof(XLua.LuaFunction)
+                || declaredType == typeof(XLua.LuaUserData)
+                || declaredType == typeof(XLua.LuaBase))
+            {
+                return ObjectMarshal.Pop(L, index, declaredType);
             }
 
             if (declaredType == typeof(string))

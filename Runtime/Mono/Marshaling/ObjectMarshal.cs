@@ -33,6 +33,18 @@ namespace ZLua.Marshaling
                 return;
             }
 
+            if (obj is XLua.LuaBase luaBase)
+            {
+                LuaDll.lua_rawgeti(L, LuaConsts.LuaRegistryIndex, luaBase.LuaReference);
+                return;
+            }
+
+            if (obj is XLua.RawObject rawObj)
+            {
+                TypedMarshal.PushObject(L, rawObj.Target, rawObj.Target?.GetType());
+                return;
+            }
+
             if (viewType == null)
             {
                 LuaCallbackBoundary.Throw("zlua internal error: viewType is null");
@@ -46,6 +58,18 @@ namespace ZLua.Marshaling
             if (obj == null)
             {
                 LuaDll.lua_pushnil(L);
+                return;
+            }
+
+            if (obj is XLua.LuaBase luaBase)
+            {
+                LuaDll.lua_rawgeti(L, LuaConsts.LuaRegistryIndex, luaBase.LuaReference);
+                return;
+            }
+
+            if (obj is XLua.RawObject rawObj)
+            {
+                TypedMarshal.PushObject(L, rawObj.Target, rawObj.Target?.GetType());
                 return;
             }
 
@@ -67,6 +91,13 @@ namespace ZLua.Marshaling
 
                 case LuaDataType.UserData:
                 {
+                    if (declaredType == typeof(XLua.LuaUserData))
+                    {
+                        LuaDll.lua_pushvalue(L, objIndex);
+                        int udRef = LuaDll.luaL_ref(L, LuaConsts.LuaRegistryIndex);
+                        return XLua.LuaBase.CreateUserData(udRef);
+                    }
+
                     if (declaredType.IsArray)
                     {
                         if (declaredType.GetArrayRank() == 1)
@@ -75,7 +106,28 @@ namespace ZLua.Marshaling
                         }
                     }
 
+                    unsafe
+                    {
+                        ByValUserDataHeader* byVal = StructMarshal.GetByValHeader(L, objIndex);
+                        if (byVal != null)
+                        {
+                            Type structType = TypeHandleStore.GetType(byVal->TypeHandle);
+                            if (structType != null && declaredType.IsAssignableFrom(structType))
+                            {
+                                return StructMarshal.PopValue(L, objIndex, structType);
+                            }
+
+                            LuaCallbackBoundary.Throw(
+                                $"zlua argument mismatch: struct {structType?.FullName} is not assignable to {declaredType.FullName}");
+                        }
+                    }
+
                     object obj = ObjectRegistry.Pop(L, objIndex);
+                    if (obj is XLua.RawObject rawObject && !declaredType.IsInstanceOfType(obj))
+                    {
+                        obj = rawObject.Target;
+                    }
+
                     if (obj != null && !declaredType.IsInstanceOfType(obj) && !IsAssignableRuntime(declaredType, obj.GetType()))
                     {
                         LuaCallbackBoundary.Throw(
@@ -130,6 +182,11 @@ namespace ZLua.Marshaling
 
                 case LuaDataType.String:
                 {
+                    if (declaredType == typeof(byte[]))
+                    {
+                        return BytesMarshal.ReadByteArray(L, objIndex);
+                    }
+
                     if (!declaredType.IsAssignableFrom(typeof(string)))
                     {
                         LuaCallbackBoundary.Throw("zlua argument mismatch: string value can only be assigned to string type");
@@ -140,6 +197,15 @@ namespace ZLua.Marshaling
 
                 case LuaDataType.Table:
                 {
+                    if (declaredType == typeof(XLua.LuaTable)
+                        || declaredType == typeof(XLua.LuaBase)
+                        || declaredType == typeof(object))
+                    {
+                        LuaDll.lua_pushvalue(L, objIndex);
+                        int tblRef = LuaDll.luaL_ref(L, LuaConsts.LuaRegistryIndex);
+                        return XLua.LuaBase.CreateTable(tblRef);
+                    }
+
                     if (declaredType.IsArray)
                     {
                         if (declaredType.GetArrayRank() == 1)
@@ -150,12 +216,26 @@ namespace ZLua.Marshaling
                         LuaCallbackBoundary.Throw("zlua not supported: mdarray cannot be popped from a table");
                     }
 
+                    if (declaredType.IsClass && !declaredType.IsAbstract && declaredType.GetConstructor(Type.EmptyTypes) != null)
+                    {
+                        return StructMarshal.PopFromLuaTable(L, objIndex, declaredType);
+                    }
+
                     LuaCallbackBoundary.Throw("zlua argument mismatch: table value can only be assigned to array type");
                     return null;
                 }
 
                 case LuaDataType.Function:
                 {
+                    if (declaredType == typeof(XLua.LuaFunction)
+                        || declaredType == typeof(XLua.LuaBase)
+                        || declaredType == typeof(object))
+                    {
+                        LuaDll.lua_pushvalue(L, objIndex);
+                        int fnRef = LuaDll.luaL_ref(L, LuaConsts.LuaRegistryIndex);
+                        return XLua.LuaBase.CreateFunction(fnRef);
+                    }
+
                     if (!typeof(Delegate).IsAssignableFrom(declaredType))
                     {
                         LuaCallbackBoundary.Throw("zlua argument mismatch: function value can only be assigned to delegate type");
