@@ -124,6 +124,39 @@ namespace ZLua.Emit
                 return CompileGetterInterpreted(field, isStatic, isByVal, binding);
             }
 
+            // Const / enum literal fields have no runtime storage address; Expression.Field fails on them.
+            if (field.IsLiteral)
+            {
+                object literalValue = field.GetValue(null);
+                Type literalType = field.FieldType;
+                return Wrap(L =>
+                {
+                    if (binding.MarshalType == LuaMarshalType.Bytes)
+                    {
+                        if (literalType == typeof(string))
+                        {
+                            BytesMarshal.PushStringAsOctets(L, literalValue as string);
+                            return 1;
+                        }
+
+                        if (literalType == typeof(byte[]))
+                        {
+                            BytesMarshal.PushByteArray(L, literalValue as byte[]);
+                            return 1;
+                        }
+                    }
+
+                    if (binding.MarshalType == LuaMarshalType.UserData)
+                    {
+                        ObjectMarshal.Push(L, literalValue, literalType);
+                        return 1;
+                    }
+
+                    TypedMarshal.PushObject(L, literalValue, literalType);
+                    return 1;
+                });
+            }
+
             Type declaringType = field.DeclaringType;
             Type fieldType = field.FieldType;
             ParameterExpression L = Expression.Parameter(typeof(IntPtr), "L");

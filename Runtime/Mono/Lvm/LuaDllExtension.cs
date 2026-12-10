@@ -23,6 +23,7 @@
 #endif
 
 using System;
+using System.Buffers;
 using System.Runtime.InteropServices;
 using System.Text;
 using ZLua.Lvm;
@@ -32,21 +33,28 @@ namespace ZLua
 {
     public static class LuaDllExtension
     {
-        [DllImport(LuaDll.LUA_DLL, EntryPoint = "luaL_loadstring", CallingConvention = LuaDll.CALLING_CONVENTION)]
-        public static extern int loadstring(IntPtr luaState, string chunk);
-
 #if ZLUA_MONO_LUA51_API
         // luaL_loadbufferx is Lua 5.2+ (LuaJIT keeps luaL_loadbuffer).
         [DllImport(LuaDll.LUA_DLL, EntryPoint = "luaL_loadbuffer", CallingConvention = LuaDll.CALLING_CONVENTION)]
-        private static extern int luaL_loadbuffer(IntPtr luaState, byte[] buff, UIntPtr sz, string name);
+        private static unsafe extern int luaL_loadbuffer_utf8(IntPtr luaState, byte* buff, UIntPtr sz, byte* name);
 #else
         [DllImport(LuaDll.LUA_DLL, EntryPoint = "luaL_loadbufferx", CallingConvention = LuaDll.CALLING_CONVENTION)]
-        private static extern int luaL_loadbufferx(IntPtr luaState, byte[] buff, UIntPtr sz, string name, IntPtr mode);
+        private static unsafe extern int luaL_loadbufferx_utf8(IntPtr luaState, byte* buff, UIntPtr sz, byte* name, IntPtr mode);
 #endif
 
-        private static readonly byte[] s_emptyChunk = new byte[1];
+        public static int loadstring(IntPtr luaState, string chunk)
+        {
+            if (chunk == null)
+            {
+                LuaDll.lua_pushstring(luaState, "chunk is null");
+                return LUA_ERRSYNTAX;
+            }
 
-        public static int loadbuffer(IntPtr luaState, byte[] buffer, string chunkName)
+            byte[] utf8 = Encoding.UTF8.GetBytes(chunk);
+            return loadbuffer(luaState, utf8, chunk);
+        }
+
+        public static unsafe int loadbuffer(IntPtr luaState, byte[] buffer, string chunkName)
         {
             if (buffer == null)
             {
@@ -54,12 +62,59 @@ namespace ZLua
                 return LUA_ERRSYNTAX;
             }
 
-            byte[] src = buffer.Length == 0 ? s_emptyChunk : buffer;
+            byte emptyBuf = 0;
+            fixed (byte* pinnedBuf = buffer)
+            {
+                byte* src = buffer.Length == 0 ? &emptyBuf : pinnedBuf;
+                UIntPtr sz = (UIntPtr)buffer.Length;
+
+                if (chunkName == null)
+                {
 #if ZLUA_MONO_LUA51_API
-            return luaL_loadbuffer(luaState, src, (UIntPtr)buffer.Length, chunkName);
+                    return luaL_loadbuffer_utf8(luaState, src, sz, null);
 #else
-            return luaL_loadbufferx(luaState, src, (UIntPtr)buffer.Length, chunkName, IntPtr.Zero);
+                    return luaL_loadbufferx_utf8(luaState, src, sz, null, IntPtr.Zero);
 #endif
+                }
+
+                int nameBytes = Encoding.UTF8.GetByteCount(chunkName);
+                if (nameBytes < 256)
+                {
+                    byte* nameBuf = stackalloc byte[nameBytes + 1];
+                    fixed (char* chars = chunkName)
+                    {
+                        int written = Encoding.UTF8.GetBytes(chars, chunkName.Length, nameBuf, nameBytes);
+                        nameBuf[written] = 0;
+                    }
+#if ZLUA_MONO_LUA51_API
+                    return luaL_loadbuffer_utf8(luaState, src, sz, nameBuf);
+#else
+                    return luaL_loadbufferx_utf8(luaState, src, sz, nameBuf, IntPtr.Zero);
+#endif
+                }
+
+                byte[] rented = ArrayPool<byte>.Shared.Rent(nameBytes + 1);
+                try
+                {
+                    fixed (byte* nameBuf = rented)
+                    {
+                        fixed (char* chars = chunkName)
+                        {
+                            int written = Encoding.UTF8.GetBytes(chars, chunkName.Length, nameBuf, nameBytes);
+                            nameBuf[written] = 0;
+                        }
+#if ZLUA_MONO_LUA51_API
+                        return luaL_loadbuffer_utf8(luaState, src, sz, nameBuf);
+#else
+                        return luaL_loadbufferx_utf8(luaState, src, sz, nameBuf, IntPtr.Zero);
+#endif
+                    }
+                }
+                finally
+                {
+                    ArrayPool<byte>.Shared.Return(rented);
+                }
+            }
         }
 
         private const int LUA_ERRSYNTAX = 3;

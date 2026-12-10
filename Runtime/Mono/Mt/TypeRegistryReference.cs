@@ -34,7 +34,6 @@ namespace ZLua.Mt
             int typeTableIndex = LuaDll.lua_gettop(L);
 
             TypeRegistryCommon.WriteCommonTypeFields(L, type, typeTableIndex);
-            TypeRegistryCommon.RegisterStaticLiteralFields(L, type, typeTableIndex);
             TypeRegistryCommon.AttachReferenceInstanceMetatable(L, type, typeTableIndex, binding);
             TypeRegistryCommon.AttachStaticTypeMetatable(
                 L,

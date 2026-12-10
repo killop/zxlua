@@ -22,6 +22,7 @@
 
 #include "TypeRegistryArray.h"
 #include "MetaBinding.h"
+#include "TypeRegistryCommon.h"
 #include "TypeRegistryReference.h"
 #include "TypeRegistryValueType.h"
 
@@ -134,6 +135,14 @@ void TypeRegistry::PushInternedTypeTable(lua_State* L, Il2CppClass* klass)
     lua_pushvalue(L, -1);
     const int ref = luaL_ref(L, LUA_REGISTRYINDEX);
     s_internedTypeTableRefs[klass] = ref;
+
+    // Populate literal fields AFTER interning + metatable attachment so self-referential
+    // constants (e.g. System.UInt64.MaxValue boxed on Lua 5.1/5.2) never recurse infinitely.
+    const int typeTableIndex = lua_gettop(L);
+    if (!klass->nullabletype && klass->byval_arg.type != IL2CPP_TYPE_SZARRAY && klass->byval_arg.type != IL2CPP_TYPE_ARRAY)
+    {
+        TypeRegistryCommon::RegisterStaticLiteralFields(L, klass, typeTableIndex);
+    }
 }
 
 void TypeRegistry::Shutdown()

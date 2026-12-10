@@ -22,6 +22,7 @@
 #include "ArrayMarshal.h"
 #include "MarshalDefs.h"
 #include "MarshalMeta.h"
+#include "ObjectRegistry.h"
 #include "PrimitiveMarshal.h"
 
 #include "../mt/MetaBinding.h"
@@ -47,6 +48,35 @@ static ConversionKind GetConversionKind(lua_State* L, int index, const MarshalMe
         // Do not score plain Lua values/ByVal userdata as convertible or ref overloads will steal
         // valid by-value overloads and fail in OpaqueValueMarshal::Pop.
         return luaType == LUA_TLIGHTUSERDATA ? ConversionKind::Identity : ConversionKind::NotConvertible;
+    }
+    // XLua.RawObject (XLua.Cast.*) disambiguates overloads by its wrapped Target runtime class.
+    if (luaType == LUA_TUSERDATA)
+    {
+        ZLuaObjectUserData* rawUd = ObjectRegistry::TryGetUserData(L, index);
+        if (rawUd != nullptr && rawUd->obj != nullptr && MetadataUtil::IsXLuaRawObject(rawUd->obj))
+        {
+            Il2CppClass* rawObjCls = MetadataUtil::GetXLuaRawObjectClass();
+            if (rawObjCls == nullptr || paramMeta->typeKlass == il2cpp_defaults.object_class
+                || !il2cpp::vm::Class::IsAssignableFrom(rawObjCls, paramMeta->typeKlass))
+            {
+                Il2CppObject* target = MetadataUtil::UnwrapXLuaRawObject(rawUd->obj);
+                if (target == nullptr)
+                {
+                    if (!il2cpp::vm::Class::IsValuetype(paramMeta->typeKlass) || paramMeta->typeKlass->nullabletype)
+                        return ConversionKind::NullLiteral;
+                    return ConversionKind::NotConvertible;
+                }
+                Il2CppClass* targetKlass = target->klass;
+                Il2CppClass* expectedKlass = paramMeta->typeKlass->nullabletype
+                    ? paramMeta->typeKlass->element_class
+                    : paramMeta->typeKlass;
+                if (targetKlass == expectedKlass)
+                    return ConversionKind::Identity;
+                if (il2cpp::vm::Class::IsAssignableFrom(expectedKlass, targetKlass))
+                    return expectedKlass == il2cpp_defaults.object_class ? ConversionKind::ImplicitBoxing : ConversionKind::ImplicitReference;
+                return ConversionKind::NotConvertible;
+            }
+        }
     }
     switch (paramType->type)
     {

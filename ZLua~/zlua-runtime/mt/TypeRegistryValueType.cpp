@@ -259,7 +259,6 @@ void TypeRegistryValueType::CreateTypeTable(lua_State* L, Il2CppClass* klass)
     LuaStackGuard stackGuard(L);
     const int typeTableIndex = stackGuard.GetTop();
     TypeRegistryCommon::WriteCommonTypeFields(L, klass, typeTableIndex, binding);
-    TypeRegistryCommon::RegisterStaticLiteralFields(L, klass, typeTableIndex);
 
     lua_pushboolean(L, 1);
     lua_setfield(L, typeTableIndex, LuaConsts::Struct);
@@ -301,9 +300,6 @@ void TypeRegistryValueType::CreateEnumTypeTable(lua_State* L, Il2CppClass* klass
 
     lua_pushboolean(L, 1);
     lua_setfield(L, typeTableIndex, LuaConsts::Enum);
-
-    // RegisterEnumConstants(L, klass, typeTableIndex);
-    TypeRegistryCommon::RegisterStaticLiteralFields(L, klass, typeTableIndex);
 
     lua_pushlightuserdata(L, klass);
     lua_pushcclosure(L, EnumCastFrom, 1);

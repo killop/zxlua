@@ -22,6 +22,7 @@
 
 #include "ObjectRegistry.h"
 #include "../utils/LuaException.h"
+#include "../utils/MetadataUtil.h"
 
 #include "gc/GarbageCollector.h"
 #include "gc/WriteBarrier.h"
@@ -293,6 +294,8 @@ Il2CppString* StringMarshal::Pop(lua_State* L, int idx)
     if (type == LUA_TUSERDATA)
     {
         Il2CppObject* obj = ObjectRegistry::Pop(L, idx);
+        if (obj != nullptr && MetadataUtil::IsXLuaRawObject(obj))
+            obj = MetadataUtil::UnwrapXLuaRawObject(obj);
         if (obj == nullptr)
             return nullptr;
         Il2CppClass* klass = obj->klass;

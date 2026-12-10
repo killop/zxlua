@@ -115,8 +115,7 @@ inline bool zlua_try_to_uint64(lua_State* L, int idx, uint64_t* out)
     const lua_Integer iv = lua_tointegerx(L, idx, &isint);
     if (isint != 0)
     {
-        if (iv < 0)
-            return false;
+        // Preserve full 64-bit unsigned bit-pattern (matches PushUInt64 and uint64.parse on Lua 5.3+).
         *out = static_cast<uint64_t>(iv);
         return true;
     }

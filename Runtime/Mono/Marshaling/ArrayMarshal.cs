@@ -86,7 +86,7 @@ namespace ZLua.Marshaling
             }
         }
 
-        private static Array PopFromArrayObject(IntPtr L, int index, Type arrayType)
+        internal static Array PopFromArrayObject(IntPtr L, int index, Type arrayType)
         {
             object obj = ObjectRegistry.Pop(L, index);
             if (obj == null)
@@ -129,7 +129,15 @@ namespace ZLua.Marshaling
         /// </summary>
         internal static void PushElement1D(IntPtr L, Array array, int index)
         {
-            Type elementType = array.GetType().GetElementType();
+            Type arrayType = array.GetType();
+            Type elementType = arrayType.GetElementType();
+            // Bounded 1D arrays (T[*], non-zero lower bound) cannot be cast to T[].
+            if (!arrayType.IsSZArray)
+            {
+                TypedMarshal.PushObject(L, array.GetValue(index), elementType);
+                return;
+            }
+
             if (elementType == typeof(bool))
             {
                 PrimitiveMarshal.PushBool(L, ((bool[])array)[index]);
@@ -222,6 +230,15 @@ namespace ZLua.Marshaling
         /// </summary>
         internal static void SetElement1D(IntPtr L, Array array, int index, int valueStackIndex, Type elementType)
         {
+            // Bounded 1D arrays (T[*], non-zero lower bound) cannot be cast to T[].
+            if (!array.GetType().IsSZArray)
+            {
+                object boundedVal = TypedMarshal.PopObject(L, valueStackIndex, elementType);
+                boundedVal = CoerceToElementType(boundedVal, elementType);
+                array.SetValue(boundedVal, index);
+                return;
+            }
+
             if (elementType == typeof(bool))
             {
                 ((bool[])array)[index] = PrimitiveMarshal.PopBool(L, valueStackIndex);

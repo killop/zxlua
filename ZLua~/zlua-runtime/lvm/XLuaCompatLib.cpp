@@ -685,22 +685,32 @@ static bool TryParseStrictUInt64String(const char* s, uint64_t& outVal)
 
 static void PushUInt64BitExact(lua_State* L, uint64_t v)
 {
-#if !ZLUA_USE_LUAJIT && (ZLUA_LUA_API_FAMILY >= 503)
-    // Lua 5.3+ has 64-bit lua_Integer: store raw 64-bit pattern so uint64.tostring/compare/divide/remainder
-    // preserve full 64-bit precision up to UINT64_MAX.
-    lua_pushinteger(L, static_cast<lua_Integer>(v));
-#else
     PrimitiveMarshal::PushUInt64(L, v);
-#endif
 }
 
 static uint64_t ReadUInt64Arg(lua_State* L, int index)
 {
     const int t = lua_type(L, index);
+    if (t == LUA_TUSERDATA)
+    {
+        ZLuaObjectUserData* ud = ObjectRegistry::TryGetUserData(L, index);
+        if (ud != nullptr && ud->obj != nullptr)
+        {
+            Il2CppObject* obj = ud->obj;
+            if (MetadataUtil::IsXLuaRawObject(obj))
+                obj = MetadataUtil::UnwrapXLuaRawObject(obj);
+            if (obj != nullptr && obj->klass == il2cpp_defaults.uint64_class)
+                return *static_cast<uint64_t*>(il2cpp::vm::Object::Unbox(obj));
+            if (obj != nullptr && obj->klass == il2cpp_defaults.int64_class)
+                return static_cast<uint64_t>(*static_cast<int64_t*>(il2cpp::vm::Object::Unbox(obj)));
+        }
+    }
     if (t == LUA_TNUMBER)
     {
+#if !ZLUA_USE_LUAJIT && (ZLUA_LUA_API_FAMILY >= 503)
         if (lua_isinteger(L, index))
             return static_cast<uint64_t>(zlua_to_int64(L, index));
+#endif
         const double dv = lua_tonumber(L, index);
         if (!std::isfinite(dv))
             LuaException::ThrowFormat("uint64 helper got non-finite number at arg #%d", index);

@@ -37,7 +37,6 @@ namespace ZLua.Mt
             int typeTableIndex = LuaDll.lua_gettop(L);
 
             TypeRegistryCommon.WriteCommonTypeFields(L, type, typeTableIndex);
-            TypeRegistryCommon.RegisterStaticLiteralFields(L, type, typeTableIndex);
 
             if (!type.IsPrimitive)
             {
@@ -72,7 +71,6 @@ namespace ZLua.Mt
             TypeRegistryCommon.WriteCommonTypeFields(L, type, typeTableIndex);
             LuaDll.lua_pushboolean(L, 1);
             LuaDll.lua_setfield(L, typeTableIndex, LuaConsts.Enum);
-            TypeRegistryCommon.RegisterStaticLiteralFields(L, type, typeTableIndex);
             // xLua Enum.__CastFrom(intOrString) compatibility
             TypeHandleStore.PushLightUserData(L, type);
             LuaCallbackGate.PushCClosure(

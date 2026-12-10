@@ -40,7 +40,11 @@ namespace ZLua.Marshaling
 
             if (bytes.Length == 0)
             {
-                LuaDll.lua_pushlstring(L, IntPtr.Zero, UIntPtr.Zero);
+                unsafe
+                {
+                    byte empty = 0;
+                    LuaDll.lua_pushlstring(L, (IntPtr)(&empty), UIntPtr.Zero);
+                }
                 return;
             }
 
@@ -83,7 +87,8 @@ namespace ZLua.Marshaling
             int byteCount = Encoding.UTF8.GetByteCount(value);
             if (byteCount == 0)
             {
-                LuaDll.lua_pushlstring(L, IntPtr.Zero, UIntPtr.Zero);
+                byte empty = 0;
+                LuaDll.lua_pushlstring(L, (IntPtr)(&empty), UIntPtr.Zero);
                 return;
             }
 

@@ -43,9 +43,15 @@ class PrimitiveMarshal
         int idx, int64_t value, int64_t minV, int64_t maxV, const char* typeName);
     NORETURN IL2CPP_NO_INLINE static void ThrowNumberOutOfRange(int idx, double value, const char* typeName);
 
+    IL2CPP_NO_INLINE static bool PopBoolSlow(lua_State* L, int idx);
+    IL2CPP_NO_INLINE static int64_t PopInt64Slow(lua_State* L, int idx, const char* typeName);
+    IL2CPP_NO_INLINE static double PopDoubleSlow(lua_State* L, int idx);
+    IL2CPP_NO_INLINE static void PushBoxedUInt64(lua_State* L, uint64_t v);
+
     static inline int64_t PopCheckedInt64(lua_State* L, int idx, const char* typeName)
     {
-        ExpectLuaType(L, idx, LUA_TNUMBER, "number");
+        if (ZLUA_UNLIKELY(lua_type(L, idx) != LUA_TNUMBER))
+            return PopInt64Slow(L, idx, typeName);
         int64_t value = 0;
         if (ZLUA_UNLIKELY(!zlua_try_to_int64(L, idx, &value)))
             ThrowNumberOutOfRange(idx, static_cast<double>(lua_tonumber(L, idx)), typeName);
@@ -65,7 +71,8 @@ class PrimitiveMarshal
 
     static inline bool PopBool(lua_State* L, int idx)
     {
-        ExpectLuaType(L, idx, LUA_TBOOLEAN, "boolean");
+        if (ZLUA_UNLIKELY(lua_type(L, idx) != LUA_TBOOLEAN))
+            return PopBoolSlow(L, idx);
         return lua_toboolean(L, idx) != 0;
     }
 
@@ -169,10 +176,14 @@ class PrimitiveMarshal
 
     static inline void PushUInt64(lua_State* L, uint64_t v)
     {
-        if (v <= (uint64_t)LUA_MAXINTEGER)
-            lua_pushinteger(L, (lua_Integer)v);
+#if !ZLUA_USE_LUAJIT && (ZLUA_LUA_API_FAMILY >= 503)
+        lua_pushinteger(L, static_cast<lua_Integer>(v));
+#else
+        if (v <= 9007199254740992ULL)
+            lua_pushnumber(L, static_cast<lua_Number>(v));
         else
-            lua_pushnumber(L, (lua_Number)v);
+            PushBoxedUInt64(L, v);
+#endif
     }
 
     static uint64_t PopUInt64(lua_State* L, int idx);
@@ -189,7 +200,8 @@ class PrimitiveMarshal
         if (ZLUA_LIKELY(zlua_fast_pop_f64(L, idx, &fastVal)))
             return static_cast<float>(fastVal);
 #endif
-        ExpectLuaType(L, idx, LUA_TNUMBER, "number");
+        if (ZLUA_UNLIKELY(lua_type(L, idx) != LUA_TNUMBER))
+            return static_cast<float>(PopDoubleSlow(L, idx));
         return (float)lua_tonumber(L, idx);
     }
 
@@ -205,7 +217,8 @@ class PrimitiveMarshal
         if (ZLUA_LIKELY(zlua_fast_pop_f64(L, idx, &fastVal)))
             return fastVal;
 #endif
-        ExpectLuaType(L, idx, LUA_TNUMBER, "number");
+        if (ZLUA_UNLIKELY(lua_type(L, idx) != LUA_TNUMBER))
+            return PopDoubleSlow(L, idx);
         return lua_tonumber(L, idx);
     }
 

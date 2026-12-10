@@ -135,7 +135,6 @@ void TypeRegistryReference::CreateTypeTable(lua_State* L, Il2CppClass* klass)
     const int typeTableIndex = stackGuard.GetTop();
 
     TypeRegistryCommon::WriteCommonTypeFields(L, klass, typeTableIndex, binding);
-    TypeRegistryCommon::RegisterStaticLiteralFields(L, klass, typeTableIndex);
     TypeRegistryCommon::AttachReferenceInstanceMetatable(L, klass, typeTableIndex, binding);
     TypeRegistryCommon::AttachStaticTypeMetatable(L, klass, typeTableIndex, CreateReferenceTypeInstance, nullptr, nullptr, binding);
 }

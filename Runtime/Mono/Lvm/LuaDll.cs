@@ -32,7 +32,9 @@
 #endif
 
 using System;
+using System.Buffers;
 using System.Runtime.InteropServices;
+using System.Text;
 
 namespace ZLua
 {
@@ -149,8 +151,25 @@ namespace ZLua
         [DllImport(LUA_DLL, CallingConvention = CALLING_CONVENTION)]
         public static extern void lua_pushvalue(IntPtr luaState, int index);
 
+#if ZLUA_MONO_LUA_PRE53
+        // 5.1 / 5.2 / LuaJIT: lua_Integer is ptrdiff_t (4 bytes on 32-bit, 8 bytes on 64-bit).
+        [DllImport(LUA_DLL, EntryPoint = "lua_pushinteger", CallingConvention = CALLING_CONVENTION)]
+        private static extern void lua_pushinteger_native(IntPtr luaState, IntPtr value);
+
+        public static void lua_pushinteger(IntPtr luaState, long value)
+        {
+            if (IntPtr.Size == 4 && (value < int.MinValue || value > int.MaxValue))
+            {
+                lua_pushnumber(luaState, (double)value);
+                return;
+            }
+
+            lua_pushinteger_native(luaState, (IntPtr)value);
+        }
+#else
         [DllImport(LUA_DLL, CallingConvention = CALLING_CONVENTION)]
         public static extern void lua_pushinteger(IntPtr luaState, long value);
+#endif
 
         [DllImport(LUA_DLL, CallingConvention = CALLING_CONVENTION)]
         public static extern void lua_pushnumber(IntPtr luaState, double value);
@@ -158,8 +177,46 @@ namespace ZLua
         [DllImport(LUA_DLL, CallingConvention = CALLING_CONVENTION)]
         public static extern void lua_pushboolean(IntPtr luaState, int value);
 
-        [DllImport(LUA_DLL, CallingConvention = CALLING_CONVENTION)]
-        public static extern IntPtr lua_pushstring(IntPtr luaState, string value);
+        public static unsafe IntPtr lua_pushstring(IntPtr luaState, string value)
+        {
+            if (value == null)
+            {
+                lua_pushnil(luaState);
+                return IntPtr.Zero;
+            }
+
+            int byteCount = Encoding.UTF8.GetByteCount(value);
+            if (byteCount == 0)
+            {
+                byte empty = 0;
+                return lua_pushlstring(luaState, (IntPtr)(&empty), UIntPtr.Zero);
+            }
+
+            if (byteCount <= 256)
+            {
+                byte* buf = stackalloc byte[byteCount];
+                fixed (char* chars = value)
+                {
+                    int written = Encoding.UTF8.GetBytes(chars, value.Length, buf, byteCount);
+                    return lua_pushlstring(luaState, (IntPtr)buf, (UIntPtr)written);
+                }
+            }
+
+            byte[] rented = ArrayPool<byte>.Shared.Rent(byteCount);
+            try
+            {
+                fixed (byte* buf = rented)
+                fixed (char* chars = value)
+                {
+                    int written = Encoding.UTF8.GetBytes(chars, value.Length, buf, byteCount);
+                    return lua_pushlstring(luaState, (IntPtr)buf, (UIntPtr)written);
+                }
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(rented);
+            }
+        }
 
         [DllImport(LUA_DLL, CallingConvention = CALLING_CONVENTION)]
         public static extern void lua_pushlightuserdata(IntPtr luaState, IntPtr value);
@@ -175,21 +232,96 @@ namespace ZLua
 #if ZLUA_MONO_LUA_PRE53
         // Pre-5.3 / LuaJIT: get* return void (5.3+ return type).
         [DllImport(LUA_DLL, EntryPoint = "lua_getfield", CallingConvention = CALLING_CONVENTION)]
-        private static extern void lua_getfield_void(IntPtr luaState, int index, string key);
-
-        [DllImport(LUA_DLL, EntryPoint = "lua_getfield", CallingConvention = CALLING_CONVENTION)]
         private static unsafe extern void lua_getfield_utf8_void(IntPtr luaState, int index, byte* key);
-
-        [DllImport(LUA_DLL, CallingConvention = CALLING_CONVENTION)]
-        public static extern void lua_setfield(IntPtr luaState, int index, string key);
 
         [DllImport(LUA_DLL, EntryPoint = "lua_setfield", CallingConvention = CALLING_CONVENTION)]
         internal static unsafe extern void lua_setfield_utf8(IntPtr luaState, int index, byte* key);
 
-        public static LuaDataType lua_getfield(IntPtr luaState, int index, string key)
+        public static unsafe LuaDataType lua_getfield(IntPtr luaState, int index, string key)
         {
-            lua_getfield_void(luaState, index, key);
-            return lua_type(luaState, -1);
+            if (key == null)
+            {
+                byte empty = 0;
+                lua_getfield_utf8_void(luaState, index, &empty);
+                return lua_type(luaState, -1);
+            }
+
+            int byteCount = Encoding.UTF8.GetByteCount(key);
+            if (byteCount < 256)
+            {
+                byte* buf = stackalloc byte[byteCount + 1];
+                fixed (char* chars = key)
+                {
+                    int written = Encoding.UTF8.GetBytes(chars, key.Length, buf, byteCount);
+                    buf[written] = 0;
+                }
+
+                lua_getfield_utf8_void(luaState, index, buf);
+                return lua_type(luaState, -1);
+            }
+
+            byte[] rented = ArrayPool<byte>.Shared.Rent(byteCount + 1);
+            try
+            {
+                fixed (byte* buf = rented)
+                {
+                    fixed (char* chars = key)
+                    {
+                        int written = Encoding.UTF8.GetBytes(chars, key.Length, buf, byteCount);
+                        buf[written] = 0;
+                    }
+
+                    lua_getfield_utf8_void(luaState, index, buf);
+                    return lua_type(luaState, -1);
+                }
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(rented);
+            }
+        }
+
+        public static unsafe void lua_setfield(IntPtr luaState, int index, string key)
+        {
+            if (key == null)
+            {
+                byte empty = 0;
+                lua_setfield_utf8(luaState, index, &empty);
+                return;
+            }
+
+            int byteCount = Encoding.UTF8.GetByteCount(key);
+            if (byteCount < 256)
+            {
+                byte* buf = stackalloc byte[byteCount + 1];
+                fixed (char* chars = key)
+                {
+                    int written = Encoding.UTF8.GetBytes(chars, key.Length, buf, byteCount);
+                    buf[written] = 0;
+                }
+
+                lua_setfield_utf8(luaState, index, buf);
+                return;
+            }
+
+            byte[] rented = ArrayPool<byte>.Shared.Rent(byteCount + 1);
+            try
+            {
+                fixed (byte* buf = rented)
+                {
+                    fixed (char* chars = key)
+                    {
+                        int written = Encoding.UTF8.GetBytes(chars, key.Length, buf, byteCount);
+                        buf[written] = 0;
+                    }
+
+                    lua_setfield_utf8(luaState, index, buf);
+                }
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(rented);
+            }
         }
 
         internal static unsafe LuaDataType lua_getfield_utf8(IntPtr luaState, int index, byte* key)
@@ -212,15 +344,96 @@ namespace ZLua
 #else
         // 5.2: real void functions (globals live in registry).
         [DllImport(LUA_DLL, EntryPoint = "lua_getglobal", CallingConvention = CALLING_CONVENTION)]
-        private static extern void lua_getglobal_void(IntPtr luaState, string name);
+        private static unsafe extern void lua_getglobal_utf8_void(IntPtr luaState, byte* name);
 
-        [DllImport(LUA_DLL, CallingConvention = CALLING_CONVENTION)]
-        public static extern void lua_setglobal(IntPtr luaState, string name);
+        [DllImport(LUA_DLL, EntryPoint = "lua_setglobal", CallingConvention = CALLING_CONVENTION)]
+        private static unsafe extern void lua_setglobal_utf8(IntPtr luaState, byte* name);
 
-        public static LuaDataType lua_getglobal(IntPtr luaState, string name)
+        public static unsafe LuaDataType lua_getglobal(IntPtr luaState, string name)
         {
-            lua_getglobal_void(luaState, name);
-            return lua_type(luaState, -1);
+            if (name == null)
+            {
+                byte empty = 0;
+                lua_getglobal_utf8_void(luaState, &empty);
+                return lua_type(luaState, -1);
+            }
+
+            int byteCount = Encoding.UTF8.GetByteCount(name);
+            if (byteCount < 256)
+            {
+                byte* buf = stackalloc byte[byteCount + 1];
+                fixed (char* chars = name)
+                {
+                    int written = Encoding.UTF8.GetBytes(chars, name.Length, buf, byteCount);
+                    buf[written] = 0;
+                }
+
+                lua_getglobal_utf8_void(luaState, buf);
+                return lua_type(luaState, -1);
+            }
+
+            byte[] rented = ArrayPool<byte>.Shared.Rent(byteCount + 1);
+            try
+            {
+                fixed (byte* buf = rented)
+                {
+                    fixed (char* chars = name)
+                    {
+                        int written = Encoding.UTF8.GetBytes(chars, name.Length, buf, byteCount);
+                        buf[written] = 0;
+                    }
+
+                    lua_getglobal_utf8_void(luaState, buf);
+                    return lua_type(luaState, -1);
+                }
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(rented);
+            }
+        }
+
+        public static unsafe void lua_setglobal(IntPtr luaState, string name)
+        {
+            if (name == null)
+            {
+                byte empty = 0;
+                lua_setglobal_utf8(luaState, &empty);
+                return;
+            }
+
+            int byteCount = Encoding.UTF8.GetByteCount(name);
+            if (byteCount < 256)
+            {
+                byte* buf = stackalloc byte[byteCount + 1];
+                fixed (char* chars = name)
+                {
+                    int written = Encoding.UTF8.GetBytes(chars, name.Length, buf, byteCount);
+                    buf[written] = 0;
+                }
+
+                lua_setglobal_utf8(luaState, buf);
+                return;
+            }
+
+            byte[] rented = ArrayPool<byte>.Shared.Rent(byteCount + 1);
+            try
+            {
+                fixed (byte* buf = rented)
+                {
+                    fixed (char* chars = name)
+                    {
+                        int written = Encoding.UTF8.GetBytes(chars, name.Length, buf, byteCount);
+                        buf[written] = 0;
+                    }
+
+                    lua_setglobal_utf8(luaState, buf);
+                }
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(rented);
+            }
         }
 #endif
 
@@ -242,23 +455,185 @@ namespace ZLua
             return lua_type(luaState, -1);
         }
 #else
-        [DllImport(LUA_DLL, CallingConvention = CALLING_CONVENTION)]
-        public static extern LuaDataType lua_getglobal(IntPtr luaState, string name);
-
-        [DllImport(LUA_DLL, CallingConvention = CALLING_CONVENTION)]
-        public static extern LuaDataType lua_getfield(IntPtr luaState, int index, string key);
+        [DllImport(LUA_DLL, EntryPoint = "lua_getglobal", CallingConvention = CALLING_CONVENTION)]
+        private static unsafe extern LuaDataType lua_getglobal_utf8(IntPtr luaState, byte* name);
 
         [DllImport(LUA_DLL, EntryPoint = "lua_getfield", CallingConvention = CALLING_CONVENTION)]
         internal static unsafe extern LuaDataType lua_getfield_utf8(IntPtr luaState, int index, byte* key);
 
-        [DllImport(LUA_DLL, CallingConvention = CALLING_CONVENTION)]
-        public static extern void lua_setglobal(IntPtr luaState, string name);
-
-        [DllImport(LUA_DLL, CallingConvention = CALLING_CONVENTION)]
-        public static extern void lua_setfield(IntPtr luaState, int index, string key);
+        [DllImport(LUA_DLL, EntryPoint = "lua_setglobal", CallingConvention = CALLING_CONVENTION)]
+        private static unsafe extern void lua_setglobal_utf8(IntPtr luaState, byte* name);
 
         [DllImport(LUA_DLL, EntryPoint = "lua_setfield", CallingConvention = CALLING_CONVENTION)]
         internal static unsafe extern void lua_setfield_utf8(IntPtr luaState, int index, byte* key);
+
+        public static unsafe LuaDataType lua_getglobal(IntPtr luaState, string name)
+        {
+            if (name == null)
+            {
+                byte empty = 0;
+                return lua_getglobal_utf8(luaState, &empty);
+            }
+
+            int byteCount = Encoding.UTF8.GetByteCount(name);
+            if (byteCount < 256)
+            {
+                byte* buf = stackalloc byte[byteCount + 1];
+                fixed (char* chars = name)
+                {
+                    int written = Encoding.UTF8.GetBytes(chars, name.Length, buf, byteCount);
+                    buf[written] = 0;
+                }
+
+                return lua_getglobal_utf8(luaState, buf);
+            }
+
+            byte[] rented = ArrayPool<byte>.Shared.Rent(byteCount + 1);
+            try
+            {
+                fixed (byte* buf = rented)
+                {
+                    fixed (char* chars = name)
+                    {
+                        int written = Encoding.UTF8.GetBytes(chars, name.Length, buf, byteCount);
+                        buf[written] = 0;
+                    }
+
+                    return lua_getglobal_utf8(luaState, buf);
+                }
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(rented);
+            }
+        }
+
+        public static unsafe LuaDataType lua_getfield(IntPtr luaState, int index, string key)
+        {
+            if (key == null)
+            {
+                byte empty = 0;
+                return lua_getfield_utf8(luaState, index, &empty);
+            }
+
+            int byteCount = Encoding.UTF8.GetByteCount(key);
+            if (byteCount < 256)
+            {
+                byte* buf = stackalloc byte[byteCount + 1];
+                fixed (char* chars = key)
+                {
+                    int written = Encoding.UTF8.GetBytes(chars, key.Length, buf, byteCount);
+                    buf[written] = 0;
+                }
+
+                return lua_getfield_utf8(luaState, index, buf);
+            }
+
+            byte[] rented = ArrayPool<byte>.Shared.Rent(byteCount + 1);
+            try
+            {
+                fixed (byte* buf = rented)
+                {
+                    fixed (char* chars = key)
+                    {
+                        int written = Encoding.UTF8.GetBytes(chars, key.Length, buf, byteCount);
+                        buf[written] = 0;
+                    }
+
+                    return lua_getfield_utf8(luaState, index, buf);
+                }
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(rented);
+            }
+        }
+
+        public static unsafe void lua_setglobal(IntPtr luaState, string name)
+        {
+            if (name == null)
+            {
+                byte empty = 0;
+                lua_setglobal_utf8(luaState, &empty);
+                return;
+            }
+
+            int byteCount = Encoding.UTF8.GetByteCount(name);
+            if (byteCount < 256)
+            {
+                byte* buf = stackalloc byte[byteCount + 1];
+                fixed (char* chars = name)
+                {
+                    int written = Encoding.UTF8.GetBytes(chars, name.Length, buf, byteCount);
+                    buf[written] = 0;
+                }
+
+                lua_setglobal_utf8(luaState, buf);
+                return;
+            }
+
+            byte[] rented = ArrayPool<byte>.Shared.Rent(byteCount + 1);
+            try
+            {
+                fixed (byte* buf = rented)
+                {
+                    fixed (char* chars = name)
+                    {
+                        int written = Encoding.UTF8.GetBytes(chars, name.Length, buf, byteCount);
+                        buf[written] = 0;
+                    }
+
+                    lua_setglobal_utf8(luaState, buf);
+                }
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(rented);
+            }
+        }
+
+        public static unsafe void lua_setfield(IntPtr luaState, int index, string key)
+        {
+            if (key == null)
+            {
+                byte empty = 0;
+                lua_setfield_utf8(luaState, index, &empty);
+                return;
+            }
+
+            int byteCount = Encoding.UTF8.GetByteCount(key);
+            if (byteCount < 256)
+            {
+                byte* buf = stackalloc byte[byteCount + 1];
+                fixed (char* chars = key)
+                {
+                    int written = Encoding.UTF8.GetBytes(chars, key.Length, buf, byteCount);
+                    buf[written] = 0;
+                }
+
+                lua_setfield_utf8(luaState, index, buf);
+                return;
+            }
+
+            byte[] rented = ArrayPool<byte>.Shared.Rent(byteCount + 1);
+            try
+            {
+                fixed (byte* buf = rented)
+                {
+                    fixed (char* chars = key)
+                    {
+                        int written = Encoding.UTF8.GetBytes(chars, key.Length, buf, byteCount);
+                        buf[written] = 0;
+                    }
+
+                    lua_setfield_utf8(luaState, index, buf);
+                }
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(rented);
+            }
+        }
 
         [DllImport(LUA_DLL, CallingConvention = CALLING_CONVENTION)]
         public static extern LuaDataType lua_rawgeti(IntPtr luaState, int index, long n);
@@ -415,14 +790,61 @@ namespace ZLua
             }
         }
 #else
-        [DllImport(LUA_DLL, CallingConvention = CALLING_CONVENTION)]
-        public static extern void luaL_traceback(IntPtr L, IntPtr L1, string msg, int level);
+        [DllImport(LUA_DLL, EntryPoint = "luaL_traceback", CallingConvention = CALLING_CONVENTION)]
+        private static unsafe extern void luaL_traceback_utf8(IntPtr L, IntPtr L1, byte* msg, int level);
+
+        public static unsafe void luaL_traceback(IntPtr L, IntPtr L1, string msg, int level)
+        {
+            if (msg == null)
+            {
+                luaL_traceback_utf8(L, L1, null, level);
+                return;
+            }
+
+            int byteCount = Encoding.UTF8.GetByteCount(msg);
+            if (byteCount < 256)
+            {
+                byte* buf = stackalloc byte[byteCount + 1];
+                fixed (char* chars = msg)
+                {
+                    int written = Encoding.UTF8.GetBytes(chars, msg.Length, buf, byteCount);
+                    buf[written] = 0;
+                }
+
+                luaL_traceback_utf8(L, L1, buf, level);
+                return;
+            }
+
+            byte[] rented = ArrayPool<byte>.Shared.Rent(byteCount + 1);
+            try
+            {
+                fixed (byte* buf = rented)
+                {
+                    fixed (char* chars = msg)
+                    {
+                        int written = Encoding.UTF8.GetBytes(chars, msg.Length, buf, byteCount);
+                        buf[written] = 0;
+                    }
+
+                    luaL_traceback_utf8(L, L1, buf, level);
+                }
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(rented);
+            }
+        }
 #endif
 
 #if ZLUA_MONO_LUA51_API
-        // 5.1 / LuaJIT export lua_tointeger / lua_tonumber (no *_x).
-        [DllImport(LUA_DLL, CallingConvention = CALLING_CONVENTION)]
-        public static extern long lua_tointeger(IntPtr luaState, int index);
+        // 5.1 / LuaJIT export lua_tointeger / lua_tonumber (no *_x). lua_Integer is ptrdiff_t (IntPtr).
+        [DllImport(LUA_DLL, EntryPoint = "lua_tointeger", CallingConvention = CALLING_CONVENTION)]
+        private static extern IntPtr lua_tointeger_native(IntPtr luaState, int index);
+
+        public static long lua_tointeger(IntPtr luaState, int index)
+        {
+            return lua_tointeger_native(luaState, index).ToInt64();
+        }
 
         [DllImport(LUA_DLL, CallingConvention = CALLING_CONVENTION)]
         public static extern double lua_tonumber(IntPtr luaState, int index);
@@ -431,6 +853,32 @@ namespace ZLua
         {
             value = lua_tointeger(luaState, index);
             return true;
+        }
+#elif ZLUA_MONO_LUA_PRE53
+        // Lua 5.2: lua_Integer is ptrdiff_t (IntPtr) with lua_tointegerx/lua_tonumberx exports.
+        [DllImport(LUA_DLL, EntryPoint = "lua_tointegerx", CallingConvention = CALLING_CONVENTION)]
+        private static extern IntPtr lua_tointegerx_native(IntPtr luaState, int index, IntPtr isNum);
+
+        [DllImport(LUA_DLL, EntryPoint = "lua_tointegerx", CallingConvention = CALLING_CONVENTION)]
+        private static extern IntPtr lua_tointegerx_out_native(IntPtr luaState, int index, out int isNum);
+
+        public static long lua_tointeger(IntPtr luaState, int index)
+        {
+            return lua_tointegerx_native(luaState, index, IntPtr.Zero).ToInt64();
+        }
+
+        internal static bool lua_try_tointeger(IntPtr luaState, int index, out long value)
+        {
+            value = lua_tointegerx_out_native(luaState, index, out int isNum).ToInt64();
+            return isNum != 0;
+        }
+
+        [DllImport(LUA_DLL, EntryPoint = "lua_tonumberx", CallingConvention = CALLING_CONVENTION)]
+        private static extern double lua_tonumberx(IntPtr luaState, int index, IntPtr isNum);
+
+        public static double lua_tonumber(IntPtr luaState, int index)
+        {
+            return lua_tonumberx(luaState, index, IntPtr.Zero);
         }
 #else
         // lua_tointeger / lua_tonumber 在 Lua 5.4 是宏，真实导出是 *_x 版本。

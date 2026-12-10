@@ -38,16 +38,12 @@ namespace ZLua.Marshaling
 
             if (value is XLua.LuaBase luaBase)
             {
-                LuaDll.lua_rawgeti(L, LuaConsts.LuaRegistryIndex, luaBase.LuaReference);
+                int luaRef = luaBase.GetValidatedLuaReference();
+                LuaDll.lua_rawgeti(L, LuaConsts.LuaRegistryIndex, luaRef);
                 return;
             }
 
-            if (value is XLua.RawObject rawObj)
-            {
-                PushObject(L, rawObj.Target, rawObj.Target?.GetType());
-                return;
-            }
-
+            // XLua.RawObject (XLua.Cast.*) stays as a ByObj userdata in Lua and unwraps on Lua->C# Pop.
             Type runtimeType = value.GetType();
             if (declaredType == null)
             {
@@ -132,6 +128,11 @@ namespace ZLua.Marshaling
                 if (luaType == LuaDataType.UserData)
                 {
                     object obj = ObjectRegistry.Pop(L, index);
+                    if (obj is XLua.RawObject rawObj)
+                    {
+                        obj = rawObj.Target;
+                    }
+
                     if (obj == null)
                     {
                         return null;
@@ -181,6 +182,17 @@ namespace ZLua.Marshaling
 
             if (StructMarshal.IsStructType(declaredType))
             {
+                if (LuaDll.lua_type(L, index) == LuaDataType.UserData
+                    && ObjectRegistry.TryGetObject(L, index, out object rawCandidate)
+                    && rawCandidate is XLua.RawObject rawStruct)
+                {
+                    object target = rawStruct.Target;
+                    if (target != null && declaredType.IsInstanceOfType(target))
+                    {
+                        return target;
+                    }
+                }
+
                 return StructMarshal.PopValue(L, index, declaredType);
             }
 

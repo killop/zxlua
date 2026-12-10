@@ -201,7 +201,13 @@ namespace ZLua.Lvm
                 {
                     try
                     {
-                        return inner(L);
+                        int nrets = inner(L);
+                        if (NestedLuaCallPendingError.TryTake(out string pending))
+                        {
+                            return LuaDllExtension.error(L, pending);
+                        }
+
+                        return nrets;
                     }
                     catch (Exception ex)
                     {
@@ -439,6 +445,16 @@ namespace ZLua.Lvm
             {
                 if (field != null)
                 {
+                    if (field.IsLiteral)
+                    {
+                        LuaCallbackBoundary.Throw("xlua.access: cannot modify const field " + memberName);
+                    }
+
+                    if (!field.IsStatic && obj == null)
+                    {
+                        LuaCallbackBoundary.Throw("xlua.access: instance target required for field " + memberName);
+                    }
+
                     object val = TypedMarshal.PopObject(L, 3, field.FieldType);
                     field.SetValue(field.IsStatic ? null : obj, val);
                     if (isByVal && !field.IsStatic)
@@ -451,9 +467,20 @@ namespace ZLua.Lvm
 
                 if (prop != null)
                 {
+                    MethodInfo setter = prop.GetSetMethod(nonPublic: true);
+                    if (setter == null)
+                    {
+                        LuaCallbackBoundary.Throw("xlua.access: property has no setter " + memberName);
+                    }
+
+                    if (!setter.IsStatic && obj == null)
+                    {
+                        LuaCallbackBoundary.Throw("xlua.access: instance target required for property " + memberName);
+                    }
+
                     object val = TypedMarshal.PopObject(L, 3, prop.PropertyType);
-                    prop.SetValue(obj, val, null);
-                    if (isByVal)
+                    setter.Invoke(setter.IsStatic ? null : obj, new[] { val });
+                    if (isByVal && !setter.IsStatic)
                     {
                         WriteBackByVal(L, 1, type, obj);
                     }
@@ -467,6 +494,11 @@ namespace ZLua.Lvm
 
             if (field != null)
             {
+                if (!field.IsStatic && obj == null)
+                {
+                    LuaCallbackBoundary.Throw("xlua.access: instance target required for field " + memberName);
+                }
+
                 object val = field.GetValue(field.IsStatic ? null : obj);
                 TypedMarshal.PushObject(L, val, field.FieldType);
                 return 1;
@@ -474,7 +506,18 @@ namespace ZLua.Lvm
 
             if (prop != null)
             {
-                object val = prop.GetValue(obj, null);
+                MethodInfo getter = prop.GetGetMethod(nonPublic: true);
+                if (getter == null)
+                {
+                    LuaCallbackBoundary.Throw("xlua.access: property has no getter " + memberName);
+                }
+
+                if (!getter.IsStatic && obj == null)
+                {
+                    LuaCallbackBoundary.Throw("xlua.access: instance target required for property " + memberName);
+                }
+
+                object val = getter.Invoke(getter.IsStatic ? null : obj, null);
                 TypedMarshal.PushObject(L, val, prop.PropertyType);
                 return 1;
             }
@@ -785,29 +828,95 @@ namespace ZLua.Lvm
             return 1;
         }
 
+        private static bool TryParseStrictUInt64(string text, out ulong value)
+        {
+            value = 0;
+            if (text == null)
+            {
+                return false;
+            }
+
+            string s = text.Trim();
+            if (s.Length == 0 || s[0] == '-')
+            {
+                return false;
+            }
+
+            if (s[0] == '+')
+            {
+                s = s.Substring(1);
+                if (s.Length == 0)
+                {
+                    return false;
+                }
+            }
+
+            if (s.StartsWith("0x", StringComparison.OrdinalIgnoreCase))
+            {
+                return ulong.TryParse(s.Substring(2), NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out value);
+            }
+
+            return ulong.TryParse(s, NumberStyles.None, CultureInfo.InvariantCulture, out value);
+        }
+
         private static ulong ReadUInt64Arg(IntPtr L, int index)
         {
             LuaDataType t = LuaDll.lua_type(L, index);
+            if (t == LuaDataType.UserData && ObjectRegistry.TryGetObject(L, index, out object udObj))
+            {
+                if (udObj is XLua.RawObject raw)
+                {
+                    udObj = raw.Target;
+                }
+
+                if (udObj is ulong u64)
+                {
+                    return u64;
+                }
+
+                if (udObj is long i64)
+                {
+                    return unchecked((ulong)i64);
+                }
+            }
+
             if (t == LuaDataType.Number)
             {
+#if !(ZLUA_USE_LUAJIT || ZLUA_LUAJIT_2_0 || ZLUA_LUAJIT_2_1 || ZLUA_LUA_5_1 || ZLUA_LUA_5_2)
                 if (LuaDll.lua_isinteger(L, index) != 0)
                 {
                     return unchecked((ulong)LuaDll.lua_tointeger(L, index));
                 }
+#endif
+                double dv = LuaDll.lua_tonumber(L, index);
+                if (double.IsNaN(dv) || double.IsInfinity(dv))
+                {
+                    LuaCallbackBoundary.Throw($"uint64: non-finite number at arg #{index}");
+                }
 
-                return unchecked((ulong)(long)LuaDll.lua_tonumber(L, index));
+                if (dv >= 0.0 && dv < 18446744073709551616.0)
+                {
+                    return (ulong)dv;
+                }
+
+                if (dv < 0.0 && dv >= -9223372036854775808.0)
+                {
+                    return unchecked((ulong)(long)dv);
+                }
+
+                LuaCallbackBoundary.Throw($"uint64: number out of range at arg #{index}");
             }
 
             if (t == LuaDataType.String)
             {
                 string s = LuaDllExtension.tostring(L, index);
-                if (ulong.TryParse(s, NumberStyles.Integer, CultureInfo.InvariantCulture, out ulong parsed))
+                if (TryParseStrictUInt64(s, out ulong parsed))
                 {
                     return parsed;
                 }
             }
 
-            LuaCallbackBoundary.Throw($"uint64: expected integer at arg #{index}");
+            LuaCallbackBoundary.Throw($"uint64: expected integer or numeric string at arg #{index}");
             return 0;
         }
 
@@ -839,7 +948,7 @@ namespace ZLua.Lvm
                 LuaCallbackBoundary.Throw("div by zero");
             }
 
-            LuaDll.lua_pushinteger(L, unchecked((long)(lhs / rhs)));
+            PrimitiveMarshal.PushUInt64(L, lhs / rhs);
             return 1;
         }
 
@@ -853,31 +962,20 @@ namespace ZLua.Lvm
                 LuaCallbackBoundary.Throw("div by zero");
             }
 
-            LuaDll.lua_pushinteger(L, unchecked((long)(lhs % rhs)));
+            PrimitiveMarshal.PushUInt64(L, lhs % rhs);
             return 1;
         }
 
         [MonoLuaCallback(typeof(LuaCSFunction))]
         private static int UInt64Parse(IntPtr L)
         {
-            string s = LuaDllExtension.CheckString(L, 1)?.Trim();
-            if (string.IsNullOrEmpty(s))
+            string s = LuaDllExtension.CheckString(L, 1);
+            if (!TryParseStrictUInt64(s, out ulong value))
             {
-                LuaDll.lua_pushinteger(L, 0);
-                return 1;
+                LuaCallbackBoundary.Throw($"uint64.parse: invalid uint64 string '{s ?? string.Empty}'");
             }
 
-            ulong value;
-            if (s.StartsWith("0x", StringComparison.OrdinalIgnoreCase))
-            {
-                value = ulong.Parse(s.Substring(2), NumberStyles.HexNumber, CultureInfo.InvariantCulture);
-            }
-            else
-            {
-                value = ulong.Parse(s, NumberStyles.Integer, CultureInfo.InvariantCulture);
-            }
-
-            LuaDll.lua_pushinteger(L, unchecked((long)value));
+            PrimitiveMarshal.PushUInt64(L, value);
             return 1;
         }
     }
