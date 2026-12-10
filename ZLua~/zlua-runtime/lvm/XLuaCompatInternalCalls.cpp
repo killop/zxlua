@@ -161,6 +161,33 @@ static Il2CppObject* PopUntypedManaged(lua_State* L, int idx)
     }
 }
 
+struct LuaSingleRefGuard
+{
+    lua_State* L;
+    int ref;
+    LuaSingleRefGuard(lua_State* state, int r) : L(state), ref(r) {}
+    ~LuaSingleRefGuard()
+    {
+        if (ref > 0)
+            luaL_unref(L, LUA_REGISTRYINDEX, ref);
+    }
+    int Release()
+    {
+        const int r = ref;
+        ref = LUA_NOREF;
+        return r;
+    }
+};
+
+static Il2CppObject* CreateXLuaWrapperSafe(lua_State* L, int idx, Il2CppObject* (*factory)(int32_t))
+{
+    LuaSingleRefGuard refGuard(L, LuaUtil::ToLuaRef(L, idx));
+    Il2CppObject* obj = factory(refGuard.ref);
+    if (obj != nullptr)
+        refGuard.Release();
+    return obj;
+}
+
 static Il2CppObject* PopTypedManaged(lua_State* L, int idx, Il2CppClass* targetKlass)
 {
     const int luaType = lua_type(L, idx);
@@ -176,21 +203,21 @@ static Il2CppObject* PopTypedManaged(lua_State* L, int idx, Il2CppClass* targetK
     {
         if (luaType != LUA_TTABLE)
             return nullptr;
-        return MetadataUtil::CreateXLuaTable(LuaUtil::ToLuaRef(L, idx));
+        return CreateXLuaWrapperSafe(L, idx, MetadataUtil::CreateXLuaTable);
     }
 
     if (targetKlass == MetadataUtil::GetXLuaFunctionClass())
     {
         if (luaType != LUA_TFUNCTION)
             return nullptr;
-        return MetadataUtil::CreateXLuaFunction(LuaUtil::ToLuaRef(L, idx));
+        return CreateXLuaWrapperSafe(L, idx, MetadataUtil::CreateXLuaFunction);
     }
 
     if (targetKlass == MetadataUtil::GetXLuaUserDataClass())
     {
         if (luaType != LUA_TUSERDATA)
             return nullptr;
-        return MetadataUtil::CreateXLuaUserData(LuaUtil::ToLuaRef(L, idx));
+        return CreateXLuaWrapperSafe(L, idx, MetadataUtil::CreateXLuaUserData);
     }
 
     if (targetKlass == MetadataUtil::GetByteArrayClass() && luaType == LUA_TSTRING)
@@ -219,7 +246,7 @@ static Il2CppObject* PopTypedManaged(lua_State* L, int idx, Il2CppClass* targetK
     if (luaType == LUA_TTABLE && targetKlass->rank == 0 && targetKlass != MetadataUtil::GetXLuaBaseClass())
     {
         // Delegate Dictionary<,> / List<> / POCO class conversion to managed XLua.LuaTable.CastToType(Type).
-        Il2CppObject* tblObj = MetadataUtil::CreateXLuaTable(LuaUtil::ToLuaRef(L, idx));
+        Il2CppObject* tblObj = CreateXLuaWrapperSafe(L, idx, MetadataUtil::CreateXLuaTable);
         if (tblObj != nullptr)
         {
             static const MethodInfo* s_castToTypeMethod = nullptr;
@@ -251,40 +278,68 @@ static Il2CppObject* PopTypedManaged(lua_State* L, int idx, Il2CppClass* targetK
     return ObjectMarshal::Pop(L, idx, targetKlass);
 }
 
-static bool TryPopKeyManaged(lua_State* L, int idx, Il2CppClass* keyKlass, Il2CppObject** outObj)
+static bool TryPopEntryManaged(lua_State* L, int idx, Il2CppClass* entryKlass, Il2CppObject** outObj)
 {
     *outObj = nullptr;
     const int luaType = lua_type(L, idx);
-    if (keyKlass == nullptr || keyKlass == il2cpp_defaults.object_class)
+    if (entryKlass == nullptr || entryKlass == il2cpp_defaults.object_class)
     {
         *outObj = PopUntypedManaged(L, idx);
         return true;
     }
-    if (keyKlass == il2cpp_defaults.string_class)
+    if (entryKlass == il2cpp_defaults.string_class)
     {
         if (luaType != LUA_TSTRING)
             return false;
         *outObj = reinterpret_cast<Il2CppObject*>(StringMarshal::Pop(L, idx));
         return true;
     }
-    if (keyKlass == il2cpp_defaults.boolean_class)
+    if (entryKlass == il2cpp_defaults.boolean_class)
     {
         if (luaType != LUA_TBOOLEAN)
             return false;
         bool b = lua_toboolean(L, idx) != 0;
-        *outObj = il2cpp::vm::Object::Box(keyKlass, &b);
+        *outObj = il2cpp::vm::Object::Box(entryKlass, &b);
         return true;
     }
-    if (MetadataUtil::IsValueTypeClass(keyKlass) && keyKlass->byval_arg.type != IL2CPP_TYPE_VALUETYPE && keyKlass->byval_arg.type != IL2CPP_TYPE_GENERICINST)
+    if (entryKlass == MetadataUtil::GetXLuaTableClass())
+    {
+        if (luaType != LUA_TTABLE)
+            return false;
+        *outObj = CreateXLuaWrapperSafe(L, idx, MetadataUtil::CreateXLuaTable);
+        return *outObj != nullptr;
+    }
+    if (entryKlass == MetadataUtil::GetXLuaFunctionClass())
+    {
+        if (luaType != LUA_TFUNCTION)
+            return false;
+        *outObj = CreateXLuaWrapperSafe(L, idx, MetadataUtil::CreateXLuaFunction);
+        return *outObj != nullptr;
+    }
+    if (entryKlass == MetadataUtil::GetXLuaUserDataClass())
+    {
+        if (luaType != LUA_TUSERDATA)
+            return false;
+        *outObj = CreateXLuaWrapperSafe(L, idx, MetadataUtil::CreateXLuaUserData);
+        return *outObj != nullptr;
+    }
+    if (MetadataUtil::IsValueTypeClass(entryKlass) && entryKlass->byval_arg.type != IL2CPP_TYPE_VALUETYPE && entryKlass->byval_arg.type != IL2CPP_TYPE_GENERICINST)
     {
         if (luaType != LUA_TNUMBER)
             return false;
-        *outObj = PopTypedManaged(L, idx, keyKlass);
-        return true;
+        try
+        {
+            *outObj = PopTypedManaged(L, idx, entryKlass);
+            return *outObj != nullptr;
+        }
+        catch (...)
+        {
+            return false;
+        }
     }
     try
     {
-        *outObj = PopTypedManaged(L, idx, keyKlass);
+        *outObj = PopTypedManaged(L, idx, entryKlass);
         return *outObj != nullptr;
     }
     catch (...)
@@ -462,13 +517,93 @@ static int32_t LuaIl2CppAppDomain_RefHashCodeInternal(int32_t luaRef)
     return static_cast<int32_t>(p ^ (p >> 32));
 }
 
+static int ProtectedGetTableTrampoline(lua_State* L)
+{
+    lua_gettable(L, 1);
+    return 1;
+}
+
+static int ProtectedSetTableTrampoline(lua_State* L)
+{
+    lua_settable(L, 1);
+    return 0;
+}
+
+// Expects [tbl, key] on stack top; replaces key with tbl[key].
+static void ProtectedTableGet(lua_State* L)
+{
+    if (lua_istable(L, -2))
+    {
+        if (lua_getmetatable(L, -2) == 0)
+        {
+            lua_rawget(L, -2);
+            return;
+        }
+        lua_pop(L, 1);
+    }
+
+    const int keyIdx = lua_gettop(L);
+    const int tblIdx = keyIdx - 1;
+    lua_pushcfunction(L, ProtectedGetTableTrampoline);
+    lua_pushvalue(L, tblIdx);
+    lua_pushvalue(L, keyIdx);
+    if (ProtectedLuaCall(L, 2, 1, 0) != LUA_OK)
+    {
+        const std::string err = LuaUtil::FormatErrorObject(L, -1);
+        lua_pop(L, 2); // err + key
+        LuaException::Throw(err);
+    }
+    lua_remove(L, keyIdx);
+}
+
+// Expects [tbl, key, val] on stack top; pops key and val, leaving tbl on top.
+static void ProtectedTableSet(lua_State* L)
+{
+    const int keyType = lua_type(L, -2);
+    if (keyType == LUA_TNIL)
+    {
+        lua_pop(L, 2);
+        il2cpp::vm::Exception::Raise(il2cpp::vm::Exception::GetArgumentNullException("key"));
+    }
+    if (keyType == LUA_TNUMBER && std::isnan(lua_tonumber(L, -2)))
+    {
+        lua_pop(L, 2);
+        il2cpp::vm::Exception::Raise(il2cpp::vm::Exception::GetArgumentException("key", "Lua table key cannot be NaN."));
+    }
+
+    if (lua_istable(L, -3))
+    {
+        if (lua_getmetatable(L, -3) == 0)
+        {
+            lua_rawset(L, -3);
+            return;
+        }
+        lua_pop(L, 1);
+    }
+
+    const int valIdx = lua_gettop(L);
+    const int keyIdx = valIdx - 1;
+    const int tblIdx = valIdx - 2;
+    lua_pushcfunction(L, ProtectedSetTableTrampoline);
+    lua_pushvalue(L, tblIdx);
+    lua_pushvalue(L, keyIdx);
+    lua_pushvalue(L, valIdx);
+    if (ProtectedLuaCall(L, 3, 0, 0) != LUA_OK)
+    {
+        const std::string err = LuaUtil::FormatErrorObject(L, -1);
+        lua_pop(L, 3); // err + val + key
+        LuaException::Throw(err);
+    }
+    lua_pop(L, 2); // val + key
+}
+
 static Il2CppObject* LuaIl2CppAppDomain_TableGetInternal(int32_t tableRef, Il2CppObject* key, Il2CppReflectionType* valueType, bool* found)
 {
     lua_State* L = RequireActiveState();
     LuaStackGuard guard(L);
     lua_rawgeti(L, LUA_REGISTRYINDEX, tableRef);
     PushManagedAny(L, key);
-    lua_gettable(L, -2);
+    ProtectedTableGet(L);
     if (lua_isnil(L, -1))
     {
         *found = false;
@@ -486,12 +621,18 @@ static void LuaIl2CppAppDomain_TableSetInternal(int32_t tableRef, Il2CppObject* 
     lua_rawgeti(L, LUA_REGISTRYINDEX, tableRef);
     PushManagedAny(L, key);
     PushManagedAny(L, value);
-    lua_settable(L, -3);
+    ProtectedTableSet(L);
 }
 
-static void PushTableAndGetFieldByIl2CppString(lua_State* L, int32_t tableRef, Il2CppString* key)
+// Raw-only fast lookup (never invokes __index, avoiding double __index on fallback).
+static void PushTableAndRawGetFieldByIl2CppString(lua_State* L, int32_t tableRef, Il2CppString* key)
 {
     lua_rawgeti(L, LUA_REGISTRYINDEX, tableRef);
+    if (key == nullptr)
+    {
+        lua_pushnil(L);
+        return;
+    }
     const Il2CppChar* chars = il2cpp::utils::StringUtils::GetChars(key);
     const int32_t len = il2cpp::utils::StringUtils::GetLength(key);
     if (len < 128)
@@ -507,13 +648,13 @@ static void PushTableAndGetFieldByIl2CppString(lua_State* L, int32_t tableRef, I
         }
         if (i == len)
         {
-            buf[len] = '\0';
-            lua_getfield(L, -1, buf);
+            lua_pushlstring(L, buf, static_cast<size_t>(len));
+            lua_rawget(L, -2);
             return;
         }
     }
     StringMarshal::Push(L, key);
-    lua_gettable(L, -2);
+    lua_rawget(L, -2);
 }
 
 static bool TryWriteAsciiKey(Il2CppString* key, char* buf, int32_t cap, size_t* outLen = nullptr)
@@ -537,23 +678,27 @@ static bool TryWriteAsciiKey(Il2CppString* key, char* buf, int32_t cap, size_t* 
     return true;
 }
 
+static constexpr int32_t kFastTblKeyBufCap = 41; // LUAI_MAXSHORTLEN (40) + NUL
+
 static bool LuaIl2CppAppDomain_TableTryGetIntByStringInternal(int32_t tableRef, Il2CppString* key, int32_t* value)
 {
     lua_State* L = RequireActiveState();
 #if defined(ZLUA_FASTMT_V3)
-    char fastBuf[128];
+    char fastBuf[kFastTblKeyBufCap];
     size_t fastLen = 0;
-    if (ZLUA_LIKELY(TryWriteAsciiKey(key, fastBuf, 128, &fastLen)))
+    if (ZLUA_LIKELY(TryWriteAsciiKey(key, fastBuf, kFastTblKeyBufCap, &fastLen)))
     {
         const int rc = zlua_fast_tbl_get_i32(L, tableRef, fastBuf, fastLen, value);
-        if (ZLUA_LIKELY(rc >= 0))
+        if (ZLUA_LIKELY(rc > 0))
+            return true;
+        if (rc == 0)
         {
-            if (rc == 0) *value = 0;
-            return rc != 0;
+            *value = 0;
+            return false;
         }
     }
 #endif
-    PushTableAndGetFieldByIl2CppString(L, tableRef, key);
+    PushTableAndRawGetFieldByIl2CppString(L, tableRef, key);
 #if defined(ZLUA_FASTMT_V2)
     int32_t fastVal;
     if (ZLUA_LIKELY(zlua_fast_pop_i32(L, -1, &fastVal)))
@@ -578,7 +723,7 @@ static bool LuaIl2CppAppDomain_TableTryGetIntByStringInternal(int32_t tableRef, 
         else
         {
             const double dv = lua_tonumber(L, -1);
-            if (dv >= static_cast<double>(INT32_MIN) && dv <= static_cast<double>(INT32_MAX))
+            if (std::isfinite(dv) && dv >= static_cast<double>(INT32_MIN) && dv <= static_cast<double>(INT32_MAX))
             {
                 *value = static_cast<int32_t>(dv);
                 lua_pop(L, 2);
@@ -595,19 +740,21 @@ static bool LuaIl2CppAppDomain_TableTryGetLongByStringInternal(int32_t tableRef,
 {
     lua_State* L = RequireActiveState();
 #if defined(ZLUA_FASTMT_V3)
-    char fastBuf[128];
+    char fastBuf[kFastTblKeyBufCap];
     size_t fastLen = 0;
-    if (ZLUA_LIKELY(TryWriteAsciiKey(key, fastBuf, 128, &fastLen)))
+    if (ZLUA_LIKELY(TryWriteAsciiKey(key, fastBuf, kFastTblKeyBufCap, &fastLen)))
     {
         const int rc = zlua_fast_tbl_get_i64(L, tableRef, fastBuf, fastLen, value);
-        if (ZLUA_LIKELY(rc >= 0))
+        if (ZLUA_LIKELY(rc > 0))
+            return true;
+        if (rc == 0)
         {
-            if (rc == 0) *value = 0;
-            return rc != 0;
+            *value = 0;
+            return false;
         }
     }
 #endif
-    PushTableAndGetFieldByIl2CppString(L, tableRef, key);
+    PushTableAndRawGetFieldByIl2CppString(L, tableRef, key);
 #if defined(ZLUA_FASTMT_V2)
     int64_t fastVal;
     if (ZLUA_LIKELY(zlua_fast_pop_i64(L, -1, &fastVal)))
@@ -619,9 +766,19 @@ static bool LuaIl2CppAppDomain_TableTryGetLongByStringInternal(int32_t tableRef,
 #endif
     if (lua_type(L, -1) == LUA_TNUMBER)
     {
-        *value = lua_isinteger(L, -1) ? zlua_to_int64(L, -1) : static_cast<int64_t>(lua_tonumber(L, -1));
-        lua_pop(L, 2);
-        return true;
+        if (lua_isinteger(L, -1))
+        {
+            *value = zlua_to_int64(L, -1);
+            lua_pop(L, 2);
+            return true;
+        }
+        const double dv = lua_tonumber(L, -1);
+        if (std::isfinite(dv) && dv >= -9223372036854775808.0 && dv < 9223372036854775808.0)
+        {
+            *value = static_cast<int64_t>(dv);
+            lua_pop(L, 2);
+            return true;
+        }
     }
     lua_pop(L, 2);
     *value = 0;
@@ -632,20 +789,25 @@ static bool LuaIl2CppAppDomain_TableTryGetFloatByStringInternal(int32_t tableRef
 {
     lua_State* L = RequireActiveState();
 #if defined(ZLUA_FASTMT_V3)
-    char fastBuf[128];
+    char fastBuf[kFastTblKeyBufCap];
     size_t fastLen = 0;
-    if (ZLUA_LIKELY(TryWriteAsciiKey(key, fastBuf, 128, &fastLen)))
+    if (ZLUA_LIKELY(TryWriteAsciiKey(key, fastBuf, kFastTblKeyBufCap, &fastLen)))
     {
         double fastVal;
         const int rc = zlua_fast_tbl_get_f64(L, tableRef, fastBuf, fastLen, &fastVal);
-        if (ZLUA_LIKELY(rc >= 0))
+        if (ZLUA_LIKELY(rc > 0))
         {
-            *value = rc != 0 ? static_cast<float>(fastVal) : 0.0f;
-            return rc != 0;
+            *value = static_cast<float>(fastVal);
+            return true;
+        }
+        if (rc == 0)
+        {
+            *value = 0.0f;
+            return false;
         }
     }
 #endif
-    PushTableAndGetFieldByIl2CppString(L, tableRef, key);
+    PushTableAndRawGetFieldByIl2CppString(L, tableRef, key);
 #if defined(ZLUA_FASTMT_V2)
     double fastVal;
     if (ZLUA_LIKELY(zlua_fast_pop_f64(L, -1, &fastVal)))
@@ -670,19 +832,21 @@ static bool LuaIl2CppAppDomain_TableTryGetDoubleByStringInternal(int32_t tableRe
 {
     lua_State* L = RequireActiveState();
 #if defined(ZLUA_FASTMT_V3)
-    char fastBuf[128];
+    char fastBuf[kFastTblKeyBufCap];
     size_t fastLen = 0;
-    if (ZLUA_LIKELY(TryWriteAsciiKey(key, fastBuf, 128, &fastLen)))
+    if (ZLUA_LIKELY(TryWriteAsciiKey(key, fastBuf, kFastTblKeyBufCap, &fastLen)))
     {
         const int rc = zlua_fast_tbl_get_f64(L, tableRef, fastBuf, fastLen, value);
-        if (ZLUA_LIKELY(rc >= 0))
+        if (ZLUA_LIKELY(rc > 0))
+            return true;
+        if (rc == 0)
         {
-            if (rc == 0) *value = 0.0;
-            return rc != 0;
+            *value = 0.0;
+            return false;
         }
     }
 #endif
-    PushTableAndGetFieldByIl2CppString(L, tableRef, key);
+    PushTableAndRawGetFieldByIl2CppString(L, tableRef, key);
 #if defined(ZLUA_FASTMT_V2)
     double fastVal;
     if (ZLUA_LIKELY(zlua_fast_pop_f64(L, -1, &fastVal)))
@@ -707,20 +871,25 @@ static bool LuaIl2CppAppDomain_TableTryGetBoolByStringInternal(int32_t tableRef,
 {
     lua_State* L = RequireActiveState();
 #if defined(ZLUA_FASTMT_V3)
-    char fastBuf[128];
+    char fastBuf[kFastTblKeyBufCap];
     size_t fastLen = 0;
-    if (ZLUA_LIKELY(TryWriteAsciiKey(key, fastBuf, 128, &fastLen)))
+    if (ZLUA_LIKELY(TryWriteAsciiKey(key, fastBuf, kFastTblKeyBufCap, &fastLen)))
     {
         int fastVal;
         const int rc = zlua_fast_tbl_get_bool(L, tableRef, fastBuf, fastLen, &fastVal);
-        if (ZLUA_LIKELY(rc >= 0))
+        if (ZLUA_LIKELY(rc > 0))
         {
-            *value = rc != 0 && fastVal != 0;
-            return rc != 0;
+            *value = fastVal != 0;
+            return true;
+        }
+        if (rc == 0)
+        {
+            *value = false;
+            return false;
         }
     }
 #endif
-    PushTableAndGetFieldByIl2CppString(L, tableRef, key);
+    PushTableAndRawGetFieldByIl2CppString(L, tableRef, key);
     if (lua_type(L, -1) == LUA_TBOOLEAN)
     {
         *value = lua_toboolean(L, -1) != 0;
@@ -736,7 +905,7 @@ static bool LuaIl2CppAppDomain_TableTryGetStringByStringInternal(int32_t tableRe
 {
     lua_State* L = RequireActiveState();
     LuaStackGuard guard(L);
-    PushTableAndGetFieldByIl2CppString(L, tableRef, key);
+    PushTableAndRawGetFieldByIl2CppString(L, tableRef, key);
     const int vt = lua_type(L, -1);
     if (vt == LUA_TSTRING)
     {
@@ -746,8 +915,12 @@ static bool LuaIl2CppAppDomain_TableTryGetStringByStringInternal(int32_t tableRe
     }
     if (vt == LUA_TNIL)
     {
-        il2cpp::gc::WriteBarrier::GenericStoreNull(value);
-        return true;
+        if (lua_getmetatable(L, -2) == 0)
+        {
+            il2cpp::gc::WriteBarrier::GenericStoreNull(value);
+            return true;
+        }
+        lua_pop(L, 1);
     }
     il2cpp::gc::WriteBarrier::GenericStoreNull(value);
     return false;
@@ -756,144 +929,121 @@ static bool LuaIl2CppAppDomain_TableTryGetStringByStringInternal(int32_t tableRe
 static void LuaIl2CppAppDomain_TableSetIntByStringInternal(int32_t tableRef, Il2CppString* key, int32_t value)
 {
     lua_State* L = RequireActiveState();
-    char buf[128];
-    size_t len = 0;
-    if (ZLUA_LIKELY(TryWriteAsciiKey(key, buf, 128, &len)))
-    {
+    if (key == nullptr)
+        il2cpp::vm::Exception::Raise(il2cpp::vm::Exception::GetArgumentNullException("key"));
 #if defined(ZLUA_FASTMT_V3)
-        if (ZLUA_LIKELY(zlua_fast_tbl_set_i32(L, tableRef, buf, len, value)))
+    char fastBuf[kFastTblKeyBufCap];
+    size_t fastLen = 0;
+    if (ZLUA_LIKELY(TryWriteAsciiKey(key, fastBuf, kFastTblKeyBufCap, &fastLen)))
+    {
+        if (ZLUA_LIKELY(zlua_fast_tbl_set_i32(L, tableRef, fastBuf, fastLen, value)))
             return;
-#endif
-        lua_rawgeti(L, LUA_REGISTRYINDEX, tableRef);
-        lua_pushinteger(L, value);
-        lua_setfield(L, -2, buf);
-        lua_pop(L, 1);
-        return;
     }
+#endif
+    LuaStackGuard guard(L);
     lua_rawgeti(L, LUA_REGISTRYINDEX, tableRef);
     StringMarshal::Push(L, key);
     lua_pushinteger(L, value);
-    lua_settable(L, -3);
-    lua_pop(L, 1);
+    ProtectedTableSet(L);
 }
 
 static void LuaIl2CppAppDomain_TableSetLongByStringInternal(int32_t tableRef, Il2CppString* key, int64_t value)
 {
     lua_State* L = RequireActiveState();
-    char buf[128];
-    size_t len = 0;
-    if (ZLUA_LIKELY(TryWriteAsciiKey(key, buf, 128, &len)))
-    {
+    if (key == nullptr)
+        il2cpp::vm::Exception::Raise(il2cpp::vm::Exception::GetArgumentNullException("key"));
 #if defined(ZLUA_FASTMT_V3)
-        if (ZLUA_LIKELY(zlua_fast_tbl_set_i64(L, tableRef, buf, len, value)))
+    char fastBuf[kFastTblKeyBufCap];
+    size_t fastLen = 0;
+    if (ZLUA_LIKELY(TryWriteAsciiKey(key, fastBuf, kFastTblKeyBufCap, &fastLen)))
+    {
+        if (ZLUA_LIKELY(zlua_fast_tbl_set_i64(L, tableRef, fastBuf, fastLen, value)))
             return;
-#endif
-        lua_rawgeti(L, LUA_REGISTRYINDEX, tableRef);
-        PrimitiveMarshal::PushInt64(L, value);
-        lua_setfield(L, -2, buf);
-        lua_pop(L, 1);
-        return;
     }
+#endif
+    LuaStackGuard guard(L);
     lua_rawgeti(L, LUA_REGISTRYINDEX, tableRef);
     StringMarshal::Push(L, key);
     PrimitiveMarshal::PushInt64(L, value);
-    lua_settable(L, -3);
-    lua_pop(L, 1);
+    ProtectedTableSet(L);
 }
 
 static void LuaIl2CppAppDomain_TableSetFloatByStringInternal(int32_t tableRef, Il2CppString* key, float value)
 {
     lua_State* L = RequireActiveState();
-    char buf[128];
-    size_t len = 0;
-    if (ZLUA_LIKELY(TryWriteAsciiKey(key, buf, 128, &len)))
-    {
+    if (key == nullptr)
+        il2cpp::vm::Exception::Raise(il2cpp::vm::Exception::GetArgumentNullException("key"));
 #if defined(ZLUA_FASTMT_V3)
-        if (ZLUA_LIKELY(zlua_fast_tbl_set_f64(L, tableRef, buf, len, static_cast<double>(value))))
+    char fastBuf[kFastTblKeyBufCap];
+    size_t fastLen = 0;
+    if (ZLUA_LIKELY(TryWriteAsciiKey(key, fastBuf, kFastTblKeyBufCap, &fastLen)))
+    {
+        if (ZLUA_LIKELY(zlua_fast_tbl_set_f64(L, tableRef, fastBuf, fastLen, static_cast<double>(value))))
             return;
-#endif
-        lua_rawgeti(L, LUA_REGISTRYINDEX, tableRef);
-        lua_pushnumber(L, value);
-        lua_setfield(L, -2, buf);
-        lua_pop(L, 1);
-        return;
     }
+#endif
+    LuaStackGuard guard(L);
     lua_rawgeti(L, LUA_REGISTRYINDEX, tableRef);
     StringMarshal::Push(L, key);
     lua_pushnumber(L, value);
-    lua_settable(L, -3);
-    lua_pop(L, 1);
+    ProtectedTableSet(L);
 }
 
 static void LuaIl2CppAppDomain_TableSetDoubleByStringInternal(int32_t tableRef, Il2CppString* key, double value)
 {
     lua_State* L = RequireActiveState();
-    char buf[128];
-    size_t len = 0;
-    if (ZLUA_LIKELY(TryWriteAsciiKey(key, buf, 128, &len)))
-    {
+    if (key == nullptr)
+        il2cpp::vm::Exception::Raise(il2cpp::vm::Exception::GetArgumentNullException("key"));
 #if defined(ZLUA_FASTMT_V3)
-        if (ZLUA_LIKELY(zlua_fast_tbl_set_f64(L, tableRef, buf, len, value)))
+    char fastBuf[kFastTblKeyBufCap];
+    size_t fastLen = 0;
+    if (ZLUA_LIKELY(TryWriteAsciiKey(key, fastBuf, kFastTblKeyBufCap, &fastLen)))
+    {
+        if (ZLUA_LIKELY(zlua_fast_tbl_set_f64(L, tableRef, fastBuf, fastLen, value)))
             return;
-#endif
-        lua_rawgeti(L, LUA_REGISTRYINDEX, tableRef);
-        lua_pushnumber(L, value);
-        lua_setfield(L, -2, buf);
-        lua_pop(L, 1);
-        return;
     }
+#endif
+    LuaStackGuard guard(L);
     lua_rawgeti(L, LUA_REGISTRYINDEX, tableRef);
     StringMarshal::Push(L, key);
     lua_pushnumber(L, value);
-    lua_settable(L, -3);
-    lua_pop(L, 1);
+    ProtectedTableSet(L);
 }
 
 static void LuaIl2CppAppDomain_TableSetBoolByStringInternal(int32_t tableRef, Il2CppString* key, bool value)
 {
     lua_State* L = RequireActiveState();
-    char buf[128];
-    size_t len = 0;
-    if (ZLUA_LIKELY(TryWriteAsciiKey(key, buf, 128, &len)))
-    {
+    if (key == nullptr)
+        il2cpp::vm::Exception::Raise(il2cpp::vm::Exception::GetArgumentNullException("key"));
 #if defined(ZLUA_FASTMT_V3)
-        if (ZLUA_LIKELY(zlua_fast_tbl_set_bool(L, tableRef, buf, len, value ? 1 : 0)))
+    char fastBuf[kFastTblKeyBufCap];
+    size_t fastLen = 0;
+    if (ZLUA_LIKELY(TryWriteAsciiKey(key, fastBuf, kFastTblKeyBufCap, &fastLen)))
+    {
+        if (ZLUA_LIKELY(zlua_fast_tbl_set_bool(L, tableRef, fastBuf, fastLen, value ? 1 : 0)))
             return;
-#endif
-        lua_rawgeti(L, LUA_REGISTRYINDEX, tableRef);
-        lua_pushboolean(L, value ? 1 : 0);
-        lua_setfield(L, -2, buf);
-        lua_pop(L, 1);
-        return;
     }
+#endif
+    LuaStackGuard guard(L);
     lua_rawgeti(L, LUA_REGISTRYINDEX, tableRef);
     StringMarshal::Push(L, key);
     lua_pushboolean(L, value ? 1 : 0);
-    lua_settable(L, -3);
-    lua_pop(L, 1);
+    ProtectedTableSet(L);
 }
 
 static void LuaIl2CppAppDomain_TableSetStringByStringInternal(int32_t tableRef, Il2CppString* key, Il2CppString* value)
 {
     lua_State* L = RequireActiveState();
+    if (key == nullptr)
+        il2cpp::vm::Exception::Raise(il2cpp::vm::Exception::GetArgumentNullException("key"));
     LuaStackGuard guard(L);
     lua_rawgeti(L, LUA_REGISTRYINDEX, tableRef);
-    char buf[128];
-    if (TryWriteAsciiKey(key, buf, 128))
-    {
-        if (value == nullptr)
-            lua_pushnil(L);
-        else
-            StringMarshal::Push(L, value);
-        lua_setfield(L, -2, buf);
-        return;
-    }
     StringMarshal::Push(L, key);
     if (value == nullptr)
         lua_pushnil(L);
     else
         StringMarshal::Push(L, value);
-    lua_settable(L, -3);
+    ProtectedTableSet(L);
 }
 
 static bool LuaIl2CppAppDomain_TableTryGetIntByIntInternal(int32_t tableRef, int32_t key, int32_t* value)
@@ -902,7 +1052,7 @@ static bool LuaIl2CppAppDomain_TableTryGetIntByIntInternal(int32_t tableRef, int
     LuaStackGuard guard(L);
     lua_rawgeti(L, LUA_REGISTRYINDEX, tableRef);
     lua_pushinteger(L, key);
-    lua_gettable(L, -2);
+    lua_rawget(L, -2);
     if (lua_type(L, -1) == LUA_TNUMBER)
     {
         if (lua_isinteger(L, -1))
@@ -917,7 +1067,7 @@ static bool LuaIl2CppAppDomain_TableTryGetIntByIntInternal(int32_t tableRef, int
         else
         {
             const double dv = lua_tonumber(L, -1);
-            if (dv >= static_cast<double>(INT32_MIN) && dv <= static_cast<double>(INT32_MAX))
+            if (std::isfinite(dv) && dv >= static_cast<double>(INT32_MIN) && dv <= static_cast<double>(INT32_MAX))
             {
                 *value = static_cast<int32_t>(dv);
                 return true;
@@ -934,7 +1084,7 @@ static bool LuaIl2CppAppDomain_TableTryGetDoubleByIntInternal(int32_t tableRef, 
     LuaStackGuard guard(L);
     lua_rawgeti(L, LUA_REGISTRYINDEX, tableRef);
     lua_pushinteger(L, key);
-    lua_gettable(L, -2);
+    lua_rawget(L, -2);
     if (lua_type(L, -1) == LUA_TNUMBER)
     {
         *value = lua_tonumber(L, -1);
@@ -950,7 +1100,7 @@ static bool LuaIl2CppAppDomain_TableTryGetStringByIntInternal(int32_t tableRef, 
     LuaStackGuard guard(L);
     lua_rawgeti(L, LUA_REGISTRYINDEX, tableRef);
     lua_pushinteger(L, key);
-    lua_gettable(L, -2);
+    lua_rawget(L, -2);
     const int vt = lua_type(L, -1);
     if (vt == LUA_TSTRING)
     {
@@ -960,8 +1110,12 @@ static bool LuaIl2CppAppDomain_TableTryGetStringByIntInternal(int32_t tableRef, 
     }
     if (vt == LUA_TNIL)
     {
-        il2cpp::gc::WriteBarrier::GenericStoreNull(value);
-        return true;
+        if (lua_getmetatable(L, -2) == 0)
+        {
+            il2cpp::gc::WriteBarrier::GenericStoreNull(value);
+            return true;
+        }
+        lua_pop(L, 1);
     }
     il2cpp::gc::WriteBarrier::GenericStoreNull(value);
     return false;
@@ -974,7 +1128,7 @@ static void LuaIl2CppAppDomain_TableSetIntByIntInternal(int32_t tableRef, int32_
     lua_rawgeti(L, LUA_REGISTRYINDEX, tableRef);
     lua_pushinteger(L, key);
     lua_pushinteger(L, value);
-    lua_settable(L, -3);
+    ProtectedTableSet(L);
 }
 
 static void LuaIl2CppAppDomain_TableSetDoubleByIntInternal(int32_t tableRef, int32_t key, double value)
@@ -984,7 +1138,7 @@ static void LuaIl2CppAppDomain_TableSetDoubleByIntInternal(int32_t tableRef, int
     lua_rawgeti(L, LUA_REGISTRYINDEX, tableRef);
     lua_pushinteger(L, key);
     lua_pushnumber(L, value);
-    lua_settable(L, -3);
+    ProtectedTableSet(L);
 }
 
 static void LuaIl2CppAppDomain_TableSetStringByIntInternal(int32_t tableRef, int32_t key, Il2CppString* value)
@@ -997,7 +1151,7 @@ static void LuaIl2CppAppDomain_TableSetStringByIntInternal(int32_t tableRef, int
         lua_pushnil(L);
     else
         StringMarshal::Push(L, value);
-    lua_settable(L, -3);
+    ProtectedTableSet(L);
 }
 
 static bool LuaIl2CppAppDomain_TableContainsKeyInternal(int32_t tableRef, Il2CppObject* key)
@@ -1006,7 +1160,7 @@ static bool LuaIl2CppAppDomain_TableContainsKeyInternal(int32_t tableRef, Il2Cpp
     LuaStackGuard guard(L);
     lua_rawgeti(L, LUA_REGISTRYINDEX, tableRef);
     PushManagedAny(L, key);
-    lua_gettable(L, -2);
+    ProtectedTableGet(L);
     return !lua_isnil(L, -1);
 }
 
@@ -1032,6 +1186,8 @@ static Il2CppObject* LuaIl2CppAppDomain_TableGetInPathInternal(int32_t tableRef,
 {
     lua_State* L = RequireActiveState();
     LuaStackGuard guard(L);
+    if (path == nullptr)
+        il2cpp::vm::Exception::Raise(il2cpp::vm::Exception::GetArgumentNullException("path"));
     std::string pathStr = ManagedStringToUtf8(path);
     if (pathStr.empty())
     {
@@ -1043,13 +1199,14 @@ static Il2CppObject* LuaIl2CppAppDomain_TableGetInPathInternal(int32_t tableRef,
     std::vector<std::string> parts = SplitDotPath(pathStr);
     for (const std::string& part : parts)
     {
-        if (!lua_istable(L, -1))
+        const int curType = lua_type(L, -1);
+        if (curType != LUA_TTABLE && curType != LUA_TUSERDATA)
         {
             *found = false;
             return nullptr;
         }
         lua_pushlstring(L, part.c_str(), part.size());
-        lua_gettable(L, -2);
+        ProtectedTableGet(L);
         lua_remove(L, -2);
         if (lua_isnil(L, -1))
         {
@@ -1067,6 +1224,8 @@ static void LuaIl2CppAppDomain_TableSetInPathInternal(int32_t tableRef, Il2CppSt
 {
     lua_State* L = RequireActiveState();
     LuaStackGuard guard(L);
+    if (path == nullptr)
+        il2cpp::vm::Exception::Raise(il2cpp::vm::Exception::GetArgumentNullException("path"));
     std::string pathStr = ManagedStringToUtf8(path);
     if (pathStr.empty())
         il2cpp::vm::Exception::Raise(il2cpp::vm::Exception::GetArgumentException("path", "must be non-empty"));
@@ -1076,16 +1235,17 @@ static void LuaIl2CppAppDomain_TableSetInPathInternal(int32_t tableRef, Il2CppSt
     for (size_t i = 0; i + 1 < parts.size(); ++i)
     {
         lua_pushlstring(L, parts[i].c_str(), parts[i].size());
-        lua_gettable(L, -2);
-        if (!lua_istable(L, -1))
-            LuaException::ThrowFormat("SetInPath failed: '%s' in '%s' is not a table", parts[i].c_str(), pathStr.c_str());
+        ProtectedTableGet(L);
+        const int curType = lua_type(L, -1);
+        if (curType != LUA_TTABLE && curType != LUA_TUSERDATA)
+            LuaException::ThrowFormat("SetInPath failed: '%s' in '%s' is not indexable", parts[i].c_str(), pathStr.c_str());
         lua_remove(L, -2);
     }
 
     const std::string& leaf = parts.back();
     lua_pushlstring(L, leaf.c_str(), leaf.size());
     PushManagedAny(L, value);
-    lua_settable(L, -3);
+    ProtectedTableSet(L);
 }
 
 static int32_t LuaIl2CppAppDomain_TableLengthInternal(int32_t tableRef)
@@ -1127,6 +1287,21 @@ static Il2CppObject* LuaIl2CppAppDomain_TableCastInternal(int32_t tableRef, Il2C
     return nullptr;
 }
 
+struct LuaRefListGuard
+{
+    lua_State* L;
+    std::vector<int> refs;
+    explicit LuaRefListGuard(lua_State* state) : L(state) {}
+    ~LuaRefListGuard()
+    {
+        for (int r : refs)
+        {
+            if (r > 0)
+                luaL_unref(L, LUA_REGISTRYINDEX, r);
+        }
+    }
+};
+
 static Il2CppArray* LuaIl2CppAppDomain_TableGetKeysInternal(int32_t tableRef, Il2CppReflectionType* keyType)
 {
     lua_State* L = RequireActiveState();
@@ -1136,24 +1311,25 @@ static Il2CppArray* LuaIl2CppAppDomain_TableGetKeysInternal(int32_t tableRef, Il
     lua_rawgeti(L, LUA_REGISTRYINDEX, tableRef);
     const int tblIdx = lua_gettop(L);
 
-    // Collect count first? Use a std::vector of stack refs or copy to managed list; here count via pass 1 or push to temp array.
-    std::vector<int> keyRefs;
+    LuaRefListGuard keyRefs(L);
     lua_pushnil(L);
     while (lua_next(L, tblIdx) != 0)
     {
         lua_pop(L, 1); // pop value
         lua_pushvalue(L, -1); // dup key
-        keyRefs.push_back(luaL_ref(L, LUA_REGISTRYINDEX));
+        keyRefs.refs.push_back(luaL_ref(L, LUA_REGISTRYINDEX));
     }
 
-    Il2CppArray* tempArr = il2cpp::vm::Array::New(il2cpp_defaults.object_class, (il2cpp_array_size_t)keyRefs.size());
+    Il2CppArray* tempArr = il2cpp::vm::Array::New(il2cpp_defaults.object_class, (il2cpp_array_size_t)keyRefs.refs.size());
     il2cpp_array_size_t outCount = 0;
-    for (int r : keyRefs)
+    for (size_t i = 0; i < keyRefs.refs.size(); ++i)
     {
+        const int r = keyRefs.refs[i];
+        keyRefs.refs[i] = LUA_NOREF;
         lua_rawgeti(L, LUA_REGISTRYINDEX, r);
         luaL_unref(L, LUA_REGISTRYINDEX, r);
         Il2CppObject* k = nullptr;
-        if (TryPopKeyManaged(L, -1, keyKlass, &k))
+        if (TryPopEntryManaged(L, -1, keyKlass, &k))
         {
             il2cpp_array_setref(tempArr, outCount, k);
             outCount++;
@@ -1181,31 +1357,38 @@ static void LuaIl2CppAppDomain_TableGetEntriesInternal(int32_t tableRef, Il2CppR
     lua_rawgeti(L, LUA_REGISTRYINDEX, tableRef);
     const int tblIdx = lua_gettop(L);
 
-    std::vector<std::pair<int, int>> pairRefs;
+    LuaRefListGuard refGuard(L);
     lua_pushnil(L);
     while (lua_next(L, tblIdx) != 0)
     {
         int valRef = luaL_ref(L, LUA_REGISTRYINDEX); // pops value
+        refGuard.refs.push_back(valRef);
         lua_pushvalue(L, -1); // dup key
         int keyRef = luaL_ref(L, LUA_REGISTRYINDEX);
-        pairRefs.push_back({ keyRef, valRef });
+        refGuard.refs.push_back(keyRef);
     }
 
-    Il2CppArray* kArr = il2cpp::vm::Array::New(il2cpp_defaults.object_class, (il2cpp_array_size_t)pairRefs.size());
-    Il2CppArray* vArr = il2cpp::vm::Array::New(il2cpp_defaults.object_class, (il2cpp_array_size_t)pairRefs.size());
+    const size_t pairCount = refGuard.refs.size() / 2;
+    Il2CppArray* kArr = il2cpp::vm::Array::New(il2cpp_defaults.object_class, (il2cpp_array_size_t)pairCount);
+    Il2CppArray* vArr = il2cpp::vm::Array::New(il2cpp_defaults.object_class, (il2cpp_array_size_t)pairCount);
     il2cpp_array_size_t outCount = 0;
 
-    for (const auto& pr : pairRefs)
+    for (size_t i = 0; i < pairCount; ++i)
     {
-        lua_rawgeti(L, LUA_REGISTRYINDEX, pr.first);
-        lua_rawgeti(L, LUA_REGISTRYINDEX, pr.second);
-        luaL_unref(L, LUA_REGISTRYINDEX, pr.first);
-        luaL_unref(L, LUA_REGISTRYINDEX, pr.second);
+        const int valRef = refGuard.refs[i * 2];
+        const int keyRef = refGuard.refs[i * 2 + 1];
+        refGuard.refs[i * 2] = LUA_NOREF;
+        refGuard.refs[i * 2 + 1] = LUA_NOREF;
+
+        lua_rawgeti(L, LUA_REGISTRYINDEX, keyRef);
+        lua_rawgeti(L, LUA_REGISTRYINDEX, valRef);
+        luaL_unref(L, LUA_REGISTRYINDEX, keyRef);
+        luaL_unref(L, LUA_REGISTRYINDEX, valRef);
 
         Il2CppObject* k = nullptr;
-        if (TryPopKeyManaged(L, -2, keyKlass, &k))
+        Il2CppObject* v = nullptr;
+        if (TryPopEntryManaged(L, -2, keyKlass, &k) && TryPopEntryManaged(L, -1, valKlass, &v))
         {
-            Il2CppObject* v = PopTypedManaged(L, -1, valKlass);
             il2cpp_array_setref(kArr, outCount, k);
             il2cpp_array_setref(vArr, outCount, v);
             outCount++;

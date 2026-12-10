@@ -12,10 +12,130 @@ namespace ZLua.Lvm
     internal static class XLuaCompatRuntimeMono
     {
         private static readonly List<Delegate> s_pinnedBuiltinLoaders = new List<Delegate>();
+        private static int s_pgetRef = LuaConsts.LuaNoRef;
+        private static int s_psetRef = LuaConsts.LuaNoRef;
+        private static IntPtr s_helperState;
 
         internal static void Shutdown()
         {
             s_pinnedBuiltinLoaders.Clear();
+            s_pgetRef = LuaConsts.LuaNoRef;
+            s_psetRef = LuaConsts.LuaNoRef;
+            s_helperState = IntPtr.Zero;
+        }
+
+        private static void EnsureTableAccessHelpers(IntPtr L)
+        {
+            if (s_helperState == L && s_pgetRef > 0 && s_psetRef > 0)
+            {
+                return;
+            }
+
+            int oldTop = LuaDll.lua_gettop(L);
+            try
+            {
+                byte[] pgetCode = System.Text.Encoding.ASCII.GetBytes("return function(t, k) return t[k] end");
+                if (LuaDllExtension.loadbuffer(L, pgetCode, "=zlua_pget") == 0 && LuaDll.lua_pcall(L, 0, 1, 0) == 0)
+                {
+                    s_pgetRef = LuaDll.luaL_ref(L, LuaConsts.LuaRegistryIndex);
+                }
+
+                byte[] psetCode = System.Text.Encoding.ASCII.GetBytes("return function(t, k, v) t[k] = v end");
+                if (LuaDllExtension.loadbuffer(L, psetCode, "=zlua_pset") == 0 && LuaDll.lua_pcall(L, 0, 1, 0) == 0)
+                {
+                    s_psetRef = LuaDll.luaL_ref(L, LuaConsts.LuaRegistryIndex);
+                }
+
+                s_helperState = L;
+            }
+            finally
+            {
+                LuaDll.lua_settop(L, oldTop);
+            }
+        }
+
+        /// <summary>
+        /// Expects [table, key] on top of stack; pops key and pushes table[key].
+        /// Uses lua_rawget directly when table has no metatable; otherwise runs inside lua_pcall.
+        /// </summary>
+        private static LuaDataType ProtectedGetTable(IntPtr L)
+        {
+            if (LuaDll.lua_istable(L, -2))
+            {
+                if (LuaDll.lua_getmetatable(L, -2) == 0)
+                {
+                    LuaDll.lua_rawget(L, -2);
+                    return LuaDll.lua_type(L, -1);
+                }
+
+                LuaDll.lua_pop(L, 1);
+            }
+
+            EnsureTableAccessHelpers(L);
+            // Stack: [..., tbl, key]
+            int keyIdx = LuaDll.lua_gettop(L);
+            int tblIdx = keyIdx - 1;
+            LuaDll.lua_rawgeti(L, LuaConsts.LuaRegistryIndex, s_pgetRef);
+            LuaDll.lua_pushvalue(L, tblIdx);
+            LuaDll.lua_pushvalue(L, keyIdx);
+            if (LuaDll.lua_pcall(L, 2, 1, 0) != 0)
+            {
+                string err = LuaDllExtension.FormatErrorObject(L, -1);
+                LuaDll.lua_pop(L, 2); // pop err & key
+                throw new XLua.LuaException(err);
+            }
+
+            // Stack: [..., tbl, key, val] -> remove key so stack is [..., tbl, val]
+            LuaDll.lua_remove(L, keyIdx);
+            return LuaDll.lua_type(L, -1);
+        }
+
+        /// <summary>
+        /// Expects [table, key, val] on top of stack; pops key and val, leaving table on top.
+        /// Validates null/NaN keys, uses lua_rawset directly when table has no metatable, otherwise lua_pcall.
+        /// </summary>
+        private static void ProtectedSetTable(IntPtr L)
+        {
+            LuaDataType keyType = LuaDll.lua_type(L, -2);
+            if (keyType == LuaDataType.Nil)
+            {
+                LuaDll.lua_pop(L, 2);
+                throw new ArgumentNullException("key", "Lua table key cannot be nil.");
+            }
+
+            if (keyType == LuaDataType.Number && double.IsNaN(LuaDll.lua_tonumber(L, -2)))
+            {
+                LuaDll.lua_pop(L, 2);
+                throw new ArgumentException("Lua table key cannot be NaN.", "key");
+            }
+
+            if (LuaDll.lua_istable(L, -3))
+            {
+                if (LuaDll.lua_getmetatable(L, -3) == 0)
+                {
+                    LuaDll.lua_rawset(L, -3);
+                    return;
+                }
+
+                LuaDll.lua_pop(L, 1);
+            }
+
+            EnsureTableAccessHelpers(L);
+            int valIdx = LuaDll.lua_gettop(L);
+            int keyIdx = valIdx - 1;
+            int tblIdx = valIdx - 2;
+            LuaDll.lua_rawgeti(L, LuaConsts.LuaRegistryIndex, s_psetRef);
+            LuaDll.lua_pushvalue(L, tblIdx);
+            LuaDll.lua_pushvalue(L, keyIdx);
+            LuaDll.lua_pushvalue(L, valIdx);
+            if (LuaDll.lua_pcall(L, 3, 0, 0) != 0)
+            {
+                string err = LuaDllExtension.FormatErrorObject(L, -1);
+                LuaDll.lua_pop(L, 3); // pop err, val, key
+                throw new XLua.LuaException(err);
+            }
+
+            LuaDll.lua_pop(L, 2); // pop val, key; leave tbl
         }
 
         internal static object[] DoString(LuaEnv env, byte[] chunk, string chunkName, int envTableRef)
@@ -189,7 +309,7 @@ namespace ZLua.Lvm
             {
                 LuaDll.lua_rawgeti(L, LuaConsts.LuaRegistryIndex, tableRef);
                 PushAny(L, key);
-                LuaDataType vt = LuaDll.lua_gettable(L, -2);
+                LuaDataType vt = ProtectedGetTable(L);
                 if (vt == LuaDataType.Nil)
                 {
                     found = false;
@@ -215,7 +335,7 @@ namespace ZLua.Lvm
                 LuaDll.lua_rawgeti(L, LuaConsts.LuaRegistryIndex, tableRef);
                 PushAny(L, key);
                 PushAny(L, value);
-                LuaDll.lua_settable(L, -3);
+                ProtectedSetTable(L);
             }
             finally
             {
@@ -243,27 +363,29 @@ namespace ZLua.Lvm
             return true;
         }
 
-        private static unsafe LuaDataType PushTableAndGetField(IntPtr L, int tableRef, string key)
+        /// <summary>
+        /// Raw-only fast field lookup (never invokes __index, preventing double __index invocation
+        /// when fast TryGet returns false and LuaTable.Get falls back to TableGet).
+        /// </summary>
+        private static unsafe LuaDataType PushTableAndRawGetField(IntPtr L, int tableRef, string key)
         {
             LuaDll.lua_rawgeti(L, LuaConsts.LuaRegistryIndex, tableRef);
-            if (key.Length < AsciiKeyStackCap)
+            if (key == null)
             {
-                byte* buf = stackalloc byte[AsciiKeyStackCap];
-                if (TryEncodeAsciiZ(key, buf))
-                {
-                    return LuaDll.lua_getfield_utf8(L, -1, buf);
-                }
+                LuaDll.lua_pushnil(L);
+                return LuaDataType.Nil;
             }
 
             BytesMarshal.PushStringAsOctets(L, key);
-            return LuaDll.lua_gettable(L, -2);
+            LuaDll.lua_rawget(L, -2);
+            return LuaDll.lua_type(L, -1);
         }
 
         internal static bool TableTryGetIntByString(LuaEnv env, int tableRef, string key, out int value)
         {
             LuaMainThread.EnsureMainThread();
             IntPtr L = env.L;
-            LuaDataType vt = PushTableAndGetField(L, tableRef, key);
+            LuaDataType vt = PushTableAndRawGetField(L, tableRef, key);
             if (vt == LuaDataType.Number)
             {
                 if (LuaDll.lua_try_tointeger(L, -1, out long lv))
@@ -278,7 +400,7 @@ namespace ZLua.Lvm
                 else
                 {
                     double dv = LuaDll.lua_tonumber(L, -1);
-                    if (dv >= int.MinValue && dv <= int.MaxValue)
+                    if (!double.IsNaN(dv) && !double.IsInfinity(dv) && dv >= int.MinValue && dv <= int.MaxValue)
                     {
                         value = (int)dv;
                         LuaDll.lua_pop(L, 2);
@@ -296,14 +418,23 @@ namespace ZLua.Lvm
         {
             LuaMainThread.EnsureMainThread();
             IntPtr L = env.L;
-            LuaDataType vt = PushTableAndGetField(L, tableRef, key);
+            LuaDataType vt = PushTableAndRawGetField(L, tableRef, key);
             if (vt == LuaDataType.Number)
             {
-                value = LuaDll.lua_try_tointeger(L, -1, out long lv)
-                    ? lv
-                    : (long)LuaDll.lua_tonumber(L, -1);
-                LuaDll.lua_pop(L, 2);
-                return true;
+                if (LuaDll.lua_try_tointeger(L, -1, out long lv))
+                {
+                    value = lv;
+                    LuaDll.lua_pop(L, 2);
+                    return true;
+                }
+
+                double dv = LuaDll.lua_tonumber(L, -1);
+                if (!double.IsNaN(dv) && !double.IsInfinity(dv) && dv >= -9223372036854775808.0 && dv < 9223372036854775808.0)
+                {
+                    value = (long)dv;
+                    LuaDll.lua_pop(L, 2);
+                    return true;
+                }
             }
 
             LuaDll.lua_pop(L, 2);
@@ -315,7 +446,7 @@ namespace ZLua.Lvm
         {
             LuaMainThread.EnsureMainThread();
             IntPtr L = env.L;
-            LuaDataType vt = PushTableAndGetField(L, tableRef, key);
+            LuaDataType vt = PushTableAndRawGetField(L, tableRef, key);
             if (vt == LuaDataType.Number)
             {
                 value = (float)LuaDll.lua_tonumber(L, -1);
@@ -332,7 +463,7 @@ namespace ZLua.Lvm
         {
             LuaMainThread.EnsureMainThread();
             IntPtr L = env.L;
-            LuaDataType vt = PushTableAndGetField(L, tableRef, key);
+            LuaDataType vt = PushTableAndRawGetField(L, tableRef, key);
             if (vt == LuaDataType.Number)
             {
                 value = LuaDll.lua_tonumber(L, -1);
@@ -349,7 +480,7 @@ namespace ZLua.Lvm
         {
             LuaMainThread.EnsureMainThread();
             IntPtr L = env.L;
-            LuaDataType vt = PushTableAndGetField(L, tableRef, key);
+            LuaDataType vt = PushTableAndRawGetField(L, tableRef, key);
             if (vt == LuaDataType.Boolean)
             {
                 value = LuaDll.lua_toboolean(L, -1) != 0;
@@ -366,7 +497,7 @@ namespace ZLua.Lvm
         {
             LuaMainThread.EnsureMainThread();
             IntPtr L = env.L;
-            LuaDataType vt = PushTableAndGetField(L, tableRef, key);
+            LuaDataType vt = PushTableAndRawGetField(L, tableRef, key);
             try
             {
                 if (vt == LuaDataType.String)
@@ -377,8 +508,13 @@ namespace ZLua.Lvm
 
                 if (vt == LuaDataType.Nil)
                 {
-                    value = null;
-                    return true;
+                    if (LuaDll.lua_getmetatable(L, -2) == 0)
+                    {
+                        value = null;
+                        return true;
+                    }
+
+                    LuaDll.lua_pop(L, 1);
                 }
 
                 value = null;
@@ -394,138 +530,108 @@ namespace ZLua.Lvm
         {
             LuaMainThread.EnsureMainThread();
             IntPtr L = env.L;
-            LuaDll.lua_rawgeti(L, LuaConsts.LuaRegistryIndex, tableRef);
-            if (key.Length < AsciiKeyStackCap)
+            int oldTop = LuaDll.lua_gettop(L);
+            try
             {
-                byte* buf = stackalloc byte[AsciiKeyStackCap];
-                if (TryEncodeAsciiZ(key, buf))
-                {
-                    LuaDll.lua_pushinteger(L, value);
-                    LuaDll.lua_setfield_utf8(L, -2, buf);
-                    LuaDll.lua_pop(L, 1);
-                    return;
-                }
+                LuaDll.lua_rawgeti(L, LuaConsts.LuaRegistryIndex, tableRef);
+                BytesMarshal.PushStringAsOctets(L, key);
+                LuaDll.lua_pushinteger(L, value);
+                ProtectedSetTable(L);
             }
-
-            BytesMarshal.PushStringAsOctets(L, key);
-            LuaDll.lua_pushinteger(L, value);
-            LuaDll.lua_settable(L, -3);
-            LuaDll.lua_pop(L, 1);
+            finally
+            {
+                LuaDll.lua_settop(L, oldTop);
+            }
         }
 
         internal static unsafe void TableSetLongByString(LuaEnv env, int tableRef, string key, long value)
         {
             LuaMainThread.EnsureMainThread();
             IntPtr L = env.L;
-            LuaDll.lua_rawgeti(L, LuaConsts.LuaRegistryIndex, tableRef);
-            if (key.Length < AsciiKeyStackCap)
+            int oldTop = LuaDll.lua_gettop(L);
+            try
             {
-                byte* buf = stackalloc byte[AsciiKeyStackCap];
-                if (TryEncodeAsciiZ(key, buf))
-                {
-                    LuaDll.lua_pushinteger(L, value);
-                    LuaDll.lua_setfield_utf8(L, -2, buf);
-                    LuaDll.lua_pop(L, 1);
-                    return;
-                }
+                LuaDll.lua_rawgeti(L, LuaConsts.LuaRegistryIndex, tableRef);
+                BytesMarshal.PushStringAsOctets(L, key);
+                LuaDll.lua_pushinteger(L, value);
+                ProtectedSetTable(L);
             }
-
-            BytesMarshal.PushStringAsOctets(L, key);
-            LuaDll.lua_pushinteger(L, value);
-            LuaDll.lua_settable(L, -3);
-            LuaDll.lua_pop(L, 1);
+            finally
+            {
+                LuaDll.lua_settop(L, oldTop);
+            }
         }
 
         internal static unsafe void TableSetFloatByString(LuaEnv env, int tableRef, string key, float value)
         {
             LuaMainThread.EnsureMainThread();
             IntPtr L = env.L;
-            LuaDll.lua_rawgeti(L, LuaConsts.LuaRegistryIndex, tableRef);
-            if (key.Length < AsciiKeyStackCap)
+            int oldTop = LuaDll.lua_gettop(L);
+            try
             {
-                byte* buf = stackalloc byte[AsciiKeyStackCap];
-                if (TryEncodeAsciiZ(key, buf))
-                {
-                    LuaDll.lua_pushnumber(L, value);
-                    LuaDll.lua_setfield_utf8(L, -2, buf);
-                    LuaDll.lua_pop(L, 1);
-                    return;
-                }
+                LuaDll.lua_rawgeti(L, LuaConsts.LuaRegistryIndex, tableRef);
+                BytesMarshal.PushStringAsOctets(L, key);
+                LuaDll.lua_pushnumber(L, value);
+                ProtectedSetTable(L);
             }
-
-            BytesMarshal.PushStringAsOctets(L, key);
-            LuaDll.lua_pushnumber(L, value);
-            LuaDll.lua_settable(L, -3);
-            LuaDll.lua_pop(L, 1);
+            finally
+            {
+                LuaDll.lua_settop(L, oldTop);
+            }
         }
 
         internal static unsafe void TableSetDoubleByString(LuaEnv env, int tableRef, string key, double value)
         {
             LuaMainThread.EnsureMainThread();
             IntPtr L = env.L;
-            LuaDll.lua_rawgeti(L, LuaConsts.LuaRegistryIndex, tableRef);
-            if (key.Length < AsciiKeyStackCap)
+            int oldTop = LuaDll.lua_gettop(L);
+            try
             {
-                byte* buf = stackalloc byte[AsciiKeyStackCap];
-                if (TryEncodeAsciiZ(key, buf))
-                {
-                    LuaDll.lua_pushnumber(L, value);
-                    LuaDll.lua_setfield_utf8(L, -2, buf);
-                    LuaDll.lua_pop(L, 1);
-                    return;
-                }
+                LuaDll.lua_rawgeti(L, LuaConsts.LuaRegistryIndex, tableRef);
+                BytesMarshal.PushStringAsOctets(L, key);
+                LuaDll.lua_pushnumber(L, value);
+                ProtectedSetTable(L);
             }
-
-            BytesMarshal.PushStringAsOctets(L, key);
-            LuaDll.lua_pushnumber(L, value);
-            LuaDll.lua_settable(L, -3);
-            LuaDll.lua_pop(L, 1);
+            finally
+            {
+                LuaDll.lua_settop(L, oldTop);
+            }
         }
 
         internal static unsafe void TableSetBoolByString(LuaEnv env, int tableRef, string key, bool value)
         {
             LuaMainThread.EnsureMainThread();
             IntPtr L = env.L;
-            LuaDll.lua_rawgeti(L, LuaConsts.LuaRegistryIndex, tableRef);
-            if (key.Length < AsciiKeyStackCap)
+            int oldTop = LuaDll.lua_gettop(L);
+            try
             {
-                byte* buf = stackalloc byte[AsciiKeyStackCap];
-                if (TryEncodeAsciiZ(key, buf))
-                {
-                    LuaDll.lua_pushboolean(L, value ? 1 : 0);
-                    LuaDll.lua_setfield_utf8(L, -2, buf);
-                    LuaDll.lua_pop(L, 1);
-                    return;
-                }
+                LuaDll.lua_rawgeti(L, LuaConsts.LuaRegistryIndex, tableRef);
+                BytesMarshal.PushStringAsOctets(L, key);
+                LuaDll.lua_pushboolean(L, value ? 1 : 0);
+                ProtectedSetTable(L);
             }
-
-            BytesMarshal.PushStringAsOctets(L, key);
-            LuaDll.lua_pushboolean(L, value ? 1 : 0);
-            LuaDll.lua_settable(L, -3);
-            LuaDll.lua_pop(L, 1);
+            finally
+            {
+                LuaDll.lua_settop(L, oldTop);
+            }
         }
 
         internal static unsafe void TableSetStringByString(LuaEnv env, int tableRef, string key, string value)
         {
             LuaMainThread.EnsureMainThread();
             IntPtr L = env.L;
-            LuaDll.lua_rawgeti(L, LuaConsts.LuaRegistryIndex, tableRef);
-            if (key.Length < AsciiKeyStackCap)
+            int oldTop = LuaDll.lua_gettop(L);
+            try
             {
-                byte* buf = stackalloc byte[AsciiKeyStackCap];
-                if (TryEncodeAsciiZ(key, buf))
-                {
-                    PrimitiveMarshal.PushString(L, value);
-                    LuaDll.lua_setfield_utf8(L, -2, buf);
-                    LuaDll.lua_pop(L, 1);
-                    return;
-                }
+                LuaDll.lua_rawgeti(L, LuaConsts.LuaRegistryIndex, tableRef);
+                BytesMarshal.PushStringAsOctets(L, key);
+                PrimitiveMarshal.PushString(L, value);
+                ProtectedSetTable(L);
             }
-
-            BytesMarshal.PushStringAsOctets(L, key);
-            PrimitiveMarshal.PushString(L, value);
-            LuaDll.lua_settable(L, -3);
-            LuaDll.lua_pop(L, 1);
+            finally
+            {
+                LuaDll.lua_settop(L, oldTop);
+            }
         }
 
         internal static bool TableTryGetIntByInt(LuaEnv env, int tableRef, int key, out int value)
@@ -534,7 +640,8 @@ namespace ZLua.Lvm
             IntPtr L = env.L;
             LuaDll.lua_rawgeti(L, LuaConsts.LuaRegistryIndex, tableRef);
             LuaDll.lua_pushinteger(L, key);
-            LuaDataType vt = LuaDll.lua_gettable(L, -2);
+            LuaDll.lua_rawget(L, -2);
+            LuaDataType vt = LuaDll.lua_type(L, -1);
             if (vt == LuaDataType.Number)
             {
                 if (LuaDll.lua_try_tointeger(L, -1, out long lv))
@@ -549,7 +656,7 @@ namespace ZLua.Lvm
                 else
                 {
                     double dv = LuaDll.lua_tonumber(L, -1);
-                    if (dv >= int.MinValue && dv <= int.MaxValue)
+                    if (!double.IsNaN(dv) && !double.IsInfinity(dv) && dv >= int.MinValue && dv <= int.MaxValue)
                     {
                         value = (int)dv;
                         LuaDll.lua_pop(L, 2);
@@ -569,7 +676,8 @@ namespace ZLua.Lvm
             IntPtr L = env.L;
             LuaDll.lua_rawgeti(L, LuaConsts.LuaRegistryIndex, tableRef);
             LuaDll.lua_pushinteger(L, key);
-            LuaDataType vt = LuaDll.lua_gettable(L, -2);
+            LuaDll.lua_rawget(L, -2);
+            LuaDataType vt = LuaDll.lua_type(L, -1);
             if (vt == LuaDataType.Number)
             {
                 value = LuaDll.lua_tonumber(L, -1);
@@ -588,7 +696,8 @@ namespace ZLua.Lvm
             IntPtr L = env.L;
             LuaDll.lua_rawgeti(L, LuaConsts.LuaRegistryIndex, tableRef);
             LuaDll.lua_pushinteger(L, key);
-            LuaDataType vt = LuaDll.lua_gettable(L, -2);
+            LuaDll.lua_rawget(L, -2);
+            LuaDataType vt = LuaDll.lua_type(L, -1);
             try
             {
                 if (vt == LuaDataType.String)
@@ -599,8 +708,13 @@ namespace ZLua.Lvm
 
                 if (vt == LuaDataType.Nil)
                 {
-                    value = null;
-                    return true;
+                    if (LuaDll.lua_getmetatable(L, -2) == 0)
+                    {
+                        value = null;
+                        return true;
+                    }
+
+                    LuaDll.lua_pop(L, 1);
                 }
 
                 value = null;
@@ -616,33 +730,54 @@ namespace ZLua.Lvm
         {
             LuaMainThread.EnsureMainThread();
             IntPtr L = env.L;
-            LuaDll.lua_rawgeti(L, LuaConsts.LuaRegistryIndex, tableRef);
-            LuaDll.lua_pushinteger(L, key);
-            LuaDll.lua_pushinteger(L, value);
-            LuaDll.lua_settable(L, -3);
-            LuaDll.lua_pop(L, 1);
+            int oldTop = LuaDll.lua_gettop(L);
+            try
+            {
+                LuaDll.lua_rawgeti(L, LuaConsts.LuaRegistryIndex, tableRef);
+                LuaDll.lua_pushinteger(L, key);
+                LuaDll.lua_pushinteger(L, value);
+                ProtectedSetTable(L);
+            }
+            finally
+            {
+                LuaDll.lua_settop(L, oldTop);
+            }
         }
 
         internal static void TableSetDoubleByInt(LuaEnv env, int tableRef, int key, double value)
         {
             LuaMainThread.EnsureMainThread();
             IntPtr L = env.L;
-            LuaDll.lua_rawgeti(L, LuaConsts.LuaRegistryIndex, tableRef);
-            LuaDll.lua_pushinteger(L, key);
-            LuaDll.lua_pushnumber(L, value);
-            LuaDll.lua_settable(L, -3);
-            LuaDll.lua_pop(L, 1);
+            int oldTop = LuaDll.lua_gettop(L);
+            try
+            {
+                LuaDll.lua_rawgeti(L, LuaConsts.LuaRegistryIndex, tableRef);
+                LuaDll.lua_pushinteger(L, key);
+                LuaDll.lua_pushnumber(L, value);
+                ProtectedSetTable(L);
+            }
+            finally
+            {
+                LuaDll.lua_settop(L, oldTop);
+            }
         }
 
         internal static void TableSetStringByInt(LuaEnv env, int tableRef, int key, string value)
         {
             LuaMainThread.EnsureMainThread();
             IntPtr L = env.L;
-            LuaDll.lua_rawgeti(L, LuaConsts.LuaRegistryIndex, tableRef);
-            LuaDll.lua_pushinteger(L, key);
-            PrimitiveMarshal.PushString(L, value);
-            LuaDll.lua_settable(L, -3);
-            LuaDll.lua_pop(L, 1);
+            int oldTop = LuaDll.lua_gettop(L);
+            try
+            {
+                LuaDll.lua_rawgeti(L, LuaConsts.LuaRegistryIndex, tableRef);
+                LuaDll.lua_pushinteger(L, key);
+                PrimitiveMarshal.PushString(L, value);
+                ProtectedSetTable(L);
+            }
+            finally
+            {
+                LuaDll.lua_settop(L, oldTop);
+            }
         }
 
         internal static bool TableContainsKey(LuaEnv env, int tableRef, object key)
@@ -654,7 +789,7 @@ namespace ZLua.Lvm
             {
                 LuaDll.lua_rawgeti(L, LuaConsts.LuaRegistryIndex, tableRef);
                 PushAny(L, key);
-                return LuaDll.lua_gettable(L, -2) != LuaDataType.Nil;
+                return ProtectedGetTable(L) != LuaDataType.Nil;
             }
             finally
             {
@@ -679,14 +814,15 @@ namespace ZLua.Lvm
                 string[] parts = path.Split('.');
                 for (int i = 0; i < parts.Length; i++)
                 {
-                    if (!LuaDll.lua_istable(L, -1))
+                    LuaDataType curType = LuaDll.lua_type(L, -1);
+                    if (curType != LuaDataType.Table && curType != LuaDataType.UserData)
                     {
                         found = false;
                         return null;
                     }
 
-                    LuaDll.lua_pushstring(L, parts[i]);
-                    LuaDataType vt = LuaDll.lua_gettable(L, -2);
+                    BytesMarshal.PushStringAsOctets(L, parts[i]);
+                    LuaDataType vt = ProtectedGetTable(L);
                     LuaDll.lua_remove(L, -2);
                     if (vt == LuaDataType.Nil)
                     {
@@ -720,19 +856,19 @@ namespace ZLua.Lvm
                 string[] parts = path.Split('.');
                 for (int i = 0; i < parts.Length - 1; i++)
                 {
-                    LuaDll.lua_pushstring(L, parts[i]);
-                    LuaDataType vt = LuaDll.lua_gettable(L, -2);
-                    if (vt != LuaDataType.Table)
+                    BytesMarshal.PushStringAsOctets(L, parts[i]);
+                    LuaDataType vt = ProtectedGetTable(L);
+                    if (vt != LuaDataType.Table && vt != LuaDataType.UserData)
                     {
-                        throw new XLua.LuaException($"SetInPath failed: '{parts[i]}' in '{path}' is not a table");
+                        throw new XLua.LuaException($"SetInPath failed: '{parts[i]}' in '{path}' is not indexable");
                     }
 
                     LuaDll.lua_remove(L, -2);
                 }
 
-                LuaDll.lua_pushstring(L, parts[parts.Length - 1]);
+                BytesMarshal.PushStringAsOctets(L, parts[parts.Length - 1]);
                 PushAny(L, value);
-                LuaDll.lua_settable(L, -3);
+                ProtectedSetTable(L);
             }
             finally
             {
@@ -851,9 +987,8 @@ namespace ZLua.Lvm
                 LuaDll.lua_pushnil(L);
                 while (LuaDll.lua_next(L, tblIdx) != 0)
                 {
-                    if (TryPopValue(L, -2, keyType, out object k))
+                    if (TryPopValue(L, -2, keyType, out object k) && TryPopValue(L, -1, valueType, out object v))
                     {
-                        object v = PopTypedValue(L, -1, valueType);
                         keyList.Add(k);
                         valList.Add(v);
                     }
@@ -1203,6 +1338,42 @@ namespace ZLua.Lvm
                 return true;
             }
 
+            if (targetType == typeof(XLua.LuaTable))
+            {
+                if (luaType != LuaDataType.Table)
+                {
+                    return false;
+                }
+
+                LuaDll.lua_pushvalue(L, idx);
+                value = XLua.LuaBase.CreateTable(LuaDll.luaL_ref(L, LuaConsts.LuaRegistryIndex));
+                return true;
+            }
+
+            if (targetType == typeof(XLua.LuaFunction))
+            {
+                if (luaType != LuaDataType.Function)
+                {
+                    return false;
+                }
+
+                LuaDll.lua_pushvalue(L, idx);
+                value = XLua.LuaBase.CreateFunction(LuaDll.luaL_ref(L, LuaConsts.LuaRegistryIndex));
+                return true;
+            }
+
+            if (targetType == typeof(XLua.LuaUserData))
+            {
+                if (luaType != LuaDataType.UserData)
+                {
+                    return false;
+                }
+
+                LuaDll.lua_pushvalue(L, idx);
+                value = XLua.LuaBase.CreateUserData(LuaDll.luaL_ref(L, LuaConsts.LuaRegistryIndex));
+                return true;
+            }
+
             if (targetType.IsPrimitive && targetType != typeof(bool))
             {
                 if (luaType != LuaDataType.Number)
@@ -1210,8 +1381,16 @@ namespace ZLua.Lvm
                     return false;
                 }
 
-                value = TypedMarshal.PopObject(L, idx, targetType);
-                return true;
+                try
+                {
+                    value = TypedMarshal.PopObject(L, idx, targetType);
+                    return true;
+                }
+                catch
+                {
+                    value = null;
+                    return false;
+                }
             }
 
             if (targetType == typeof(bool))
@@ -1228,10 +1407,11 @@ namespace ZLua.Lvm
             try
             {
                 value = PopTypedValue(L, idx, targetType);
-                return value != null || !targetType.IsValueType;
+                return value != null;
             }
             catch
             {
+                value = null;
                 return false;
             }
         }
@@ -1261,7 +1441,15 @@ namespace ZLua.Lvm
                     LuaDll.lua_pushvalue(L, idx);
                     return XLua.LuaBase.CreateFunction(LuaDll.luaL_ref(L, LuaConsts.LuaRegistryIndex));
                 case LuaDataType.UserData:
-                    return ObjectMarshal.Pop(L, idx, typeof(object));
+                    try
+                    {
+                        return ObjectMarshal.Pop(L, idx, typeof(object));
+                    }
+                    catch
+                    {
+                        LuaDll.lua_pushvalue(L, idx);
+                        return XLua.LuaBase.CreateUserData(LuaDll.luaL_ref(L, LuaConsts.LuaRegistryIndex));
+                    }
                 case LuaDataType.LightUserData:
                     return LuaDll.lua_touserdata(L, idx);
                 default:
