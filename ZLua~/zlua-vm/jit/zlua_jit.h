@@ -40,6 +40,7 @@
 #define ZLUA_JIT_CSIG_F64_F64_RF64  2
 #define ZLUA_JIT_CSIG_I64_RI64      3
 #define ZLUA_JIT_CSIG_V3_RV3        4
+#define ZLUA_JIT_CSIG_FAILED        0xFF
 
 typedef int64_t (*ZLuaJitFnI64_I64_RI64)(int64_t a, int64_t b);
 typedef double  (*ZLuaJitFnF64_F64_RF64)(double a, double b);
@@ -87,6 +88,7 @@ void zlua_jit_try_compile_direct_c (lua_State *L, Proto *p);
 #define ZLUA_JIT_CSIG_F64_F64_RF64 2
 #define ZLUA_JIT_CSIG_I64_RI64 3
 #define ZLUA_JIT_CSIG_V3_RV3 4
+#define ZLUA_JIT_CSIG_FAILED 0xFF
 
 static inline void zlua_jit_close_state (global_State *g) { (void)g; }
 static inline void zlua_jit_free_proto (Proto *p) { (void)p; }

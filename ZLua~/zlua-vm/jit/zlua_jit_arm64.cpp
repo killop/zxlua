@@ -16,6 +16,7 @@
 #if defined(ZLUA_VM) && ZLUA_FAST_METATABLE && ZLUA_VM_NATIVE_JIT && (ZLUA_JIT_ARCH_ARM64 || defined(ZLUA_JIT_ARM64_TEST_HOST))
 
 #include <limits.h>
+#include <new>
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
@@ -70,9 +71,11 @@ public:
 
   /* Labels & Branches */
   void bind (Label &lbl) {
+    if (lbl.fixups.oom_) { code.oom_ = true; return; }
     lbl.boundIdx = (int32_t)code.size();
     for (size_t i = 0; i < lbl.fixups.size(); ++i) {
       const Fixup &f = lbl.fixups[i];
+      if (f.instIdx >= code.size()) continue;
       int32_t delta = lbl.boundIdx - (int32_t)f.instIdx;
       if (f.kind == 0) {
         code[f.instIdx] = (code[f.instIdx] & 0xFC000000u) | ((uint32_t)delta & 0x03FFFFFFu);
@@ -92,7 +95,7 @@ public:
     }
     else {
       Fixup f{ idx, 0 };
-      lbl.fixups.push_back(f);
+      if (!lbl.fixups.push_back(f)) code.oom_ = true;
       emit(0x14000000u);
     }
   }
@@ -105,7 +108,7 @@ public:
     }
     else {
       Fixup f{ idx, 1 };
-      lbl.fixups.push_back(f);
+      if (!lbl.fixups.push_back(f)) code.oom_ = true;
       emit(0x54000000u | (uint32_t)c);
     }
   }
@@ -118,7 +121,7 @@ public:
     }
     else {
       Fixup f{ idx, 1 };
-      lbl.fixups.push_back(f);
+      if (!lbl.fixups.push_back(f)) code.oom_ = true;
       emit(0xB4000000u | rt);
     }
   }
@@ -131,7 +134,7 @@ public:
     }
     else {
       Fixup f{ idx, 1 };
-      lbl.fixups.push_back(f);
+      if (!lbl.fixups.push_back(f)) code.oom_ = true;
       emit(0x35000000u | rt);
     }
   }
@@ -139,14 +142,19 @@ public:
   void blr (Reg rn) { emit(0xD63F0000u | ((uint32_t)rn << 5)); }
   void ret ()       { emit(0xD65F03C0u); }
 
-  /* GPR Moves & Immediates */
+  /* GPR Moves & Immediates (note: mov handles X0..X30 and XZR; use movFromSp/movToSp for SP!). */
   void mov (Reg rd, Reg rm) {
     if (rd == rm) return;
-    /* ORR Xd, XZR, Xm (or ADD Xd, SP, #0 if SP involved) */
-    if (rd == SP || rm == SP)
-      emit(0x91000000u | ((uint32_t)rm << 5) | rd);
-    else
-      emit(0xAA0003E0u | ((uint32_t)rm << 16) | rd);
+    /* ORR Xd, XZR, Xm */
+    emit(0xAA0003E0u | ((uint32_t)rm << 16) | rd);
+  }
+  void movFromSp (Reg rd) {
+    /* ADD Xd, SP, #0 */
+    emit(0x910003E0u | rd);
+  }
+  void movToSp (Reg rn) {
+    /* ADD SP, Xn, #0 */
+    emit(0x9100001Fu | ((uint32_t)rn << 5));
   }
   void movz (Reg rd, uint16_t imm16, uint8_t shift16) {
     emit(0xD2800000u | ((uint32_t)(shift16 & 3u) << 21) | ((uint32_t)imm16 << 5) | rd);
@@ -175,6 +183,9 @@ public:
   /* 64-bit Arithmetic & Compare */
   void add (Reg rd, Reg rn, Reg rm) { emit(0x8B000000u | ((uint32_t)rm << 16) | ((uint32_t)rn << 5) | rd); }
   void sub (Reg rd, Reg rn, Reg rm) { emit(0xCB000000u | ((uint32_t)rm << 16) | ((uint32_t)rn << 5) | rd); }
+  /* Extended-register ADD/SUB (UXTX #0) where Rd/Rn=31 refers to SP, NOT XZR. */
+  void addExtUxtx (Reg rd, Reg rn, Reg rm) { emit(0x8B206000u | ((uint32_t)rm << 16) | ((uint32_t)rn << 5) | rd); }
+  void subExtUxtx (Reg rd, Reg rn, Reg rm) { emit(0xCB206000u | ((uint32_t)rm << 16) | ((uint32_t)rn << 5) | rd); }
   void mul (Reg rd, Reg rn, Reg rm) { emit(0x9B007C00u | ((uint32_t)rm << 16) | ((uint32_t)rn << 5) | rd); }
   void neg (Reg rd, Reg rm)         { sub(rd, XZR, rm); }
   void addImm (Reg rd, Reg rn, uint32_t imm12) {
@@ -183,7 +194,8 @@ public:
     }
     else {
       movImm64(X17, imm12);
-      add(rd, rn, X17);
+      if (rd == SP || rn == SP) addExtUxtx(rd, rn, X17);
+      else add(rd, rn, X17);
     }
   }
   void subImm (Reg rd, Reg rn, uint32_t imm12) {
@@ -192,7 +204,8 @@ public:
     }
     else {
       movImm64(X17, imm12);
-      sub(rd, rn, X17);
+      if (rd == SP || rn == SP) subExtUxtx(rd, rn, X17);
+      else sub(rd, rn, X17);
     }
   }
   void addWImm (Reg rd, Reg rn, uint32_t imm12) {
@@ -241,7 +254,8 @@ public:
     }
     else {
       movImm64(X17, (uint64_t)(int64_t)off);
-      add(X17, base, X17);
+      if (base == SP) addExtUxtx(X17, base, X17);
+      else add(X17, base, X17);
     }
     outBase = X17;
     outScaled = 0;
@@ -371,6 +385,7 @@ static constexpr int32_t kOffTvZ    = (int32_t)offsetof(TValue, z_);
 #endif
 static constexpr int32_t kSizeTv    = (int32_t)sizeof(TValue);
 static constexpr int32_t kOffUdMt   = (int32_t)offsetof(Udata, metatable);
+static constexpr int32_t kOffUdLen  = (int32_t)offsetof(Udata, len);
 static constexpr int32_t kOffUdMem  = (int32_t)sizeof(UUdata);
 static constexpr int32_t kOffTblVer = (int32_t)offsetof(Table, zlua_shape_ver);
 static constexpr int32_t kOffClUpv  = (int32_t)offsetof(LClosure, upvals);
@@ -433,16 +448,28 @@ struct LoopEmitter {
     int32_t statusCode;
   };
   JitVec<DeoptSite *> deopts;
+  Label oomFallbackLbl;
+  bool oom = false;
 
   LoopEmitter (Asm &aIn, const LoopIR &irIn, const RegAlloc &raIn) : a(aIn), ir(irIn), ra(raIn) {}
   ~LoopEmitter () { for (size_t i = 0; i < deopts.size(); ++i) delete deopts[i]; }
 
   Label &MakeDeopt (uint32_t spillMask, int32_t deoptPc, int32_t statusCode = 1) {
-    DeoptSite *d = new DeoptSite();
+    DeoptSite *d = new (std::nothrow) DeoptSite();
+    if (d == NULL) {
+      oom = true;
+      a.code.oom_ = true;
+      return oomFallbackLbl;
+    }
     d->spillMask = spillMask;
     d->deoptPc = deoptPc;
     d->statusCode = statusCode;
-    deopts.push_back(d);
+    if (!deopts.push_back(d)) {
+      delete d;
+      oom = true;
+      a.code.oom_ = true;
+      return oomFallbackLbl;
+    }
     return d->lbl;
   }
 
@@ -466,12 +493,12 @@ struct LoopEmitter {
     a.strD(srcD, SP, kOffVSlots + (int32_t)vreg * 16);
   }
   void LoadVec3 (uint8_t dstV, uint8_t vreg) {
-    if (ra.fpOf[vreg] >= 0) { a.movV16B(dstV, (uint8_t)ra.fpOf[vreg]); return; }
+    if (!ir.hasExternalCalls && ra.fpOf[vreg] >= 0) { a.movV16B(dstV, (uint8_t)ra.fpOf[vreg]); return; }
     a.ldrQ(dstV, SP, kOffVSlots + (int32_t)vreg * 16);
   }
   void StoreVec3 (uint8_t vreg, uint8_t srcV) {
     if (vreg == 0xFF) return;
-    if (ra.fpOf[vreg] >= 0) { a.movV16B((uint8_t)ra.fpOf[vreg], srcV); return; }
+    if (!ir.hasExternalCalls && ra.fpOf[vreg] >= 0) { a.movV16B((uint8_t)ra.fpOf[vreg], srcV); return; }
     a.strQ(srcV, SP, kOffVSlots + (int32_t)vreg * 16);
   }
 
@@ -487,7 +514,7 @@ struct LoopEmitter {
     a.ldrX(dst, dst, kOffUpvV);
   }
 
-  void GuardAndLoadObjFromTv (Reg tvReg, const void *expectedMt, uint8_t dstVReg, Label &fail) {
+  void GuardAndLoadObjFromTv (Reg tvReg, const void *expectedMt, const void *expectedKlass, uint8_t dstVReg, Label &fail) {
     a.ldrW(X9, tvReg, kOffTvTt);
     a.movImm32(X10, ctb(LUA_TUSERDATA));
     a.cmpW(X9, X10);
@@ -497,8 +524,18 @@ struct LoopEmitter {
     a.movImm64(X11, (uint64_t)(uintptr_t)expectedMt);
     a.cmp(X10, X11);
     a.bcond(COND_NE, fail);
+    a.ldrX(X10, X9, kOffUdLen);
+    a.movImm64(X11, (uint64_t)(g_zlua_rt_layout.objPtrOffsetInUd + sizeof(void *)));
+    a.cmp(X10, X11);
+    a.bcond(COND_LO, fail);
     a.ldrX(X9, X9, kOffUdMem + (int32_t)g_zlua_rt_layout.objPtrOffsetInUd);
     a.cbz(X9, fail);
+    if (expectedKlass != NULL) {
+      a.ldrX(X10, X9, 0); /* Il2CppObject::klass is at offset 0 */
+      a.movImm64(X11, (uint64_t)(uintptr_t)expectedKlass);
+      a.cmp(X10, X11);
+      a.bcond(COND_NE, fail);
+    }
     StoreGpr(dstVReg, X9);
   }
 
@@ -583,7 +620,7 @@ struct LoopEmitter {
     a.stpD(10, 11, SP, kOffSaveFp + 16);
     a.stpD(12, 13, SP, kOffSaveFp + 32);
     a.stpD(14, 15, SP, kOffSaveFp + 48);
-    a.mov(X29, SP);
+    a.movFromSp(X29);
     a.mov(X19, X0); /* X19 = ZLuaJitExecCtx *ctx */
 
     /* ---- Entry Guards ---- */
@@ -634,20 +671,26 @@ struct LoopEmitter {
         }
         case JG_REG_F64: {
           int32_t off = (int32_t)g.luaRegOrUv * kSizeTv;
-          Label lblIsInt, lblDone;
           a.ldrW(X9, X15, off + kOffTvTt);
           a.movImm32(X10, LUA_TNUMFLT);
           a.cmpW(X9, X10);
-          a.bcond(COND_NE, lblIsInt);
-          a.ldrD(0, X15, off + kOffTvVal);
-          a.b(lblDone);
-          a.bind(lblIsInt);
-          a.movImm32(X10, LUA_TNUMINT);
-          a.cmpW(X9, X10);
-          a.bcond(COND_NE, lblEntryFail);
-          a.ldrX(X9, X15, off + kOffTvVal);
-          a.scvtfXToD(0, X9);
-          a.bind(lblDone);
+          if (g.allowIntCoerce == 0) {
+            a.bcond(COND_NE, lblEntryFail);
+            a.ldrD(0, X15, off + kOffTvVal);
+          }
+          else {
+            Label lblIsInt, lblDone;
+            a.bcond(COND_NE, lblIsInt);
+            a.ldrD(0, X15, off + kOffTvVal);
+            a.b(lblDone);
+            a.bind(lblIsInt);
+            a.movImm32(X10, LUA_TNUMINT);
+            a.cmpW(X9, X10);
+            a.bcond(COND_NE, lblEntryFail);
+            a.ldrX(X9, X15, off + kOffTvVal);
+            a.scvtfXToD(0, X9);
+            a.bind(lblDone);
+          }
           StoreF64(g.vreg, 0);
           break;
         }
@@ -679,12 +722,12 @@ struct LoopEmitter {
 #endif
         case JG_UPVAL_OBJ: {
           LoadUpvalPtr(X14, g.luaRegOrUv);
-          GuardAndLoadObjFromTv(X14, g.ptrA, g.vreg, lblEntryFail);
+          GuardAndLoadObjFromTv(X14, g.ptrA, g.ptrB, g.vreg, lblEntryFail);
           break;
         }
         case JG_REG_OBJ: {
           a.addImm(X14, X15, (uint32_t)((int32_t)g.luaRegOrUv * kSizeTv));
-          GuardAndLoadObjFromTv(X14, g.ptrA, g.vreg, lblEntryFail);
+          GuardAndLoadObjFromTv(X14, g.ptrA, g.ptrB, g.vreg, lblEntryFail);
           break;
         }
         case JG_UPVAL_TABLE_PTR: {
@@ -1019,6 +1062,9 @@ struct LoopEmitter {
           a.bcond(COND_HS, fail);
           a.ldrX(X12, listR, (int32_t)op.u32A); /* _items */
           a.cbz(X12, fail);
+          a.ldrX(X10, X12, (int32_t)g_zlua_rt_layout.arrayLenOffset); /* _items->max_length */
+          a.cmp(X9, X10);
+          a.bcond(COND_HS, fail);
           a.addImm(X12, X12, g_zlua_rt_layout.arrayDataOffset);
           Reg dstR = (op.dst < kMaxVRegs && ra.gprOf[op.dst] >= 0) ? (Reg)ra.gprOf[op.dst] : X9;
           a.ldrSWIdx4(dstR, X12, X9);
@@ -1036,6 +1082,9 @@ struct LoopEmitter {
           a.bcond(COND_HS, fail);
           a.ldrX(X12, listR, (int32_t)op.u32A);
           a.cbz(X12, fail);
+          a.ldrX(X10, X12, (int32_t)g_zlua_rt_layout.arrayLenOffset); /* _items->max_length */
+          a.cmp(X9, X10);
+          a.bcond(COND_HS, fail);
           if (op.srcC == kVRegImm) a.movImm64(X13, (uint64_t)op.immI64B);
           else LoadGpr(X13, op.srcC);
           GuardInt32(X13, fail);
@@ -1068,7 +1117,7 @@ struct LoopEmitter {
           a.addImm(X6, SP, kOffOutExc);
           a.movImm64(X16, (uint64_t)(uintptr_t)&zlua_jit_tramp_inst_i4_i4_r4);
           a.blr(X16);
-          EmitCallReturnCheck(lblExc, lblPre, false);
+          EmitCallReturnCheck(lblExc, lblPre, true);
           if (op.dst != 0xFF) { a.ldrSW(X9, SP, kOffOutRet); StoreGpr(op.dst, X9); }
           EmitPostCallEpochCheck(lblPost);
           break;
@@ -1086,7 +1135,7 @@ struct LoopEmitter {
           a.addImm(X5, SP, kOffOutExc);
           a.movImm64(X16, (uint64_t)(uintptr_t)&zlua_jit_tramp_inst_obj_r4);
           a.blr(X16);
-          EmitCallReturnCheck(lblExc, lblPre, false);
+          EmitCallReturnCheck(lblExc, lblPre, true);
           if (op.dst != 0xFF) { a.ldrSW(X9, SP, kOffOutRet); StoreGpr(op.dst, X9); }
           EmitPostCallEpochCheck(lblPost);
           break;
@@ -1106,7 +1155,7 @@ struct LoopEmitter {
           a.addImm(X5, SP, kOffOutExc);
           a.movImm64(X16, (uint64_t)(uintptr_t)&zlua_jit_tramp_inst_i4_r4);
           a.blr(X16);
-          EmitCallReturnCheck(lblExc, lblPre, false);
+          EmitCallReturnCheck(lblExc, lblPre, true);
           if (op.dst != 0xFF) { a.ldrSW(X9, SP, kOffOutRet); StoreGpr(op.dst, X9); }
           EmitPostCallEpochCheck(lblPost);
           break;
@@ -1128,7 +1177,7 @@ struct LoopEmitter {
           a.addImm(X5, SP, kOffOutExc);
           a.movImm64(X16, (uint64_t)(uintptr_t)&zlua_jit_tramp_static_i4_i4_r4);
           a.blr(X16);
-          EmitCallReturnCheck(lblExc, lblPre, false);
+          EmitCallReturnCheck(lblExc, lblPre, true);
           if (op.dst != 0xFF) { a.ldrSW(X9, SP, kOffOutRet); StoreGpr(op.dst, X9); }
           EmitPostCallEpochCheck(lblPost);
           break;
@@ -1148,7 +1197,7 @@ struct LoopEmitter {
           a.addImm(X5, SP, kOffOutExc);
           a.movImm64(X16, (uint64_t)(uintptr_t)&zlua_jit_tramp_inst_v3_rv3);
           a.blr(X16);
-          EmitCallReturnCheck(lblExc, lblPre, false);
+          EmitCallReturnCheck(lblExc, lblPre, true);
           if (op.dst != 0xFF) {
             a.ldrD(0, SP, kOffOutVec3);
             a.ldrW(X9, SP, kOffOutVec3 + 8);
@@ -1171,7 +1220,7 @@ struct LoopEmitter {
           a.addImm(X5, SP, kOffOutExc);
           a.movImm64(X16, (uint64_t)(uintptr_t)&zlua_jit_tramp_inst_str_r4);
           a.blr(X16);
-          EmitCallReturnCheck(lblExc, lblPre, false);
+          EmitCallReturnCheck(lblExc, lblPre, true);
           if (op.dst != 0xFF) { a.ldrSW(X9, SP, kOffOutRet); StoreGpr(op.dst, X9); }
           EmitPostCallEpochCheck(lblPost);
           break;
@@ -1256,9 +1305,13 @@ static bool EmitLoopARM64Words (const LoopIR &ir, JitVec<uint32_t> &outWords) {
   Asm a;
   LoopEmitter emitter(a, ir, ra);
   emitter.EmitAll();
-  for (size_t i = 0; i < a.code.size(); ++i)
-    outWords.push_back(a.code[i]);
-  return outWords.size() > 0;
+  if (a.code.oom_ || emitter.oom || !outWords.reserve(a.code.size()))
+    return false;
+  for (size_t i = 0; i < a.code.size(); ++i) {
+    if (!outWords.push_back(a.code[i]))
+      return false;
+  }
+  return !outWords.oom_ && outWords.size() > 0;
 }
 
 static bool EmitDirectCARM64Words (const DirectCIR &ir, JitVec<uint32_t> &outWords) {
@@ -1273,39 +1326,60 @@ static bool EmitDirectCARM64Words (const DirectCIR &ir, JitVec<uint32_t> &outWor
   }
   else if (ir.sig == ZLUA_JIT_CSIG_I64_I64_RI64 || ir.sig == ZLUA_JIT_CSIG_I64_RI64) {
     /* AAPCS64 scratch regs: R0=X0, R1=X1, R2=X9, R3=X10, R4=X11, R5=X12, R6=X13, R7=X14 */
-    static const Reg kMap[8] = { X0, X1, X9, X10, X11, X12, X13, X14 };
-    if (ir.numRegs > 8)
+    static constexpr int kMaxDirectRegs = 8;
+    static const Reg kMap[kMaxDirectRegs] = { X0, X1, X9, X10, X11, X12, X13, X14 };
+    if (ir.numRegs > kMaxDirectRegs)
       return false;
     for (int i = 0; i < ir.numOps; ++i) {
       const DirectCOp &op = ir.ops[i];
       switch (op.op) {
         case DC_MOV:
+          if (op.dst >= kMaxDirectRegs || op.a >= kMaxDirectRegs) return false;
           a.mov(kMap[op.dst], kMap[op.a]);
           break;
         case DC_LOAD_IMM_I64:
+          if (op.dst >= kMaxDirectRegs) return false;
           a.movImm64(kMap[op.dst], (uint64_t)op.immI64);
           break;
         case DC_ADD_I64:
+          if (op.dst >= kMaxDirectRegs || op.a >= kMaxDirectRegs) return false;
           if (op.b == 0xFF) { a.movImm64(X15, (uint64_t)op.immI64); a.add(kMap[op.dst], kMap[op.a], X15); }
-          else a.add(kMap[op.dst], kMap[op.a], kMap[op.b]);
+          else {
+            if (op.b >= kMaxDirectRegs) return false;
+            a.add(kMap[op.dst], kMap[op.a], kMap[op.b]);
+          }
           break;
         case DC_SUB_I64:
+          if (op.dst >= kMaxDirectRegs || op.a >= kMaxDirectRegs) return false;
           if (op.b == 0xFF) { a.movImm64(X15, (uint64_t)op.immI64); a.sub(kMap[op.dst], kMap[op.a], X15); }
-          else a.sub(kMap[op.dst], kMap[op.a], kMap[op.b]);
+          else {
+            if (op.b >= kMaxDirectRegs) return false;
+            a.sub(kMap[op.dst], kMap[op.a], kMap[op.b]);
+          }
           break;
         case DC_MUL_I64:
+          if (op.dst >= kMaxDirectRegs || op.a >= kMaxDirectRegs) return false;
           if (op.b == 0xFF) { a.movImm64(X15, (uint64_t)op.immI64); a.mul(kMap[op.dst], kMap[op.a], X15); }
-          else a.mul(kMap[op.dst], kMap[op.a], kMap[op.b]);
+          else {
+            if (op.b >= kMaxDirectRegs) return false;
+            a.mul(kMap[op.dst], kMap[op.a], kMap[op.b]);
+          }
           break;
         case DC_NEG_I64:
+          if (op.dst >= kMaxDirectRegs || op.a >= kMaxDirectRegs) return false;
           a.neg(kMap[op.dst], kMap[op.a]);
           break;
         case DC_RET:
+          if (op.a >= kMaxDirectRegs) return false;
           a.mov(X0, kMap[op.a]);
           a.ret();
-          for (size_t k = 0; k < a.code.size(); ++k)
-            outWords.push_back(a.code[k]);
-          return outWords.size() > 0;
+          if (a.code.oom_ || !outWords.reserve(a.code.size()))
+            return false;
+          for (size_t k = 0; k < a.code.size(); ++k) {
+            if (!outWords.push_back(a.code[k]))
+              return false;
+          }
+          return !outWords.oom_ && outWords.size() > 0;
         default:
           return false;
       }
@@ -1315,9 +1389,13 @@ static bool EmitDirectCARM64Words (const DirectCIR &ir, JitVec<uint32_t> &outWor
   else {
     return false;
   }
-  for (size_t k = 0; k < a.code.size(); ++k)
-    outWords.push_back(a.code[k]);
-  return outWords.size() > 0;
+  if (a.code.oom_ || !outWords.reserve(a.code.size()))
+    return false;
+  for (size_t k = 0; k < a.code.size(); ++k) {
+    if (!outWords.push_back(a.code[k]))
+      return false;
+  }
+  return !outWords.oom_ && outWords.size() > 0;
 }
 
 } /* namespace arm64 */

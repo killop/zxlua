@@ -23,20 +23,28 @@ struct JitVec {
   T *data_ = NULL;
   size_t size_ = 0;
   size_t cap_ = 0;
+  bool oom_ = false;
   JitVec () = default;
   ~JitVec () { if (data_ != NULL) free(data_); }
   JitVec (const JitVec &) = delete;
   JitVec &operator= (const JitVec &) = delete;
-  void reserve (size_t n) {
-    if (n <= cap_) return;
-    size_t nc = cap_ ? cap_ * 2 : 16;
+  bool reserve (size_t n) {
+    if (oom_) return false;
+    if (n <= cap_) return true;
+    size_t nc = (cap_ && cap_ <= ((size_t)-1) / 2) ? (cap_ * 2) : 16;
     if (nc < n) nc = n;
+    if (nc > ((size_t)-1) / sizeof(T)) { oom_ = true; return false; }
     T *p = (T *)realloc(data_, nc * sizeof(T));
-    if (p != NULL) { data_ = p; cap_ = nc; }
+    if (p == NULL) { oom_ = true; return false; }
+    data_ = p;
+    cap_ = nc;
+    return true;
   }
-  void push_back (const T &v) {
-    if (size_ >= cap_) reserve(size_ + 1);
-    if (size_ < cap_) data_[size_++] = v;
+  bool push_back (const T &v) {
+    if (oom_) return false;
+    if (size_ >= cap_ && !reserve(size_ + 1)) return false;
+    data_[size_++] = v;
+    return true;
   }
   size_t size () const { return size_; }
   T *data () { return data_; }
@@ -78,10 +86,10 @@ struct EntryGuard {
   GuardKind kind;
   uint8_t   vreg;          /* destination virtual slot (0..kMaxVRegs-1), or 0xFF if none */
   uint8_t   luaRegOrUv;    /* Lua register index or upvalue index */
-  uint8_t   pad;
+  uint8_t   allowIntCoerce;/* for JG_REG_F64: 0 = strict LUA_TNUMFLT (default), 1 = coerce int */
   uint32_t  u32A;          /* fullTt or expected shape_ver */
   const void *ptrA;        /* expected Table* metatable or Table* */
-  const void *ptrB;        /* slot TValue* (for TABLE_CHAIN / TABLE_SLOT_TABLE) */
+  const void *ptrB;        /* slot TValue* (for TABLE_CHAIN / TABLE_SLOT_TABLE) or expected Il2CppClass* (for OBJ) */
   const void *ptrC;        /* expected Table* value at slot */
 };
 
