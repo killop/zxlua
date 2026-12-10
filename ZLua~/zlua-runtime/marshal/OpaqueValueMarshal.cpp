@@ -51,6 +51,7 @@ struct OpaqueParameterData
 static std::vector<OpaqueParameterData> s_opaqueParameterDataStack;
 
 size_t OpaqueParameterScope::g_stackSize = 0;
+size_t OpaqueParameterScope::g_activeScopeDepth = 0;
 uint32_t OpaqueParameterScope::g_generation = 0;
 
 void OpaqueParameterScope::ShrinkStackSlow(size_t targetSize)
@@ -72,6 +73,10 @@ static void ExtractHandle(OpaqueParameterHandleType handle, HandleGenerationType
 
 static OpaqueParameterHandleType AllocateOpaqueParameterHandle(const Il2CppType* type, void* valueAddress)
 {
+    if (ZLUA_UNLIKELY(OpaqueParameterScope::g_activeScopeDepth == 0))
+    {
+        LuaException::Throw("zlua: opaque value handle cannot be pushed outside an active OpaqueParameterScope");
+    }
     IL2CPP_ASSERT(s_opaqueParameterDataStack.size() < ((size_t)1 << HandleGenerationShift));
     HandleIndexType index = (HandleIndexType)s_opaqueParameterDataStack.size();
     s_opaqueParameterDataStack.emplace_back(OpaqueParameterData{static_cast<HandleGenerationType>(OpaqueParameterScope::g_generation), type, valueAddress});
@@ -85,9 +90,9 @@ void OpaqueValueMarshal::Push(lua_State* L, void* valueAddress, const Il2CppType
     lua_pushlightuserdata(L, (void*)handle);
 }
 
-bool IsIl2CppTypeCompatible(const Il2CppType* fromType, const Il2CppType* toType)
+static bool IsIl2CppTypeCompatibleImpl(const Il2CppType* fromType, const Il2CppType* toType, bool requireExact)
 {
-    if (fromType->byref != toType->byref)
+    if (fromType == nullptr || toType == nullptr)
     {
         return false;
     }
@@ -114,18 +119,66 @@ bool IsIl2CppTypeCompatible(const Il2CppType* fromType, const Il2CppType* toType
         return fromType->type == toType->type;
     }
     case IL2CPP_TYPE_PTR:
+    {
+        return fromType->type == IL2CPP_TYPE_PTR && IsIl2CppTypeCompatibleImpl(fromType->data.type, toType->data.type, true);
+    }
+    case IL2CPP_TYPE_FNPTR:
+    {
+        return fromType->type == IL2CPP_TYPE_FNPTR && fromType->data.typeHandle == toType->data.typeHandle;
+    }
     case IL2CPP_TYPE_SZARRAY:
     {
-        return fromType->type == toType->type && IsIl2CppTypeCompatible(fromType->data.type, toType->data.type);
+        if (fromType->type != IL2CPP_TYPE_SZARRAY)
+        {
+            return false;
+        }
+        if (requireExact)
+        {
+            return IsIl2CppTypeCompatibleImpl(fromType->data.type, toType->data.type, true);
+        }
+        // CLR array covariance only applies to reference-type elements (never value-type arrays).
+        if (IsIl2CppTypeCompatibleImpl(fromType->data.type, toType->data.type, true))
+        {
+            return true;
+        }
+        return MetadataUtil::IsReferenceType(fromType->data.type) &&
+               MetadataUtil::IsReferenceType(toType->data.type) &&
+               IsIl2CppTypeCompatibleImpl(fromType->data.type, toType->data.type, false);
     }
-
+    case IL2CPP_TYPE_ARRAY:
+    {
+        if (fromType->type != IL2CPP_TYPE_ARRAY)
+        {
+            return false;
+        }
+        if (fromType->data.array == nullptr || toType->data.array == nullptr ||
+            fromType->data.array->rank != toType->data.array->rank)
+        {
+            return false;
+        }
+        if (requireExact)
+        {
+            return IsIl2CppTypeCompatibleImpl(fromType->data.array->etype, toType->data.array->etype, true);
+        }
+        if (IsIl2CppTypeCompatibleImpl(fromType->data.array->etype, toType->data.array->etype, true))
+        {
+            return true;
+        }
+        return MetadataUtil::IsReferenceType(fromType->data.array->etype) &&
+               MetadataUtil::IsReferenceType(toType->data.array->etype) &&
+               IsIl2CppTypeCompatibleImpl(fromType->data.array->etype, toType->data.array->etype, false);
+    }
     case IL2CPP_TYPE_OBJECT:
     {
         if (fromType->type == IL2CPP_TYPE_OBJECT)
         {
             return true;
         }
-        // slow path
+        if (requireExact)
+        {
+            return false;
+        }
+        // slow path: only reference types share the Il2CppObject* slot representation.
         break;
     }
     case IL2CPP_TYPE_CLASS:
@@ -150,9 +203,42 @@ bool IsIl2CppTypeCompatible(const Il2CppType* fromType, const Il2CppType* toType
     default:
         return false;
     }
+
     Il2CppClass* fromClass = il2cpp::vm::Class::FromIl2CppType(fromType);
     Il2CppClass* toClass = il2cpp::vm::Class::FromIl2CppType(toType);
-    return fromClass == toClass || il2cpp::vm::Class::IsAssignableFrom(toClass, fromClass);
+    if (fromClass == nullptr || toClass == nullptr)
+    {
+        return false;
+    }
+    if (fromClass == toClass)
+    {
+        return true;
+    }
+    if (requireExact)
+    {
+        return false;
+    }
+    // OpaqueValueMarshal::Pop performs raw memcpy; never allow value types to be
+    // bit-copied into reference-type (e.g. object/interface) slots or vice versa.
+    if (MetadataUtil::IsValueTypeClass(fromClass) || MetadataUtil::IsValueTypeClass(toClass))
+    {
+        return false;
+    }
+    return il2cpp::vm::Class::IsAssignableFrom(toClass, fromClass);
+}
+
+bool IsIl2CppTypeCompatible(const Il2CppType* fromType, const Il2CppType* toType)
+{
+    if (fromType == nullptr || toType == nullptr)
+    {
+        return false;
+    }
+    if (fromType->byref != toType->byref)
+    {
+        return false;
+    }
+    // CLR byref (ref/in/out T) is strictly invariant: ref Derived is NOT assignable to ref Base.
+    return IsIl2CppTypeCompatibleImpl(fromType, toType, toType->byref != 0);
 }
 
 static OpaqueParameterData& GetOpaqueParameterData(lua_State* L, int index)
@@ -199,11 +285,21 @@ void OpaqueValueMarshal::PopTypedReference(lua_State* L, int index, void* valueA
 void OpaqueValueMarshal::PushValueFromHandle(lua_State* L, int handleIndex)
 {
     OpaqueParameterData& data = GetOpaqueParameterData(L, handleIndex);
+    if (data.valueAddress == nullptr)
+    {
+        lua_pushnil(L);
+        return;
+    }
     if (data.type->byref)
     {
         Il2CppType derefType = *data.type;
         derefType.byref = false;
         void* derefValueAddress = *((void**)data.valueAddress);
+        if (derefValueAddress == nullptr)
+        {
+            lua_pushnil(L);
+            return;
+        }
         TypedMarshal::PushByType(L, derefValueAddress, &derefType);
     }
     else
@@ -215,16 +311,25 @@ void OpaqueValueMarshal::PushValueFromHandle(lua_State* L, int handleIndex)
 void OpaqueValueMarshal::SetValueToHandle(lua_State* L, int handleIndex, int valueIndex)
 {
     OpaqueParameterData& data = GetOpaqueParameterData(L, handleIndex);
+    if (data.valueAddress == nullptr)
+    {
+        LuaException::Throw("zlua: cannot write to null opaque handle");
+    }
     if (data.type->byref)
     {
         Il2CppType derefType = *data.type;
         derefType.byref = false;
         void* derefValueAddress = *((void**)data.valueAddress);
-        TypedMarshal::PopByType(L, valueIndex, derefValueAddress, &derefType);
+        if (derefValueAddress == nullptr)
+        {
+            LuaException::Throw("zlua: cannot write to null byref handle");
+        }
+        // A byref handle may point directly into a managed heap field or array element.
+        TypedMarshal::PopByType(L, valueIndex, derefValueAddress, &derefType, true);
     }
     else
     {
-        TypedMarshal::PopByType(L, valueIndex, data.valueAddress, data.type);
+        TypedMarshal::PopByType(L, valueIndex, data.valueAddress, data.type, true);
     }
 }
 
@@ -232,6 +337,7 @@ void OpaqueValueMarshal::ShutdownState()
 {
     s_opaqueParameterDataStack.clear();
     OpaqueParameterScope::g_stackSize = 0;
+    OpaqueParameterScope::g_activeScopeDepth = 0;
     ++OpaqueParameterScope::g_generation;
 }
 } // namespace zlua

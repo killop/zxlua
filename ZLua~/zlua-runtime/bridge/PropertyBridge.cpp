@@ -54,6 +54,11 @@ namespace
 // Reference accessors keep their direct pointer ABI while honoring those writers.
 void PropPushConfiguredReference(lua_State* L, Il2CppObject* value, const PropertyMarshalCtx* ctx)
 {
+    if (ZLUA_UNLIKELY(ctx->meta->marshalType == LuaMarshalType::OpaqueValue))
+    {
+        TypedMarshal::PushByType(L, &value, ctx->meta->type);
+        return;
+    }
     ctx->meta->cs2luaWriter(L, &value, ctx->meta);
 }
 
@@ -66,6 +71,11 @@ Il2CppObject* PropPopConfiguredReference(lua_State* L, int index, const Property
 
 void PropPushConfiguredValue(lua_State* L, void* value, const PropertyMarshalCtx* ctx)
 {
+    if (ZLUA_UNLIKELY(ctx->meta->marshalType == LuaMarshalType::OpaqueValue))
+    {
+        TypedMarshal::PushByType(L, value, ctx->meta->type);
+        return;
+    }
     ctx->meta->cs2luaWriter(L, value, ctx->meta);
 }
 
@@ -193,6 +203,11 @@ void PropPushByRefPropertyValue(lua_State* L, void* retBuf, const PropertyMarsha
     const Il2CppType* byrefType = ctx->meta->type;
     IL2CPP_ASSERT(byrefType != nullptr && byrefType->byref);
     void* fieldAddr = *(void**)retBuf;
+    if (fieldAddr == nullptr)
+    {
+        lua_pushnil(L);
+        return;
+    }
     Il2CppType bare = *byrefType;
     bare.byref = false;
     TypedMarshal::PushByType(L, fieldAddr, &bare);

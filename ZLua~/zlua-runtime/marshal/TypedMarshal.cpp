@@ -30,6 +30,8 @@
 #include "../utils/LuaException.h"
 
 #include "vm/Class.h"
+#include "gc/GarbageCollector.h"
+#include "gc/WriteBarrier.h"
 
 namespace zlua
 {
@@ -141,7 +143,7 @@ restart:
     }
 }
 
-void TypedMarshal::PopByType(lua_State* L, int idx, void* ptr, const Il2CppType* type)
+void TypedMarshal::PopByType(lua_State* L, int idx, void* ptr, const Il2CppType* type, bool needsWriteBarrier)
 {
     if (type->byref)
     {
@@ -201,16 +203,26 @@ restart:
         *(void**)ptr = PrimitiveMarshal::PopPointer(L, idx);
         break;
     case IL2CPP_TYPE_STRING:
-        *(Il2CppString**)ptr = StringMarshal::Pop(L, idx);
+    {
+        Il2CppString* str = StringMarshal::Pop(L, idx);
+        if (needsWriteBarrier)
+            il2cpp::gc::WriteBarrier::GenericStore(reinterpret_cast<Il2CppObject**>(ptr), reinterpret_cast<Il2CppObject*>(str));
+        else
+            *(Il2CppString**)ptr = str;
         break;
+    }
     case IL2CPP_TYPE_OBJECT:
     case IL2CPP_TYPE_ARRAY:
     case IL2CPP_TYPE_SZARRAY:
-        *(Il2CppObject**)ptr = ObjectMarshal::Pop(L, idx, il2cpp::vm::Class::FromIl2CppType(type));
-        break;
     case IL2CPP_TYPE_CLASS:
-        *(Il2CppObject**)ptr = ObjectMarshal::Pop(L, idx, il2cpp::vm::Class::FromIl2CppType(type));
+    {
+        Il2CppObject* obj = ObjectMarshal::Pop(L, idx, il2cpp::vm::Class::FromIl2CppType(type));
+        if (needsWriteBarrier)
+            il2cpp::gc::WriteBarrier::GenericStore(reinterpret_cast<Il2CppObject**>(ptr), obj);
+        else
+            *(Il2CppObject**)ptr = obj;
         break;
+    }
     case IL2CPP_TYPE_VALUETYPE:
     case IL2CPP_TYPE_GENERICINST:
     {
@@ -225,13 +237,23 @@ restart:
             if (klass->nullabletype)
             {
                 StructMarshal::PopNullableValue(L, idx, klass, ptr);
-                break;
             }
-            StructMarshal::PopValue(L, idx, klass, ptr);
+            else
+            {
+                StructMarshal::PopValue(L, idx, klass, ptr);
+            }
+            if (needsWriteBarrier && klass->has_references)
+            {
+                il2cpp::gc::GarbageCollector::SetWriteBarrier(reinterpret_cast<void**>(ptr), il2cpp::vm::Class::GetValueSize(klass, nullptr));
+            }
         }
         else
         {
-            *(Il2CppObject**)ptr = ObjectMarshal::Pop(L, idx, klass);
+            Il2CppObject* obj = ObjectMarshal::Pop(L, idx, klass);
+            if (needsWriteBarrier)
+                il2cpp::gc::WriteBarrier::GenericStore(reinterpret_cast<Il2CppObject**>(ptr), obj);
+            else
+                *(Il2CppObject**)ptr = obj;
         }
         break;
     }

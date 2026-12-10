@@ -22,6 +22,7 @@
 
 #include "../generated/MethodBridgeStub.h"
 #include "../marshal/ArrayMarshal.h"
+#include "../marshal/TypedMarshal.h"
 #include "../utils/CsStringHash.h"
 #include "../utils/MetadataUtil.h"
 
@@ -84,6 +85,30 @@ static void FillDefaultParam(const MethodMarshalCtx* ctx, uint8_t paramIndex, vo
     IL2CPP_ASSERT(defaults->defaultValueSlots != nullptr && defaults->defaultValueSlots[slot] != nullptr);
     std::memcpy(allocaStorage, defaults->defaultValueSlots[slot], static_cast<size_t>(paramMeta->size));
     *outParam = allocaStorage;
+}
+
+static void PushLuaMethodResultSlot(lua_State* L, void* storage, const MarshalMetaInfo* meta)
+{
+    if (ZLUA_UNLIKELY(meta->type->byref))
+    {
+        void* referredAddr = *(void**)storage;
+        if (referredAddr == nullptr)
+        {
+            lua_pushnil(L);
+            return;
+        }
+        Il2CppType bare = *meta->type;
+        bare.byref = false;
+        TypedMarshal::PushByType(L, referredAddr, &bare);
+        return;
+    }
+    if (ZLUA_UNLIKELY(meta->marshalType == LuaMarshalType::OpaqueValue))
+    {
+        // Opaque handles reference stack buffers that die upon returning to Lua.
+        TypedMarshal::PushByType(L, storage, meta->type);
+        return;
+    }
+    meta->cs2luaWriter(L, storage, meta);
 }
 
 template <bool containsOutParam>
@@ -166,7 +191,7 @@ int MethodBridge::DefaultInvokeLuaMethod(lua_State* L, void* target, int argStar
         {
             void* ret = alloca(ctx->retMeta->size);
             method->invoker_method(method->methodPointer, method, target, params, ret);
-            ctx->retMeta->cs2luaWriter(L, ret, ctx->retMeta);
+            PushLuaMethodResultSlot(L, ret, ctx->retMeta);
             pushed += ctx->retMeta->stackSlots > 0 ? ctx->retMeta->stackSlots : 1;
         }
         else
@@ -180,7 +205,7 @@ int MethodBridge::DefaultInvokeLuaMethod(lua_State* L, void* target, int argStar
             if (!MetadataUtil::IsOutParameter(method, i))
                 continue;
             const MarshalMetaInfo* paramMeta = ctx->paramsMeta[i];
-            paramMeta->cs2luaWriter(L, params[i], paramMeta);
+            PushLuaMethodResultSlot(L, params[i], paramMeta);
             pushed += OutPushSlotCount(paramMeta);
         }
 
@@ -192,7 +217,7 @@ int MethodBridge::DefaultInvokeLuaMethod(lua_State* L, void* target, int argStar
         {
             void* ret = alloca(ctx->retMeta->size);
             method->invoker_method(method->methodPointer, method, target, params, ret);
-            ctx->retMeta->cs2luaWriter(L, ret, ctx->retMeta);
+            PushLuaMethodResultSlot(L, ret, ctx->retMeta);
             return ctx->retMeta->stackSlots > 0 ? ctx->retMeta->stackSlots : 1;
         }
 

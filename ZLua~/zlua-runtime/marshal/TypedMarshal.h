@@ -249,7 +249,7 @@ class TypedMarshal
 {
   public:
     static void PushByType(lua_State* L, void* ptr, const Il2CppType* type);
-    static void PopByType(lua_State* L, int idx, void* ptr, const Il2CppType* type);
+    static void PopByType(lua_State* L, int idx, void* ptr, const Il2CppType* type, bool needsWriteBarrier = false);
 };
 
 } // namespace zlua

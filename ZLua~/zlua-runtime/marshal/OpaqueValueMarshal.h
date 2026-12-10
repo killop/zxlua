@@ -34,17 +34,21 @@ class OpaqueParameterScope
 {
   public:
     static size_t g_stackSize;
+    static size_t g_activeScopeDepth;
     static uint32_t g_generation;
     static void ShrinkStackSlow(size_t targetSize);
 
     inline OpaqueParameterScope()
         : _oldStackSize(g_stackSize)
     {
+        ++g_activeScopeDepth;
         ++g_generation;
     }
 
     inline ~OpaqueParameterScope()
     {
+        if (g_activeScopeDepth > 0)
+            --g_activeScopeDepth;
         if (ZLUA_UNLIKELY(g_stackSize != _oldStackSize))
             ShrinkStackSlow(_oldStackSize);
     }
