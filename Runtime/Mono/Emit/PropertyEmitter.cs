@@ -28,7 +28,14 @@ namespace ZLua.Emit
 {
     internal static class PropertyEmitter
     {
-        internal static void Write(IntPtr L, int getterTableRef, int setterTableRef, PropertyInfo property, bool isStatic, bool isByVal)
+        internal static void Write(
+            IntPtr L,
+            int getterTableRef,
+            int setterTableRef,
+            PropertyInfo property,
+            bool isStatic,
+            bool isByVal,
+            bool includeNonPublic = false)
         {
             if (property == null)
             {
@@ -48,8 +55,8 @@ namespace ZLua.Emit
                 return;
             }
 
-            MethodInfo getter = property.GetGetMethod(nonPublic: false);
-            MethodInfo setter = property.GetSetMethod(nonPublic: false);
+            MethodInfo getter = property.GetGetMethod(nonPublic: includeNonPublic);
+            MethodInfo setter = property.GetSetMethod(nonPublic: includeNonPublic);
 
             if (getter != null)
             {
@@ -144,6 +151,30 @@ namespace ZLua.Emit
 
             Type declaringType = property.DeclaringType;
             Type propertyType = property.PropertyType;
+            if (PointerMarshal.IsPointerLikeType(propertyType))
+            {
+                return Wrap(L =>
+                {
+                    object value;
+                    if (isStatic)
+                    {
+                        value = PointerMethodInvoker.Invoke(getter, null, Array.Empty<object>());
+                    }
+                    else if (isByVal && declaringType != null && declaringType.IsValueType)
+                    {
+                        value = ByValInstanceOps.InvokePropertyGetter(L, 1, declaringType, getter);
+                    }
+                    else
+                    {
+                        object target = BridgeMarshaling.PopTarget(L, 1, declaringType, isByVal: false);
+                        value = PointerMethodInvoker.Invoke(getter, target, Array.Empty<object>());
+                    }
+
+                    PointerMarshal.PushPointer(L, PointerMarshal.CoerceToAddress(value));
+                    return 1;
+                });
+            }
+
             ParameterExpression L = Expression.Parameter(typeof(IntPtr), "L");
 
             Expression body;
@@ -226,6 +257,30 @@ namespace ZLua.Emit
 
             Type declaringType = property.DeclaringType;
             Type propertyType = property.PropertyType;
+            if (PointerMarshal.IsPointerLikeType(propertyType))
+            {
+                return Wrap(L =>
+                {
+                    IntPtr address = PointerMarshal.PopPointer(L, 2);
+                    object value = address == IntPtr.Zero ? null : (object)address;
+                    if (isStatic)
+                    {
+                        PointerMethodInvoker.Invoke(setter, null, new[] { value });
+                    }
+                    else if (isByVal && declaringType != null && declaringType.IsValueType)
+                    {
+                        ByValInstanceOps.InvokePropertySetter(L, 1, declaringType, setter, value);
+                    }
+                    else
+                    {
+                        object target = BridgeMarshaling.PopTarget(L, 1, declaringType, isByVal: false);
+                        PointerMethodInvoker.Invoke(setter, target, new[] { value });
+                    }
+
+                    return 0;
+                });
+            }
+
             ParameterExpression L = Expression.Parameter(typeof(IntPtr), "L");
 
             Expression typedValue = TypedBridgeEmit.PopMember(L, 2, propertyType, valueBinding);
@@ -306,7 +361,13 @@ namespace ZLua.Emit
                 {
                     try
                     {
-                        return core(L);
+                        int nrets = core(L);
+                        if (NestedLuaCallPendingError.TryTake(out string pending))
+                        {
+                            return LuaDllExtension.error(L, pending);
+                        }
+
+                        return nrets;
                     }
                     catch (Exception ex)
                     {

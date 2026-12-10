@@ -531,7 +531,7 @@ namespace ZLua.Lvm
             if (StructMarshal.IsBlittable(structType))
             {
                 IntPtr ptr = StructMarshal.GetDataPointer(L, index, structType);
-                Marshal.StructureToPtr(boxed, ptr, false);
+                StructMarshal.WriteBoxedToBlittablePtr(boxed, ptr, structType);
             }
             else
             {

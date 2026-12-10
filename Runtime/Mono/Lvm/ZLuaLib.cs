@@ -106,7 +106,13 @@ namespace ZLua.Lvm
                 {
                     try
                     {
-                        return inner(L);
+                        int nrets = inner(L);
+                        if (NestedLuaCallPendingError.TryTake(out string pending))
+                        {
+                            return LuaDllExtension.error(L, pending);
+                        }
+
+                        return nrets;
                     }
                     catch (Exception ex)
                     {
@@ -184,9 +190,14 @@ namespace ZLua.Lvm
                     LuaCallbackBoundary.Throw("zlua.box expects type as first argument");
                 }
 
-                if (!type.IsValueType)
+                if (!type.IsValueType
+                    || type == typeof(void)
+                    || type.IsGenericTypeDefinition
+                    || type.ContainsGenericParameters
+                    || PointerMarshal.IsByRefLikeType(type)
+                    || PointerMarshal.IsTypedReference(type))
                 {
-                    LuaCallbackBoundary.Throw($"zlua.box expects value type, got: {type.FullName}");
+                    LuaCallbackBoundary.Throw($"zlua.box expects concrete boxable value type, got: {type.FullName}");
                 }
 
                 object value;
@@ -417,15 +428,24 @@ namespace ZLua.Lvm
                     LuaCallbackBoundary.Throw("zlua.new_szarray_by_element_type expects element type");
                 }
 
+                if (elementType == typeof(void)
+                    || elementType.IsGenericTypeDefinition
+                    || elementType.ContainsGenericParameters
+                    || PointerMarshal.IsByRefLikeType(elementType)
+                    || PointerMarshal.IsTypedReference(elementType))
+                {
+                    LuaCallbackBoundary.Throw($"zlua.new_szarray_by_element_type invalid element type: {elementType.FullName}");
+                }
+
                 if (LuaDll.lua_isinteger(L, 2) == 0)
                 {
                     LuaCallbackBoundary.Throw("zlua.new_szarray_by_element_type expects integer length");
                 }
 
                 long length = LuaDll.lua_tointeger(L, 2);
-                if (length < 0)
+                if (length < 0 || length > int.MaxValue)
                 {
-                    LuaCallbackBoundary.Throw("zlua.new_szarray_by_element_type length must be >= 0");
+                    LuaCallbackBoundary.Throw("zlua.new_szarray_by_element_type length must be >= 0 and <= Int32.MaxValue");
                 }
 
                 Array array = Array.CreateInstance(elementType, (int)length);
@@ -455,9 +475,9 @@ namespace ZLua.Lvm
                 }
 
                 long length = LuaDll.lua_tointeger(L, 2);
-                if (length < 0)
+                if (length < 0 || length > int.MaxValue)
                 {
-                    LuaCallbackBoundary.Throw("zlua.new_szarray_by_szarray_type length must be >= 0");
+                    LuaCallbackBoundary.Throw("zlua.new_szarray_by_szarray_type length must be >= 0 and <= Int32.MaxValue");
                 }
 
                 // Il2Cpp: Array::NewSpecific(arrayClass, length). CreateInstance expects the
@@ -484,9 +504,9 @@ namespace ZLua.Lvm
             try
             {
                 Type arrayType = TypeRegistry.ResolveTypeArg(L, 1);
-                if (arrayType == null || !arrayType.IsArray || arrayType.GetArrayRank() < 2)
+                if (arrayType == null || !arrayType.IsArray || (arrayType.GetArrayRank() < 2 && arrayType.IsSZArray))
                 {
-                    LuaCallbackBoundary.Throw("zlua.new_mdarray_by_mdarray_type expects mdarray type table");
+                    LuaCallbackBoundary.Throw("zlua.new_mdarray_by_mdarray_type expects mdarray or bounded 1D array type table");
                 }
 
                 Array array = CreateMdArrayInstance(L, arrayType, 2, 3);
@@ -595,7 +615,8 @@ namespace ZLua.Lvm
                 object obj = ObjectRegistry.Pop(L, 1);
                 if (obj == null)
                 {
-                    return 0;
+                    LuaDll.lua_pushnil(L);
+                    return 1;
                 }
 
                 Array array = obj as Array;
@@ -607,7 +628,7 @@ namespace ZLua.Lvm
                 }
 
                 Type elementType = arrayType.GetElementType();
-                if (elementType == null || !UnsafeUtility.IsBlittable(elementType))
+                if (elementType == null || !IsToBytesElementType(elementType))
                 {
                     LuaCallbackBoundary.Throw(
                         $"zlua argument mismatch: element type is not blittable: {elementType?.FullName}");

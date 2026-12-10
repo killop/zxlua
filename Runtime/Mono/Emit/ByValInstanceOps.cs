@@ -70,11 +70,11 @@ namespace ZLua.Emit
                 if (fieldType.IsEnum)
                 {
                     Type underlying = Enum.GetUnderlyingType(fieldType);
-                    object raw = Marshal.PtrToStructure(fieldPtr, underlying);
+                    object raw = StructMarshal.ReadBlittablePtrToBoxed(fieldPtr, underlying);
                     return Enum.ToObject(fieldType, raw);
                 }
 
-                return Marshal.PtrToStructure(fieldPtr, fieldType);
+                return StructMarshal.ReadBlittablePtrToBoxed(fieldPtr, fieldType);
             }
         }
 
@@ -98,8 +98,9 @@ namespace ZLua.Emit
                 else if (fieldType.IsEnum)
                 {
                     value = Enum.ToObject(fieldType, value);
-                    value = Convert.ChangeType(value, Enum.GetUnderlyingType(fieldType));
-                    Marshal.StructureToPtr(value, fieldPtr, false);
+                    Type underlying = Enum.GetUnderlyingType(fieldType);
+                    value = Convert.ChangeType(value, underlying);
+                    StructMarshal.WriteBoxedToBlittablePtr(value, fieldPtr, underlying);
                     return;
                 }
                 else if (value.GetType() != fieldType)
@@ -107,7 +108,7 @@ namespace ZLua.Emit
                     value = Convert.ChangeType(value, fieldType);
                 }
 
-                Marshal.StructureToPtr(value, fieldPtr, false);
+                StructMarshal.WriteBoxedToBlittablePtr(value, fieldPtr, fieldType);
             }
         }
 
@@ -170,13 +171,64 @@ namespace ZLua.Emit
             il.Emit(OpCodes.Call, asRef);
 
             ParameterInfo[] parameters = method.GetParameters();
+            LocalBuilder[] byRefLocals = null;
             for (int i = 0; i < parameters.Length; i++)
             {
-                EmitLoadArg(il, parameters[i].ParameterType, i);
+                Type paramType = parameters[i].ParameterType;
+                if (paramType.IsByRef)
+                {
+                    Type elementType = paramType.GetElementType();
+                    if (byRefLocals == null)
+                    {
+                        byRefLocals = new LocalBuilder[parameters.Length];
+                    }
+
+                    LocalBuilder local = il.DeclareLocal(elementType);
+                    byRefLocals[i] = local;
+                    if (!parameters[i].IsOut)
+                    {
+                        EmitLoadArg(il, elementType, i);
+                        il.Emit(OpCodes.Stloc, local);
+                    }
+
+                    il.Emit(OpCodes.Ldloca, local);
+                }
+                else
+                {
+                    EmitLoadArg(il, paramType, i);
+                }
             }
 
             il.Emit(OpCodes.Call, method);
             EmitBoxReturn(il, method.ReturnType);
+
+            if (byRefLocals != null)
+            {
+                LocalBuilder retLocal = il.DeclareLocal(typeof(object));
+                il.Emit(OpCodes.Stloc, retLocal);
+                for (int i = 0; i < parameters.Length; i++)
+                {
+                    LocalBuilder local = byRefLocals[i];
+                    if (local == null)
+                    {
+                        continue;
+                    }
+
+                    Type elementType = parameters[i].ParameterType.GetElementType();
+                    il.Emit(OpCodes.Ldarg_2);
+                    il.Emit(OpCodes.Ldc_I4, i);
+                    il.Emit(OpCodes.Ldloc, local);
+                    if (elementType.IsValueType)
+                    {
+                        il.Emit(OpCodes.Box, elementType);
+                    }
+
+                    il.Emit(OpCodes.Stelem_Ref);
+                }
+
+                il.Emit(OpCodes.Ldloc, retLocal);
+            }
+
             il.Emit(OpCodes.Ret);
 
             return (Func<IntPtr, int, object[], object>)dm.CreateDelegate(

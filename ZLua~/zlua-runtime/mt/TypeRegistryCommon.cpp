@@ -324,7 +324,30 @@ static int UnaryOperatorWrapper(lua_State* L)
     return 1;
 }
 
-static void BindOperatorsToInstanceMetatable(lua_State* L, TypeBinding* binding, int mtIndex)
+static int EqualityOperatorWrapper(lua_State* L)
+{
+    lua_pushvalue(L, lua_upvalueindex(1));
+    lua_pushvalue(L, 1);
+    lua_pushvalue(L, 2);
+    if (lua_pcall(L, 2, 1, 0) != LUA_OK)
+    {
+        const char* err = lua_tostring(L, -1);
+        if (err != nullptr &&
+            (std::strstr(err, "zlua argument mismatch") != nullptr ||
+             std::strstr(err, "zlua: no matching overload") != nullptr ||
+             std::strstr(err, "zlua: no overload") != nullptr ||
+             std::strstr(err, "zlua: argument mismatch") != nullptr))
+        {
+            lua_pop(L, 1);
+            lua_pushboolean(L, 0);
+            return 1;
+        }
+        return lua_error(L);
+    }
+    return 1;
+}
+
+static void BindOperatorsToInstanceMetatable(lua_State* L, TypeBinding* binding, int mtIndex, bool skipEquality = false)
 {
     if (binding == nullptr)
         return;
@@ -358,6 +381,10 @@ static void BindOperatorsToInstanceMetatable(lua_State* L, TypeBinding* binding,
 
     for (size_t i = 0; i < sizeof(kOpMappings) / sizeof(kOpMappings[0]); ++i)
     {
+        const bool isEq = std::strcmp(kOpMappings[i].luaMeta, LuaConsts::MetaEq) == 0;
+        if (isEq && skipEquality)
+            continue;
+
         auto it = binding->staticMap.find(kOpMappings[i].csName);
         if (it == binding->staticMap.end() || it->second.kind != MetaKind::Method)
             continue;
@@ -366,6 +393,10 @@ static void BindOperatorsToInstanceMetatable(lua_State* L, TypeBinding* binding,
         if (kOpMappings[i].isUnary)
         {
             lua_pushcclosure(L, UnaryOperatorWrapper, 1);
+        }
+        else if (isEq)
+        {
+            lua_pushcclosure(L, EqualityOperatorWrapper, 1);
         }
         lua_setfield(L, mtIndex, kOpMappings[i].luaMeta);
     }
@@ -1007,7 +1038,8 @@ void TypeRegistryCommon::AttachByObjInstanceMetatable(lua_State* L, Il2CppClass*
                           tostring != nullptr ? tostring : ObjectInstanceToString, InstanceByObjIndex, InstanceByObjNewIndex, hasIndexer);
     lua_pushcfunction(L, ObjectInstanceEquals);
     lua_setfield(L, mtIndex, LuaConsts::MetaEq);
-    BindOperatorsToInstanceMetatable(L, binding, mtIndex);
+    // Boxed value types keep ObjectInstanceEquals (op_Equality takes ByVal structs and would reject ByObj).
+    BindOperatorsToInstanceMetatable(L, binding, mtIndex, /*skipEquality*/ true);
     BindEnumerablePairs(L, klass, mtIndex);
 #if ZLUA_FAST_METATABLE
 #if defined(ZLUA_FASTMT_V2)
@@ -1049,7 +1081,7 @@ void TypeRegistryCommon::AttachReferenceInstanceMetatable(lua_State* L, Il2CppCl
                           ObjectInstanceToString, InstanceReferenceIndex, InstanceReferenceNewIndex, hasIndexer);
     lua_pushcfunction(L, ObjectInstanceEquals);
     lua_setfield(L, mtIndex, LuaConsts::MetaEq);
-    BindOperatorsToInstanceMetatable(L, binding, mtIndex);
+    BindOperatorsToInstanceMetatable(L, binding, mtIndex, /*skipEquality*/ false);
     BindEnumerablePairs(L, klass, mtIndex);
 #if ZLUA_FAST_METATABLE
 #if defined(ZLUA_FASTMT_V2)

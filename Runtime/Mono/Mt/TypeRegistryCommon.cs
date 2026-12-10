@@ -178,6 +178,18 @@ namespace ZLua.Mt
             TypeMemberLuaIndexer.BindInstanceMetatable(L, type, mtIndex, methodIdx, getterIdx, setterIdx, isByVal: true);
             LuaDll.lua_pop(L, 3);
 
+            if (typeof(IEnumerable).IsAssignableFrom(type) && type != typeof(string))
+            {
+                if (LuaDll.lua_getglobal(L, "__zlua_xlua_enumerable_pairs") == LuaDataType.Function)
+                {
+                    LuaDll.lua_setfield(L, mtIndex, LuaConsts.MetaPairs);
+                }
+                else
+                {
+                    LuaDll.lua_pop(L, 1);
+                }
+            }
+
             LuaDll.lua_setfield(L, typeTableIndex, LuaConsts.ByValInstanceMt);
         }
 
@@ -307,14 +319,28 @@ namespace ZLua.Mt
         [MonoLuaCallback(typeof(LuaCSFunction))]
         private static int DelegateInstanceCall(IntPtr L)
         {
+            LuaCallbackBoundary.Enter();
             try
             {
-                object obj = ObjectRegistry.PopThis(L, 1);
-                return DelegateInvokerCache.Invoke(obj as Delegate, L);
+                try
+                {
+                    object obj = ObjectRegistry.PopThis(L, 1);
+                    int nrets = DelegateInvokerCache.Invoke(obj as Delegate, L);
+                    if (NestedLuaCallPendingError.TryTake(out string pending))
+                    {
+                        return LuaDllExtension.error(L, pending);
+                    }
+
+                    return nrets;
+                }
+                catch (Exception ex)
+                {
+                    return LuaCallbackBoundary.ToLuaError(L, ex);
+                }
             }
-            catch (Exception ex)
+            finally
             {
-                return LuaCallbackBoundary.ToLuaError(L, ex);
+                LuaCallbackBoundary.Leave();
             }
         }
 
@@ -408,6 +434,11 @@ namespace ZLua.Mt
                 {
                     object obj = ObjectRegistry.Pop(L, 1);
                     string text = obj != null ? (obj.ToString() ?? string.Empty) : "<null>";
+                    if (NestedLuaCallPendingError.TryTake(out string pending))
+                    {
+                        return LuaDllExtension.error(L, pending);
+                    }
+
                     PrimitiveMarshal.PushString(L, text);
                     return 1;
                 }
@@ -441,7 +472,13 @@ namespace ZLua.Mt
 
                         Type structType = TypeHandleStore.GetType(header->TypeHandle);
                         object boxed = StructMarshal.PopValue(L, 1, structType);
-                        PrimitiveMarshal.PushString(L, boxed?.ToString() ?? string.Empty);
+                        string text = boxed?.ToString() ?? string.Empty;
+                        if (NestedLuaCallPendingError.TryTake(out string pending))
+                        {
+                            return LuaDllExtension.error(L, pending);
+                        }
+
+                        PrimitiveMarshal.PushString(L, text);
                         return 1;
                     }
                 }
@@ -459,23 +496,36 @@ namespace ZLua.Mt
         [MonoLuaCallback(typeof(LuaCSFunction))]
         private static int ByObjDefaultEq(IntPtr L)
         {
+            LuaCallbackBoundary.Enter();
             try
             {
-                bool aOk = ObjectRegistry.TryGetObject(L, 1, out object a);
-                bool bOk = ObjectRegistry.TryGetObject(L, 2, out object b);
-                if (!aOk || !bOk)
+                try
                 {
-                    LuaDll.lua_pushboolean(L, 0);
+                    bool aOk = ObjectRegistry.TryGetObject(L, 1, out object a);
+                    bool bOk = ObjectRegistry.TryGetObject(L, 2, out object b);
+                    if (!aOk || !bOk)
+                    {
+                        LuaDll.lua_pushboolean(L, 0);
+                        return 1;
+                    }
+
+                    bool eq = ReferenceEquals(a, b) || (a != null && a.Equals(b));
+                    if (NestedLuaCallPendingError.TryTake(out string pending))
+                    {
+                        return LuaDllExtension.error(L, pending);
+                    }
+
+                    LuaDll.lua_pushboolean(L, eq ? 1 : 0);
                     return 1;
                 }
-
-                bool eq = ReferenceEquals(a, b) || (a != null && a.Equals(b));
-                LuaDll.lua_pushboolean(L, eq ? 1 : 0);
-                return 1;
+                catch (Exception ex)
+                {
+                    return LuaCallbackBoundary.ToLuaError(L, ex);
+                }
             }
-            catch (Exception ex)
+            finally
             {
-                return LuaCallbackBoundary.ToLuaError(L, ex);
+                LuaCallbackBoundary.Leave();
             }
         }
 

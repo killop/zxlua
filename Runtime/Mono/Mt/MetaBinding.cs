@@ -23,6 +23,7 @@ using System.Collections.Generic;
 using System.Reflection;
 using System.Text;
 using ZLua.Emit;
+using ZLua.Marshaling;
 using ZLua.Utils;
 
 namespace ZLua.Mt
@@ -141,6 +142,39 @@ namespace ZLua.Mt
             var addedByObj = new List<MetaInfo>();
             var addedByVal = new List<MetaInfo>();
 
+            // Include non-public constructors on target type.
+            bool addedCtor = false;
+            ConstructorInfo[] nonPublicCtors = type.GetConstructors(BindingFlags.NonPublic | BindingFlags.Instance);
+            for (int i = 0; i < nonPublicCtors.Length; i++)
+            {
+                if (!binding.Constructors.Contains(nonPublicCtors[i]))
+                {
+                    binding.Constructors.Add(nonPublicCtors[i]);
+                    addedCtor = true;
+                }
+            }
+
+            // Re-emit existing public properties that may have a private getter or private setter (e.g. { get; private set; }).
+            foreach (KeyValuePair<string, MetaInfo> kv in binding.StaticMap)
+            {
+                if (kv.Value.Kind == MetaKind.Property)
+                {
+                    addedStatic.Add(kv.Value);
+                }
+            }
+
+            foreach (KeyValuePair<string, MetaInfo> kv in binding.ByObjInstanceMap)
+            {
+                if (kv.Value.Kind == MetaKind.Property)
+                {
+                    addedByObj.Add(kv.Value);
+                    if (NeedsByValInstanceMap(type))
+                    {
+                        addedByVal.Add(kv.Value);
+                    }
+                }
+            }
+
             Type walk = type;
             while (walk != null && walk != typeof(object) && walk != typeof(ValueType) && walk != typeof(Enum))
             {
@@ -213,6 +247,47 @@ namespace ZLua.Mt
                         if (NeedsByValInstanceMap(type))
                         {
                             binding.ByValInstanceMap[prop.Name] = info;
+                            addedByVal.Add(info);
+                        }
+                    }
+                }
+
+                EventInfo[] events = walk.GetEvents(nonPublicDeclared);
+                for (int i = 0; i < events.Length; i++)
+                {
+                    EventInfo ev = events[i];
+                    MethodInfo addMethod = ev.GetAddMethod(nonPublic: true);
+                    MethodInfo removeMethod = ev.GetRemoveMethod(nonPublic: true);
+                    if (addMethod == null && removeMethod == null)
+                    {
+                        continue;
+                    }
+
+                    bool isStatic = (addMethod != null && addMethod.IsStatic) || (removeMethod != null && removeMethod.IsStatic);
+                    Dictionary<string, MetaInfo> map = isStatic ? binding.StaticMap : binding.ByObjInstanceMap;
+                    if (map.ContainsKey(ev.Name))
+                    {
+                        continue;
+                    }
+
+                    MetaInfo info = new MetaInfo
+                    {
+                        Kind = MetaKind.Event,
+                        Name = ev.Name,
+                        IsStatic = isStatic,
+                        Event = ev,
+                    };
+                    map[ev.Name] = info;
+                    if (isStatic)
+                    {
+                        addedStatic.Add(info);
+                    }
+                    else
+                    {
+                        addedByObj.Add(info);
+                        if (NeedsByValInstanceMap(type))
+                        {
+                            binding.ByValInstanceMap[ev.Name] = info;
                             addedByVal.Add(info);
                         }
                     }
@@ -308,6 +383,18 @@ namespace ZLua.Mt
                 {
                     MemberTableEmitter.FillItems(L, binding, binding.ByValInstanceTables, addedByVal, isStatic: false, isByVal: true);
                 }
+
+                if (addedCtor && TypeRegistry.TryPushInternedTypeTable(L, type))
+                {
+                    try
+                    {
+                        ConstructorEmitter.BindCall(L, LuaDll.lua_gettop(L), binding);
+                    }
+                    finally
+                    {
+                        LuaDll.lua_pop(L, 1);
+                    }
+                }
             }
         }
 
@@ -389,7 +476,7 @@ namespace ZLua.Mt
                 isSignature,
                 genericArity,
                 isStaticCandidate: false,
-                isByValCandidate: false,
+                isByValCandidate: StructMarshal.IsStructType(ownerType),
                 ref match,
                 ref matchStatic,
                 ref matchByVal,
@@ -675,37 +762,60 @@ namespace ZLua.Mt
             }
         }
 
+        private static List<Type> GetTypesForMemberScan(Type type)
+        {
+            var result = new List<Type> { type };
+            if (type.IsInterface)
+            {
+                Type[] baseInterfaces = type.GetInterfaces();
+                for (int i = 0; i < baseInterfaces.Length; i++)
+                {
+                    if (!result.Contains(baseInterfaces[i]))
+                    {
+                        result.Add(baseInterfaces[i]);
+                    }
+                }
+            }
+
+            return result;
+        }
+
         private static void CollectEvents(TypeBinding binding, Type type)
         {
-            EventInfo[] events = type.GetEvents(BindingFlags.Public | BindingFlags.Instance | BindingFlags.Static);
-            for (int i = 0; i < events.Length; i++)
+            List<Type> scanTypes = GetTypesForMemberScan(type);
+            for (int t = 0; t < scanTypes.Count; t++)
             {
-                EventInfo ev = events[i];
-                MethodInfo addMethod = ev.GetAddMethod(nonPublic: false);
-                MethodInfo removeMethod = ev.GetRemoveMethod(nonPublic: false);
-                if (addMethod == null && removeMethod == null)
+                EventInfo[] events = scanTypes[t].GetEvents(
+                    BindingFlags.Public | BindingFlags.Instance | BindingFlags.Static | BindingFlags.FlattenHierarchy);
+                for (int i = 0; i < events.Length; i++)
                 {
-                    continue;
-                }
+                    EventInfo ev = events[i];
+                    MethodInfo addMethod = ev.GetAddMethod(nonPublic: false);
+                    MethodInfo removeMethod = ev.GetRemoveMethod(nonPublic: false);
+                    if (addMethod == null && removeMethod == null)
+                    {
+                        continue;
+                    }
 
-                bool isStatic = (addMethod != null && addMethod.IsStatic) || (removeMethod != null && removeMethod.IsStatic);
-                Dictionary<string, MetaInfo> map = isStatic ? binding.StaticMap : binding.ByObjInstanceMap;
-                if (map.ContainsKey(ev.Name))
-                {
-                    continue;
-                }
+                    bool isStatic = (addMethod != null && addMethod.IsStatic) || (removeMethod != null && removeMethod.IsStatic);
+                    Dictionary<string, MetaInfo> map = isStatic ? binding.StaticMap : binding.ByObjInstanceMap;
+                    if (map.ContainsKey(ev.Name))
+                    {
+                        continue;
+                    }
 
-                MetaInfo info = new MetaInfo
-                {
-                    Kind = MetaKind.Event,
-                    Name = ev.Name,
-                    IsStatic = isStatic,
-                    Event = ev,
-                };
-                map[ev.Name] = info;
-                if (!isStatic && NeedsByValInstanceMap(type))
-                {
-                    binding.ByValInstanceMap[ev.Name] = info;
+                    MetaInfo info = new MetaInfo
+                    {
+                        Kind = MetaKind.Event,
+                        Name = ev.Name,
+                        IsStatic = isStatic,
+                        Event = ev,
+                    };
+                    map[ev.Name] = info;
+                    if (!isStatic && NeedsByValInstanceMap(type))
+                    {
+                        binding.ByValInstanceMap[ev.Name] = info;
+                    }
                 }
             }
         }
@@ -721,60 +831,65 @@ namespace ZLua.Mt
 
         private static void CollectMethods(TypeBinding binding, Type type)
         {
-            // Include inherited public instance and static methods (e.g. GameObject.Destroy / Instantiate / op_Equality from UnityEngine.Object).
-            MethodInfo[] methods = type.GetMethods(
-                BindingFlags.Public | BindingFlags.Instance | BindingFlags.Static | BindingFlags.FlattenHierarchy);
-            for (int i = 0; i < methods.Length; i++)
+            // Include inherited public instance and static methods, plus base interface methods for interface types.
+            List<Type> scanTypes = GetTypesForMemberScan(type);
+            var seenMethods = new HashSet<MethodInfo>();
+            for (int t = 0; t < scanTypes.Count; t++)
             {
-                MethodInfo method = methods[i];
-                if (method.IsConstructor)
+                MethodInfo[] methods = scanTypes[t].GetMethods(
+                    BindingFlags.Public | BindingFlags.Instance | BindingFlags.Static | BindingFlags.FlattenHierarchy);
+                for (int i = 0; i < methods.Length; i++)
                 {
-                    continue;
-                }
-
-                // Property accessors are registered via PropertyInfo; keep add_/remove_ as methods (D5).
-                if (method.IsSpecialName
-                    && (method.Name.StartsWith("get_", StringComparison.Ordinal)
-                        || method.Name.StartsWith("set_", StringComparison.Ordinal)))
-                {
-                    continue;
-                }
-
-                // Skip object finalizer noise
-                if (method.DeclaringType == typeof(object) && method.Name == "Finalize")
-                {
-                    continue;
-                }
-
-                // Spec: [LuaAlias] / XML alias replaces MethodInfo.Name (do not also keep the default name).
-                string finalName = GetLuaFinalName(method);
-                Dictionary<string, MetaInfo> map = method.IsStatic
-                    ? binding.StaticMap
-                    : binding.ByObjInstanceMap;
-
-                if (map.TryGetValue(finalName, out MetaInfo existing))
-                {
-                    if (existing.Kind != MetaKind.Method)
+                    MethodInfo method = methods[i];
+                    if (method.IsConstructor || !seenMethods.Add(method))
                     {
-                        continue; // methodTable wins only if first; keep first kind
+                        continue;
                     }
 
-                    if (existing.MethodOverloads == null)
+                    // Property accessors are registered via PropertyInfo; keep add_/remove_ as methods (D5).
+                    if (method.IsSpecialName
+                        && (method.Name.StartsWith("get_", StringComparison.Ordinal)
+                            || method.Name.StartsWith("set_", StringComparison.Ordinal)))
                     {
-                        existing.MethodOverloads = new List<MethodInfo> { existing.Method };
+                        continue;
                     }
 
-                    existing.MethodOverloads.Add(method);
-                    continue;
-                }
+                    // Skip object finalizer noise
+                    if (method.DeclaringType == typeof(object) && method.Name == "Finalize")
+                    {
+                        continue;
+                    }
 
-                map[finalName] = new MetaInfo
-                {
-                    Kind = MetaKind.Method,
-                    Name = finalName,
-                    IsStatic = method.IsStatic,
-                    Method = method,
-                };
+                    // Spec: [LuaAlias] / XML alias replaces MethodInfo.Name (do not also keep the default name).
+                    string finalName = GetLuaFinalName(method);
+                    Dictionary<string, MetaInfo> map = method.IsStatic
+                        ? binding.StaticMap
+                        : binding.ByObjInstanceMap;
+
+                    if (map.TryGetValue(finalName, out MetaInfo existing))
+                    {
+                        if (existing.Kind != MetaKind.Method)
+                        {
+                            continue; // methodTable wins only if first; keep first kind
+                        }
+
+                        if (existing.MethodOverloads == null)
+                        {
+                            existing.MethodOverloads = new List<MethodInfo> { existing.Method };
+                        }
+
+                        existing.MethodOverloads.Add(method);
+                        continue;
+                    }
+
+                    map[finalName] = new MetaInfo
+                    {
+                        Kind = MetaKind.Method,
+                        Name = finalName,
+                        IsStatic = method.IsStatic,
+                        Method = method,
+                    };
+                }
             }
 
             // Value types: ByVal instance map mirrors ByObj method names (Emit differs in Phase 3).
@@ -935,10 +1050,33 @@ namespace ZLua.Mt
 
         private static void CollectFieldsAndProperties(TypeBinding binding, Type type)
         {
-            // Flatten inheritance: walk from most-derived to base; first wins.
-            Type walk = type;
-            while (walk != null && walk != typeof(object) && walk != typeof(ValueType) && walk != typeof(Enum))
+            // Flatten inheritance: walk from most-derived to base (or base interfaces for interface types); first wins.
+            var scanTypes = new List<Type>();
+            if (type.IsInterface)
             {
+                scanTypes.Add(type);
+                Type[] baseInterfaces = type.GetInterfaces();
+                for (int i = 0; i < baseInterfaces.Length; i++)
+                {
+                    if (!scanTypes.Contains(baseInterfaces[i]))
+                    {
+                        scanTypes.Add(baseInterfaces[i]);
+                    }
+                }
+            }
+            else
+            {
+                Type walk = type;
+                while (walk != null && walk != typeof(object) && walk != typeof(ValueType) && walk != typeof(Enum))
+                {
+                    scanTypes.Add(walk);
+                    walk = walk.BaseType;
+                }
+            }
+
+            for (int t = 0; t < scanTypes.Count; t++)
+            {
+                Type walk = scanTypes[t];
                 FieldInfo[] fields = walk.GetFields(PublicDeclared);
                 for (int i = 0; i < fields.Length; i++)
                 {
@@ -1006,8 +1144,6 @@ namespace ZLua.Mt
                         binding.ByValInstanceMap[prop.Name] = info;
                     }
                 }
-
-                walk = walk.BaseType;
             }
         }
 
@@ -1018,8 +1154,33 @@ namespace ZLua.Mt
             MethodInfo accessor,
             bool isStatic)
         {
-            if (accessor == null || map.ContainsKey(accessor.Name))
+            if (accessor == null)
             {
+                return;
+            }
+
+            if (map.TryGetValue(accessor.Name, out MetaInfo existing))
+            {
+                if (existing.Kind != MetaKind.Method)
+                {
+                    return;
+                }
+
+                if (existing.MethodOverloads == null)
+                {
+                    if (existing.Method == accessor)
+                    {
+                        return;
+                    }
+
+                    existing.MethodOverloads = new List<MethodInfo> { existing.Method };
+                }
+
+                if (!existing.MethodOverloads.Contains(accessor))
+                {
+                    existing.MethodOverloads.Add(accessor);
+                }
+
                 return;
             }
 

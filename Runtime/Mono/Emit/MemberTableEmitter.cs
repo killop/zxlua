@@ -139,7 +139,8 @@ namespace ZLua.Emit
                         tables.FieldSetterTableRef,
                         info.Property,
                         isStatic,
-                        isByVal);
+                        isByVal,
+                        includeNonPublic: MetaBinding.IsPrivateAccessible(binding.Type));
                     break;
 
                 case MetaKind.Method:
@@ -147,7 +148,14 @@ namespace ZLua.Emit
                     break;
 
                 case MetaKind.Event:
-                    EmitEventClosure(L, tables.MethodTableRef, info.Event, binding.Type, isStatic, isByVal);
+                    EmitEventClosure(
+                        L,
+                        tables.MethodTableRef,
+                        info.Event,
+                        binding.Type,
+                        isStatic,
+                        isByVal,
+                        includeNonPublic: MetaBinding.IsPrivateAccessible(binding.Type));
                     break;
             }
         }
@@ -158,15 +166,16 @@ namespace ZLua.Emit
             EventInfo ev,
             Type ownerType,
             bool isStatic,
-            bool isByVal)
+            bool isByVal,
+            bool includeNonPublic = false)
         {
             if (ev == null)
             {
                 return;
             }
 
-            MethodInfo addMethod = ev.GetAddMethod(nonPublic: false);
-            MethodInfo removeMethod = ev.GetRemoveMethod(nonPublic: false);
+            MethodInfo addMethod = ev.GetAddMethod(nonPublic: includeNonPublic);
+            MethodInfo removeMethod = ev.GetRemoveMethod(nonPublic: includeNonPublic);
             Type handlerType = ev.EventHandlerType;
             if (handlerType == null)
             {
@@ -182,6 +191,16 @@ namespace ZLua.Emit
                     {
                         int opIdx = isStatic ? 1 : 2;
                         int fnIdx = isStatic ? 2 : 3;
+                        // Support colon call on static events: CS.Hero:OnGlobal('+', fn)
+                        if (isStatic
+                            && LuaDll.lua_gettop(luaState) >= 3
+                            && LuaDll.lua_type(luaState, 1) == LuaDataType.Table
+                            && TypeRegistry.GetTypeFromTypeTable(luaState, 1) != null)
+                        {
+                            opIdx = 2;
+                            fnIdx = 3;
+                        }
+
                         if (LuaDll.lua_gettop(luaState) < fnIdx || LuaDll.lua_type(luaState, opIdx) != LuaDataType.String)
                         {
                             LuaCallbackBoundary.Throw($"xlua event '{ev.Name}' expects ('+'|'-', handler)");
@@ -208,16 +227,23 @@ namespace ZLua.Emit
                             LuaCallbackBoundary.Throw($"xlua event '{ev.Name}' does not support '{op}'");
                         }
 
-                        object targetObj = null;
-                        if (!isStatic)
+                        Delegate handler = DelegateMarshal.Pop(luaState, fnIdx, handlerType);
+                        if (!isStatic && isByVal && ownerType != null && ownerType.IsValueType)
                         {
-                            targetObj = isByVal
-                                ? StructMarshal.PopValue(luaState, 1, ownerType)
-                                : ObjectRegistry.PopThis(luaState, 1);
+                            // Mutate ByVal struct payload / companion box in-place so event subscription persists.
+                            ByValInstanceOps.InvokeInstance(luaState, 1, ownerType, targetMethod, new object[] { handler });
+                        }
+                        else
+                        {
+                            object targetObj = isStatic ? null : ObjectRegistry.PopThis(luaState, 1);
+                            targetMethod.Invoke(targetObj, new object[] { handler });
                         }
 
-                        Delegate handler = DelegateMarshal.Pop(luaState, fnIdx, handlerType);
-                        targetMethod.Invoke(targetObj, new object[] { handler });
+                        if (NestedLuaCallPendingError.TryTake(out string pending))
+                        {
+                            return LuaDllExtension.error(luaState, pending);
+                        }
+
                         return 0;
                     }
                     catch (TargetInvocationException tie) when (tie.InnerException != null)
@@ -266,6 +292,7 @@ namespace ZLua.Emit
                         continue;
                     }
 
+                    bool isEq = metaName == LuaConsts.MetaEq;
                     if (isUnary)
                     {
                         // Lua 5.2+ passes (a, a) to __unm / __bnot; trim to 1 arg for C# unary operator.
@@ -273,11 +300,22 @@ namespace ZLua.Emit
                         LuaCSFunction unaryWrap = WrapUnaryOperator(opRef);
                         ClosurePin.Push(L, unaryWrap);
                     }
+                    else if (isEq)
+                    {
+                        // Cross-type comparisons (e.g. vec3 == vec2) must return false instead of throwing.
+                        int opRef = LuaDll.luaL_ref(L, LuaConsts.LuaRegistryIndex);
+                        LuaCSFunction eqWrap = WrapEqualityOperator(opRef);
+                        ClosurePin.Push(L, eqWrap);
+                    }
 
                     int opClosureIdx = LuaDll.lua_gettop(L);
 
                     AssignMetamethodOnField(L, absTypeTable, LuaConsts.ByValInstanceMt, metaName, opClosureIdx);
-                    AssignMetamethodOnField(L, absTypeTable, LuaConsts.ByObjInstanceMt, metaName, opClosureIdx);
+                    // Value types keep ByObjDefaultEq on ByObjInstanceMt so boxed struct equality (box(v1)==box(v2)) works.
+                    if (!isEq || !binding.Type.IsValueType)
+                    {
+                        AssignMetamethodOnField(L, absTypeTable, LuaConsts.ByObjInstanceMt, metaName, opClosureIdx);
+                    }
 
                     LuaDll.lua_pop(L, 1);
                 }
@@ -315,6 +353,58 @@ namespace ZLua.Emit
                         if (LuaDll.lua_pcall(L, 1, 1, 0) != 0)
                         {
                             return LuaCallbackGate.ErrorSentinel;
+                        }
+
+                        if (NestedLuaCallPendingError.TryTake(out string pending))
+                        {
+                            return LuaDllExtension.error(L, pending);
+                        }
+
+                        return 1;
+                    }
+                    catch (Exception ex)
+                    {
+                        return LuaCallbackBoundary.ToLuaError(L, ex);
+                    }
+                }
+                finally
+                {
+                    LuaCallbackBoundary.Leave();
+                }
+            };
+        }
+
+        private static LuaCSFunction WrapEqualityOperator(int opClosureRef)
+        {
+            return L =>
+            {
+                LuaCallbackBoundary.Enter();
+                try
+                {
+                    try
+                    {
+                        LuaDll.lua_rawgeti(L, LuaConsts.LuaRegistryIndex, opClosureRef);
+                        LuaDll.lua_pushvalue(L, 1);
+                        LuaDll.lua_pushvalue(L, 2);
+                        if (LuaDll.lua_pcall(L, 2, 1, 0) != 0)
+                        {
+                            string err = LuaDllExtension.tostring(L, -1);
+                            if (err != null
+                                && (err.IndexOf("zlua argument mismatch", StringComparison.Ordinal) >= 0
+                                    || err.IndexOf("zlua: no matching overload", StringComparison.Ordinal) >= 0
+                                    || err.IndexOf("zlua: no overload", StringComparison.Ordinal) >= 0))
+                            {
+                                LuaDll.lua_pop(L, 1);
+                                LuaDll.lua_pushboolean(L, 0);
+                                return 1;
+                            }
+
+                            return LuaCallbackGate.ErrorSentinel;
+                        }
+
+                        if (NestedLuaCallPendingError.TryTake(out string pending))
+                        {
+                            return LuaDllExtension.error(L, pending);
                         }
 
                         return 1;

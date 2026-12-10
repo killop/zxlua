@@ -132,7 +132,7 @@ namespace ZLua.DelegateImpl
             throw new NotSupportedException($"unsupported LuaMarshalAs push for string ({marshalType})");
         }
 
-        internal static void PushStruct<TStruct>(IntPtr L, TStruct value, LuaMarshalType marshalType) where TStruct : struct
+        internal static void PushStruct<TStruct>(IntPtr L, TStruct value, LuaMarshalType marshalType)
         {
             if (marshalType == LuaMarshalType.OpaqueValue)
             {
@@ -151,7 +151,7 @@ namespace ZLua.DelegateImpl
             throw new NotSupportedException($"unsupported LuaMarshalAs push for {typeof(TStruct).Name} ({marshalType})");
         }
 
-        internal static IntPtr PushByRefOpaque<T>(IntPtr L, ref T value) where T : struct
+        internal static IntPtr PushByRefOpaque<T>(IntPtr L, ref T value)
         {
             object boxed = value;
             IntPtr handle = StructOpaqueScope.RegisterStruct(boxed, typeof(T));
@@ -159,11 +159,18 @@ namespace ZLua.DelegateImpl
             return handle;
         }
 
-        internal static void WriteBackByRefOpaque<T>(IntPtr handle, ref T value) where T : struct
+        internal static void WriteBackByRefOpaque<T>(IntPtr handle, ref T value)
         {
-            if (StructOpaqueScope.TryResolve(handle, typeof(T), out object updated) && updated is T typed)
+            if (StructOpaqueScope.TryResolve(handle, typeof(T), out object updated))
             {
-                value = typed;
+                if (updated == null)
+                {
+                    value = default;
+                }
+                else if (updated is T typed)
+                {
+                    value = typed;
+                }
             }
         }
 

@@ -52,6 +52,13 @@ namespace ZLua.Emit
 
             if (type.IsAbstract || type.IsInterface)
             {
+                if (!type.IsGenericType && HasSiblingGenericType(type))
+                {
+                    ClosurePin.Push(L, CompileSiblingGenericOnlyCall(type));
+                    SetCall(L, typeTableIndex);
+                    return;
+                }
+
                 ClearCall(L, typeTableIndex);
                 return;
             }
@@ -119,6 +126,11 @@ namespace ZLua.Emit
                 else
                 {
                     closure = CompileOverloadDispatch(emitable, type);
+                }
+
+                if (!type.IsGenericType && HasSiblingGenericType(type))
+                {
+                    closure = WrapSiblingGenericFallback(type, closure);
                 }
 
                 ClosurePin.Push(L, closure);
@@ -340,6 +352,119 @@ namespace ZLua.Emit
             };
         }
 
+        private static bool HasSiblingGenericType(Type type)
+        {
+            if (type == null || string.IsNullOrEmpty(type.FullName) || type.IsGenericType)
+            {
+                return false;
+            }
+
+            string baseName = type.FullName;
+            for (int arity = 1; arity <= 8; arity++)
+            {
+                Type sibling = TypeRegistry.ResolveTypeFromName(baseName + "`" + arity);
+                if (sibling != null && sibling.IsGenericTypeDefinition)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        private static bool TryInvokeSiblingGenericType(IntPtr L, Type baseType)
+        {
+            if (baseType == null || baseType.IsGenericType || string.IsNullOrEmpty(baseType.FullName))
+            {
+                return false;
+            }
+
+            int argCount = LuaDll.lua_gettop(L) - 1;
+            if (argCount < 1)
+            {
+                return false;
+            }
+
+            var typeArgs = new Type[argCount];
+            for (int i = 0; i < argCount; i++)
+            {
+                Type t = TypeRegistry.ResolveTypeArg(L, i + 2);
+                if (t == null)
+                {
+                    return false;
+                }
+
+                typeArgs[i] = t;
+            }
+
+            Type siblingGeneric = TypeRegistry.ResolveTypeFromName(baseType.FullName + "`" + argCount);
+            if (siblingGeneric == null || !siblingGeneric.IsGenericTypeDefinition)
+            {
+                return false;
+            }
+
+            Type closed = siblingGeneric.MakeGenericType(typeArgs);
+            TypeRegistry.PushInternedTypeTable(L, closed);
+            return true;
+        }
+
+        private static LuaCSFunction CompileSiblingGenericOnlyCall(Type baseType)
+        {
+            return L =>
+            {
+                LuaCallbackBoundary.Enter();
+                try
+                {
+                    try
+                    {
+                        if (TryInvokeSiblingGenericType(L, baseType))
+                        {
+                            return 1;
+                        }
+
+                        LuaCallbackBoundary.Throw($"zlua: cannot construct abstract/static type {TypeRegistry.GetLuaFullName(baseType)}");
+                        return 0;
+                    }
+                    catch (Exception ex)
+                    {
+                        return LuaCallbackBoundary.ToLuaError(L, ex);
+                    }
+                }
+                finally
+                {
+                    LuaCallbackBoundary.Leave();
+                }
+            };
+        }
+
+        private static LuaCSFunction WrapSiblingGenericFallback(Type baseType, LuaCSFunction ctorClosure)
+        {
+            return L =>
+            {
+                LuaCallbackBoundary.Enter();
+                try
+                {
+                    try
+                    {
+                        if (TryInvokeSiblingGenericType(L, baseType))
+                        {
+                            return 1;
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        return LuaCallbackBoundary.ToLuaError(L, ex);
+                    }
+                }
+                finally
+                {
+                    LuaCallbackBoundary.Leave();
+                }
+
+                return ctorClosure(L);
+            };
+        }
+
         private static LuaCSFunction CompileDefaultStructCtor(Type type)
         {
             return L =>
@@ -349,9 +474,19 @@ namespace ZLua.Emit
                 {
                     try
                     {
+                        if (!type.IsGenericType && TryInvokeSiblingGenericType(L, type))
+                        {
+                            return 1;
+                        }
+
                         BridgeMarshaling.ValidateExactArgCount(L, 0, 2);
                         object value = Activator.CreateInstance(type);
                         TypeRegistry.PushConstructorInstance(L, value, type);
+                        if (NestedLuaCallPendingError.TryTake(out string pending))
+                        {
+                            return LuaDllExtension.error(L, pending);
+                        }
+
                         return 1;
                     }
                     catch (Exception ex)
@@ -554,7 +689,13 @@ namespace ZLua.Emit
                             }
                         }
 
-                        return core(L);
+                        int nrets = core(L);
+                        if (NestedLuaCallPendingError.TryTake(out string pending))
+                        {
+                            return LuaDllExtension.error(L, pending);
+                        }
+
+                        return nrets;
                     }
                     catch (Exception ex)
                     {
@@ -617,7 +758,13 @@ namespace ZLua.Emit
                 {
                     try
                     {
-                        return core(L);
+                        int nrets = core(L);
+                        if (NestedLuaCallPendingError.TryTake(out string pending))
+                        {
+                            return LuaDllExtension.error(L, pending);
+                        }
+
+                        return nrets;
                     }
                     catch (Exception ex)
                     {

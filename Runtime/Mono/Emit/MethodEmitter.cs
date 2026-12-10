@@ -714,18 +714,39 @@ namespace ZLua.Emit
             Type declaringType = method.DeclaringType;
             ParameterInfo[] parameters = method.GetParameters();
             const int argStart = 2;
-            int expectedArgs = parameters.Length;
+            bool hasOptional = DefaultParameterUtil.HasOptionalDefaults(method);
+            object[] cachedDefaults = hasOptional ? DefaultParameterUtil.GetCachedDefaults(method) : null;
+            int minArgs = hasOptional ? DefaultParameterUtil.GetMinLuaArity(method) : parameters.Length;
+            int maxArgs = parameters.Length;
 
             ParameterExpression L = Expression.Parameter(typeof(IntPtr), "L");
             var locals = new List<ParameterExpression>();
-            var exprs = new List<Expression>
+            var exprs = new List<Expression>();
+            if (hasOptional)
             {
-                Expression.Call(
+                exprs.Add(Expression.Call(
+                    EmitMethods.ValidateArgCountRange,
+                    L,
+                    Expression.Constant(minArgs),
+                    Expression.Constant(maxArgs),
+                    Expression.Constant(argStart)));
+            }
+            else
+            {
+                exprs.Add(Expression.Call(
                     EmitMethods.ValidateExactArgCount,
                     L,
-                    Expression.Constant(expectedArgs),
-                    Expression.Constant(argStart)),
-            };
+                    Expression.Constant(maxArgs),
+                    Expression.Constant(argStart)));
+            }
+
+            ParameterExpression topLocal = null;
+            if (hasOptional)
+            {
+                topLocal = Expression.Variable(typeof(int), "top");
+                locals.Add(topLocal);
+                exprs.Add(Expression.Assign(topLocal, Expression.Call(EmitMethods.LuaGetTop, L)));
+            }
 
             ParameterExpression argsLocal = Expression.Variable(typeof(object[]), "args");
             locals.Add(argsLocal);
@@ -736,11 +757,29 @@ namespace ZLua.Emit
             for (int i = 0; i < parameters.Length; i++)
             {
                 Type paramType = parameters[i].ParameterType;
+                int slot = argStart + i;
                 Expression popped = Expression.Call(
                     EmitMethods.PopArg,
                     L,
-                    Expression.Constant(argStart + i),
+                    Expression.Constant(slot),
                     Expression.Constant(paramType, typeof(Type)));
+                if (hasOptional
+                    && cachedDefaults != null
+                    && i < cachedDefaults.Length
+                    && !ReferenceEquals(cachedDefaults[i], Missing.Value))
+                {
+                    object defObj = cachedDefaults[i];
+                    if (defObj == null && paramType.IsValueType)
+                    {
+                        defObj = Activator.CreateInstance(paramType);
+                    }
+
+                    popped = Expression.Condition(
+                        Expression.GreaterThanOrEqual(topLocal, Expression.Constant(slot)),
+                        popped,
+                        Expression.Constant(defObj, typeof(object)));
+                }
+
                 exprs.Add(Expression.Assign(
                     Expression.ArrayAccess(argsLocal, Expression.Constant(i)),
                     popped));
@@ -776,18 +815,39 @@ namespace ZLua.Emit
             Type declaringType = method.DeclaringType;
             ParameterInfo[] parameters = method.GetParameters();
             int argStart = isStatic ? 1 : 2;
-            int expectedArgs = parameters.Length;
+            bool hasOptional = DefaultParameterUtil.HasOptionalDefaults(method);
+            object[] cachedDefaults = hasOptional ? DefaultParameterUtil.GetCachedDefaults(method) : null;
+            int minArgs = hasOptional ? DefaultParameterUtil.GetMinLuaArity(method) : parameters.Length;
+            int maxArgs = parameters.Length;
 
             ParameterExpression L = Expression.Parameter(typeof(IntPtr), "L");
             var locals = new List<ParameterExpression>();
-            var exprs = new List<Expression>
+            var exprs = new List<Expression>();
+            if (hasOptional)
             {
-                Expression.Call(
+                exprs.Add(Expression.Call(
+                    EmitMethods.ValidateArgCountRange,
+                    L,
+                    Expression.Constant(minArgs),
+                    Expression.Constant(maxArgs),
+                    Expression.Constant(argStart)));
+            }
+            else
+            {
+                exprs.Add(Expression.Call(
                     EmitMethods.ValidateExactArgCount,
                     L,
-                    Expression.Constant(expectedArgs),
-                    Expression.Constant(argStart)),
-            };
+                    Expression.Constant(maxArgs),
+                    Expression.Constant(argStart)));
+            }
+
+            ParameterExpression topLocal = null;
+            if (hasOptional)
+            {
+                topLocal = Expression.Variable(typeof(int), "top");
+                locals.Add(topLocal);
+                exprs.Add(Expression.Assign(topLocal, Expression.Call(EmitMethods.LuaGetTop, L)));
+            }
 
             ParameterExpression targetLocal = Expression.Variable(typeof(object), "target");
             locals.Add(targetLocal);
@@ -816,11 +876,29 @@ namespace ZLua.Emit
             for (int i = 0; i < parameters.Length; i++)
             {
                 Type paramType = parameters[i].ParameterType;
+                int slot = argStart + i;
                 Expression popped = Expression.Call(
                     EmitMethods.PopArg,
                     L,
-                    Expression.Constant(argStart + i),
+                    Expression.Constant(slot),
                     Expression.Constant(paramType, typeof(Type)));
+                if (hasOptional
+                    && cachedDefaults != null
+                    && i < cachedDefaults.Length
+                    && !ReferenceEquals(cachedDefaults[i], Missing.Value))
+                {
+                    object defObj = cachedDefaults[i];
+                    if (defObj == null && paramType.IsValueType && !PointerMarshal.IsPointerLikeType(paramType))
+                    {
+                        defObj = Activator.CreateInstance(paramType);
+                    }
+
+                    popped = Expression.Condition(
+                        Expression.GreaterThanOrEqual(topLocal, Expression.Constant(slot)),
+                        popped,
+                        Expression.Constant(defObj, typeof(object)));
+                }
+
                 exprs.Add(Expression.Assign(
                     Expression.ArrayAccess(argsLocal, Expression.Constant(i)),
                     popped));

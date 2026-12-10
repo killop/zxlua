@@ -248,6 +248,7 @@ namespace ZLua.Emit
             }
 
             bool isExtension = ExtensionMethodUtil.IsExtensionMethod(method);
+            bool requiresPointerInvoke = PointerMarshal.MethodRequiresPointerInvoke(method);
             int argStart = isStatic ? 1 : 2;
             int maxArgs = GetMaxLuaArity(method);
             int minArgs = DefaultParameterUtil.GetMinLuaArity(method);
@@ -266,7 +267,9 @@ namespace ZLua.Emit
                     object[] invokeArgs = PopExtensionArgs(L, argStart, parameters, paramBindings, cachedDefaults);
                     try
                     {
-                        object returnValue = method.Invoke(null, invokeArgs);
+                        object returnValue = requiresPointerInvoke
+                            ? PointerMethodInvoker.Invoke(method, null, invokeArgs)
+                            : method.Invoke(null, invokeArgs);
                         return PushInvokeResults(
                             L, method, parameters, returnValue, invokeArgs, returnBinding, outBindings);
                     }
@@ -300,7 +303,9 @@ namespace ZLua.Emit
                 object[] invokeArgsNormal = PopArgs(L, argStart, parameters, paramBindings, cachedDefaults);
                 try
                 {
-                    object returnValueNormal = method.Invoke(target, invokeArgsNormal);
+                    object returnValueNormal = requiresPointerInvoke
+                        ? PointerMethodInvoker.Invoke(method, target, invokeArgsNormal)
+                        : method.Invoke(target, invokeArgsNormal);
                     return PushInvokeResults(
                         L, method, parameters, returnValueNormal, invokeArgsNormal, returnBinding, outBindings);
                 }

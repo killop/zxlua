@@ -97,7 +97,29 @@ namespace ZLua.Emit
         {
             Expression hasArg = Expression.GreaterThanOrEqual(top, Expression.Constant(index));
             Expression popped = PopArg(L, Expression.Constant(index), declaredType);
-            Expression fallback = Expression.Constant(defaultValue, declaredType);
+            Expression fallback;
+            if (defaultValue == null && declaredType.IsValueType)
+            {
+                // Value-type `= default` parameters store defaultValue == null; Expression.Constant(null, T) throws.
+                fallback = Expression.Default(declaredType);
+            }
+            else if (defaultValue != null && !declaredType.IsInstanceOfType(defaultValue))
+            {
+                Type underlying = Nullable.GetUnderlyingType(declaredType) ?? declaredType;
+                object coerced = underlying.IsEnum
+                    ? Enum.ToObject(underlying, defaultValue)
+                    : Convert.ChangeType(defaultValue, underlying, System.Globalization.CultureInfo.InvariantCulture);
+                fallback = Expression.Constant(coerced, underlying);
+                if (underlying != declaredType)
+                {
+                    fallback = Expression.Convert(fallback, declaredType);
+                }
+            }
+            else
+            {
+                fallback = Expression.Constant(defaultValue, declaredType);
+            }
+
             return Expression.Condition(hasArg, popped, fallback);
         }
 

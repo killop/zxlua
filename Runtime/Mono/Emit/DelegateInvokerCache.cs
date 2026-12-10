@@ -62,6 +62,16 @@ namespace ZLua.Emit
             }
 
             ParameterInfo[] parameters = invoke.GetParameters();
+            bool needsInterpreted = InterpretedMethodInvoker.NeedsInterpreted(invoke)
+                || DefaultParameterUtil.HasOptionalDefaults(invoke)
+                || ParamsArrayUtil.HasParamsArray(invoke)
+                || PointerMarshal.MethodRequiresPointerInvoke(invoke);
+            if (needsInterpreted)
+            {
+                Func<IntPtr, int> core = InterpretedMethodInvoker.CompileMethod(invoke, isStatic: false, isByVal: false);
+                return (_, L) => core(L);
+            }
+
             for (int i = 0; i < parameters.Length; i++)
             {
                 if (!BridgeMarshaling.IsSupportedParameter(parameters[i]))
@@ -132,30 +142,107 @@ namespace ZLua.Emit
             MethodInfo invoke,
             ParameterInfo[] parameters)
         {
-            Type[] paramTypes = new Type[parameters.Length];
+            Type returnType = invoke.ReturnType;
+            bool hasOptional = DefaultParameterUtil.HasOptionalDefaults(invoke);
+            object[] cachedDefaults = hasOptional ? DefaultParameterUtil.GetCachedDefaults(invoke) : null;
+            int minArgs = 0;
+            int maxArgs = 0;
             for (int i = 0; i < parameters.Length; i++)
             {
-                paramTypes[i] = parameters[i].ParameterType;
+                if (InterpretedMethodInvoker.IsOutParameter(parameters[i]))
+                {
+                    continue;
+                }
+
+                maxArgs++;
+                if (!parameters[i].IsOptional)
+                {
+                    minArgs++;
+                }
             }
 
-            Type returnType = invoke.ReturnType;
             return (del, L) =>
             {
-                BridgeMarshaling.ValidateExactArgCount(L, parameters.Length, 2);
+                BridgeMarshaling.ValidateArgCountRange(L, minArgs, maxArgs, 2);
+                int top = LuaDll.lua_gettop(L);
                 var args = new object[parameters.Length];
+                IntPtr[] opaqueHandles = null;
+                int slot = 2;
                 for (int i = 0; i < parameters.Length; i++)
                 {
-                    args[i] = TypedMarshal.PopObject(L, i + 2, paramTypes[i]);
+                    ParameterInfo p = parameters[i];
+                    Type pType = p.ParameterType;
+                    if (InterpretedMethodInvoker.IsOutParameter(p))
+                    {
+                        Type elem = pType.GetElementType();
+                        args[i] = elem != null && elem.IsValueType ? Activator.CreateInstance(elem) : null;
+                        continue;
+                    }
+
+                    if (pType.IsByRef)
+                    {
+                        Type elem = pType.GetElementType();
+                        if (slot <= top && LuaDll.lua_type(L, slot) == LuaDataType.LightUserData)
+                        {
+                            IntPtr handle = LuaDll.lua_touserdata(L, slot);
+                            if (StructOpaqueScope.TryResolve(handle, elem, out object opaqueVal))
+                            {
+                                if (opaqueHandles == null) opaqueHandles = new IntPtr[parameters.Length];
+                                opaqueHandles[i] = handle;
+                                args[i] = opaqueVal;
+                                slot++;
+                                continue;
+                            }
+                        }
+
+                        args[i] = slot <= top
+                            ? TypedMarshal.PopObject(L, slot++, elem)
+                            : (elem != null && elem.IsValueType ? Activator.CreateInstance(elem) : null);
+                        continue;
+                    }
+
+                    if (slot <= top)
+                    {
+                        args[i] = TypedMarshal.PopObject(L, slot++, pType);
+                    }
+                    else if (cachedDefaults != null && i < cachedDefaults.Length && !ReferenceEquals(cachedDefaults[i], Missing.Value))
+                    {
+                        args[i] = cachedDefaults[i];
+                    }
+                    else
+                    {
+                        LuaCallbackBoundary.Throw($"zlua argument mismatch: missing argument for delegate parameter {i}");
+                    }
                 }
 
                 object result = invoke.Invoke(del, args);
-                if (returnType == typeof(void))
+                int pushed = 0;
+                if (returnType != typeof(void))
                 {
-                    return 0;
+                    TypedMarshal.PushObject(L, result, returnType);
+                    pushed++;
                 }
 
-                TypedMarshal.PushObject(L, result, returnType);
-                return 1;
+                for (int i = 0; i < parameters.Length; i++)
+                {
+                    ParameterInfo p = parameters[i];
+                    if (!p.ParameterType.IsByRef)
+                    {
+                        continue;
+                    }
+
+                    if (opaqueHandles != null && opaqueHandles[i] != IntPtr.Zero)
+                    {
+                        StructOpaqueScope.TryUpdate(opaqueHandles[i], args[i]);
+                    }
+                    else if (p.IsOut || !p.IsIn)
+                    {
+                        TypedMarshal.PushObject(L, args[i], p.ParameterType.GetElementType());
+                        pushed++;
+                    }
+                }
+
+                return pushed;
             };
         }
     }

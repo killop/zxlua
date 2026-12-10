@@ -44,6 +44,17 @@ namespace ZLua.Mt
             s_internedTypeTableRefs.Clear();
         }
 
+        internal static bool TryPushInternedTypeTable(IntPtr L, Type type)
+        {
+            if (type != null && s_internedTypeTableRefs.TryGetValue(type, out int existing))
+            {
+                LuaDll.lua_rawgeti(L, LuaConsts.LuaRegistryIndex, existing);
+                return true;
+            }
+
+            return false;
+        }
+
         internal static void PushInternedTypeTable(IntPtr L, Type type)
         {
             if (type == null)

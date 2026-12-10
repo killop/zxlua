@@ -60,6 +60,10 @@ namespace ZLua.DelegateImpl
         private static readonly MethodInfo LuaPushString = typeof(PrimitiveMarshal).GetMethod(
             nameof(PrimitiveMarshal.PushString), BindingFlags.NonPublic | BindingFlags.Static);
 
+        private static readonly MethodInfo LuaIsNil = typeof(LuaDll).GetMethod(
+            nameof(LuaDll.lua_isnil),
+            new[] { typeof(IntPtr), typeof(int) });
+
         private static readonly MethodInfo LuaToBoolean = typeof(LuaDll).GetMethod(
             nameof(LuaDll.lua_toboolean),
             new[] { typeof(IntPtr), typeof(int) });
@@ -116,10 +120,12 @@ namespace ZLua.DelegateImpl
         {
             if (provider != null && provider.IsDefined(typeof(LuaMarshalAsAttribute), inherit: false))
             {
-                LuaMarshalAsAttribute attr = ((MemberInfo)provider as MemberInfo) != null
-                    ? ((MemberInfo)provider).GetCustomAttribute<LuaMarshalAsAttribute>(inherit: false)
-                    : null;
-                if (attr == null && provider is ParameterInfo pi)
+                LuaMarshalAsAttribute attr = null;
+                if (provider is MemberInfo mi)
+                {
+                    attr = mi.GetCustomAttribute<LuaMarshalAsAttribute>(inherit: false);
+                }
+                else if (provider is ParameterInfo pi)
                 {
                     attr = pi.GetCustomAttribute<LuaMarshalAsAttribute>(inherit: false);
                 }
@@ -358,9 +364,9 @@ namespace ZLua.DelegateImpl
                 }
             }
 
-            if (marshalType == LuaMarshalType.UserData)
+            if (marshalType == LuaMarshalType.UserData || marshalType == LuaMarshalType.ActualTypeUserData)
             {
-                if (parameterType == typeof(string))
+                if (marshalType == LuaMarshalType.UserData && parameterType == typeof(string))
                 {
                     return Expression.Call(
                         PushStringMethod,
@@ -374,7 +380,7 @@ namespace ZLua.DelegateImpl
                     luaStateParam,
                     Expression.Convert(valueExpression, typeof(object)),
                     Expression.Constant(parameterType),
-                    Expression.Constant(LuaMarshalType.UserData));
+                    Expression.Constant(marshalType));
             }
 
             return BuildDefaultPush(luaStateParam, valueExpression, parameterType);
@@ -610,12 +616,19 @@ namespace ZLua.DelegateImpl
                     Expression.Constant(returnType));
             }
 
-            if (popResult.Type == returnType)
+            Expression converted = popResult.Type == returnType
+                ? popResult
+                : Expression.Convert(popResult, returnType);
+
+            if (Nullable.GetUnderlyingType(returnType) != null)
             {
-                return popResult;
+                return Expression.Condition(
+                    Expression.Call(LuaIsNil, luaStateParam, Expression.Constant(-1)),
+                    Expression.Default(returnType),
+                    converted);
             }
 
-            return Expression.Convert(popResult, returnType);
+            return converted;
         }
     }
 }

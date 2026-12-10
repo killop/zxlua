@@ -34,8 +34,10 @@ namespace ZLua.Marshaling
         private static readonly Dictionary<Type, bool> s_blittableCache = new Dictionary<Type, bool>();
         private static readonly Dictionary<Type, Func<object, object>> s_copyCache =
             new Dictionary<Type, Func<object, object>>();
-        private static readonly Dictionary<Type, Func<object, IntPtr>> s_unboxPtrCache =
-            new Dictionary<Type, Func<object, IntPtr>>();
+        private static readonly Dictionary<Type, Action<object, IntPtr>> s_writePtrCache =
+            new Dictionary<Type, Action<object, IntPtr>>();
+        private static readonly Dictionary<Type, Func<IntPtr, object>> s_readPtrCache =
+            new Dictionary<Type, Func<IntPtr, object>>();
 
         internal static bool IsStructType(Type type)
         {
@@ -108,24 +110,13 @@ namespace ZLua.Marshaling
                     $"zlua argument mismatch: cannot convert userdata {headerType?.FullName} to struct: {structType.FullName}");
             }
 
-            if (IsBlittable(structType))
-            {
-                return (IntPtr)PayloadOf(header);
-            }
-
-            IntPtr udPtr = (IntPtr)header;
-            if (!StructRegistry.TryGetBoxed(udPtr, out object boxed) || boxed == null)
-            {
-                LuaCallbackBoundary.Throw($"zlua internal error: missing boxed companion for {structType.FullName}");
-            }
-
-            if (!structType.IsInstanceOfType(boxed))
+            if (!IsBlittable(structType))
             {
                 LuaCallbackBoundary.Throw(
-                    $"zlua internal error: companion type mismatch for {structType.FullName}, got {boxed.GetType().FullName}");
+                    $"zlua internal error: GetDataPointer is only valid for blittable structs (use GetCompanionBoxed for {structType.FullName})");
             }
 
-            return GetUnboxedDataPointer(boxed, structType);
+            return (IntPtr)PayloadOf(header);
         }
 
         /// <summary>
@@ -215,9 +206,8 @@ namespace ZLua.Marshaling
                 IntPtr udPtr = (IntPtr)header;
                 if (IsBlittable(structType) && payloadSize > 0)
                 {
-                    // Blittable: StructureToPtr copies fields; skip extra CopyValue box churn.
-                    global::System.Runtime.InteropServices.Marshal.StructureToPtr(
-                        boxed, (IntPtr)PayloadOf(header), false);
+                    // Copy via IL stobj (supports generic and AutoLayout blittable structs that Marshal.StructureToPtr rejects).
+                    WriteBoxedToBlittablePtr(boxed, (IntPtr)PayloadOf(header), structType);
                 }
                 else if (!IsBlittable(structType))
                 {
@@ -267,9 +257,7 @@ namespace ZLua.Marshaling
 
                 if (IsBlittable(structType))
                 {
-                    return global::System.Runtime.InteropServices.Marshal.PtrToStructure(
-                        (IntPtr)PayloadOf(header),
-                        structType);
+                    return ReadBlittablePtrToBoxed((IntPtr)PayloadOf(header), structType);
                 }
 
                 IntPtr udPtr = (IntPtr)header;
@@ -337,35 +325,67 @@ namespace ZLua.Marshaling
             return instance;
         }
 
-        private static IntPtr GetUnboxedDataPointer(object boxed, Type structType)
+        internal static void WriteBoxedToBlittablePtr(object boxed, IntPtr dstPtr, Type valueType)
         {
-            Func<object, IntPtr> getter;
-            lock (s_unboxPtrCache)
+            Action<object, IntPtr> writer;
+            lock (s_writePtrCache)
             {
-                if (!s_unboxPtrCache.TryGetValue(structType, out getter))
+                if (!s_writePtrCache.TryGetValue(valueType, out writer))
                 {
-                    getter = BuildUnboxDataPointer(structType);
-                    s_unboxPtrCache[structType] = getter;
+                    writer = BuildWriteToPtr(valueType);
+                    s_writePtrCache[valueType] = writer;
                 }
             }
 
-            return getter(boxed);
+            writer(boxed, dstPtr);
         }
 
-        private static Func<object, IntPtr> BuildUnboxDataPointer(Type structType)
+        internal static object ReadBlittablePtrToBoxed(IntPtr srcPtr, Type valueType)
         {
-            DynamicMethod dm = new DynamicMethod(
-                $"zlua_unbox_ptr_{structType.Name}",
-                typeof(IntPtr),
-                new[] { typeof(object) },
+            Func<IntPtr, object> reader;
+            lock (s_readPtrCache)
+            {
+                if (!s_readPtrCache.TryGetValue(valueType, out reader))
+                {
+                    reader = BuildReadFromPtr(valueType);
+                    s_readPtrCache[valueType] = reader;
+                }
+            }
+
+            return reader(srcPtr);
+        }
+
+        private static Action<object, IntPtr> BuildWriteToPtr(Type valueType)
+        {
+            var dm = new DynamicMethod(
+                $"zlua_write_ptr_{valueType.Name}",
+                typeof(void),
+                new[] { typeof(object), typeof(IntPtr) },
+                typeof(StructMarshal).Module,
+                skipVisibility: true);
+            ILGenerator il = dm.GetILGenerator();
+            il.Emit(OpCodes.Ldarg_1);
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Unbox_Any, valueType);
+            il.Emit(OpCodes.Stobj, valueType);
+            il.Emit(OpCodes.Ret);
+            return (Action<object, IntPtr>)dm.CreateDelegate(typeof(Action<object, IntPtr>));
+        }
+
+        private static Func<IntPtr, object> BuildReadFromPtr(Type valueType)
+        {
+            var dm = new DynamicMethod(
+                $"zlua_read_ptr_{valueType.Name}",
+                typeof(object),
+                new[] { typeof(IntPtr) },
                 typeof(StructMarshal).Module,
                 skipVisibility: true);
             ILGenerator il = dm.GetILGenerator();
             il.Emit(OpCodes.Ldarg_0);
-            il.Emit(OpCodes.Unbox, structType);
-            il.Emit(OpCodes.Conv_I);
+            il.Emit(OpCodes.Ldobj, valueType);
+            il.Emit(OpCodes.Box, valueType);
             il.Emit(OpCodes.Ret);
-            return (Func<object, IntPtr>)dm.CreateDelegate(typeof(Func<object, IntPtr>));
+            return (Func<IntPtr, object>)dm.CreateDelegate(typeof(Func<IntPtr, object>));
         }
 
         private static unsafe ByValUserDataHeader* CreateByValUserDataHeader(IntPtr L, Type klass, int payloadSize, int metatableRefIndex)

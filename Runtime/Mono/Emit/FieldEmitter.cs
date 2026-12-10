@@ -21,6 +21,7 @@
 using System;
 using System.Linq.Expressions;
 using System.Reflection;
+using System.Reflection.Emit;
 using ZLua.Marshaling;
 using ZLua.Utils;
 
@@ -159,6 +160,11 @@ namespace ZLua.Emit
 
             Type declaringType = field.DeclaringType;
             Type fieldType = field.FieldType;
+            if (PointerMarshal.IsPointerLikeType(fieldType))
+            {
+                return CompilePointerGetter(field, isStatic, isByVal);
+            }
+
             ParameterExpression L = Expression.Parameter(typeof(IntPtr), "L");
 
             Expression value;
@@ -231,6 +237,11 @@ namespace ZLua.Emit
 
             Type declaringType = field.DeclaringType;
             Type fieldType = field.FieldType;
+            if (PointerMarshal.IsPointerLikeType(fieldType))
+            {
+                return CompilePointerSetter(field, isStatic, isByVal);
+            }
+
             ParameterExpression L = Expression.Parameter(typeof(IntPtr), "L");
 
             Expression typedValue = TypedBridgeEmit.PopMember(L, 2, fieldType, binding);
@@ -303,6 +314,151 @@ namespace ZLua.Emit
             });
         }
 
+        private static LuaCSFunction CompilePointerGetter(FieldInfo field, bool isStatic, bool isByVal)
+        {
+            Type declaringType = field.DeclaringType;
+            var dm = new DynamicMethod(
+                $"zlua_ptr_get_{declaringType?.Name}_{field.Name}",
+                typeof(long),
+                new[] { typeof(object) },
+                typeof(FieldEmitter).Module,
+                skipVisibility: true);
+            ILGenerator il = dm.GetILGenerator();
+            if (isStatic)
+            {
+                il.Emit(OpCodes.Ldsfld, field);
+            }
+            else
+            {
+                il.Emit(OpCodes.Ldarg_0);
+                if (declaringType.IsValueType)
+                {
+                    il.Emit(OpCodes.Unbox, declaringType);
+                }
+                else
+                {
+                    il.Emit(OpCodes.Castclass, declaringType);
+                }
+
+                il.Emit(OpCodes.Ldfld, field);
+            }
+
+            if (IntPtr.Size == 8)
+            {
+                il.Emit(OpCodes.Conv_I8);
+            }
+            else
+            {
+                il.Emit(OpCodes.Conv_I4);
+                il.Emit(OpCodes.Conv_I8);
+            }
+
+            il.Emit(OpCodes.Ret);
+            var getter = (Func<object, long>)dm.CreateDelegate(typeof(Func<object, long>));
+
+            return Wrap(L =>
+            {
+                long addr;
+                if (isStatic)
+                {
+                    addr = getter(null);
+                }
+                else if (isByVal && declaringType != null && declaringType.IsValueType)
+                {
+                    if (StructMarshal.IsBlittable(declaringType))
+                    {
+                        unsafe
+                        {
+                            IntPtr data = StructMarshal.GetDataPointer(L, 1, declaringType);
+                            IntPtr fieldPtr = (IntPtr)((byte*)data + Unity.Collections.LowLevel.Unsafe.UnsafeUtility.GetFieldOffset(field));
+                            addr = (*(IntPtr*)fieldPtr).ToInt64();
+                        }
+                    }
+                    else
+                    {
+                        addr = getter(StructMarshal.GetCompanionBoxed(L, 1, declaringType));
+                    }
+                }
+                else
+                {
+                    object target = BridgeMarshaling.PopTarget(L, 1, declaringType, isByVal: false);
+                    addr = getter(target);
+                }
+
+                PointerMarshal.PushPointer(L, new IntPtr(addr));
+                return 1;
+            });
+        }
+
+        private static LuaCSFunction CompilePointerSetter(FieldInfo field, bool isStatic, bool isByVal)
+        {
+            Type declaringType = field.DeclaringType;
+            var dm = new DynamicMethod(
+                $"zlua_ptr_set_{declaringType?.Name}_{field.Name}",
+                typeof(void),
+                new[] { typeof(object), typeof(long) },
+                typeof(FieldEmitter).Module,
+                skipVisibility: true);
+            ILGenerator il = dm.GetILGenerator();
+            if (isStatic)
+            {
+                il.Emit(OpCodes.Ldarg_1);
+                il.Emit(OpCodes.Conv_I);
+                il.Emit(OpCodes.Stsfld, field);
+            }
+            else
+            {
+                il.Emit(OpCodes.Ldarg_0);
+                if (declaringType.IsValueType)
+                {
+                    il.Emit(OpCodes.Unbox, declaringType);
+                }
+                else
+                {
+                    il.Emit(OpCodes.Castclass, declaringType);
+                }
+
+                il.Emit(OpCodes.Ldarg_1);
+                il.Emit(OpCodes.Conv_I);
+                il.Emit(OpCodes.Stfld, field);
+            }
+
+            il.Emit(OpCodes.Ret);
+            var setter = (Action<object, long>)dm.CreateDelegate(typeof(Action<object, long>));
+
+            return Wrap(L =>
+            {
+                IntPtr addr = PointerMarshal.PopPointer(L, 2);
+                if (isStatic)
+                {
+                    setter(null, addr.ToInt64());
+                }
+                else if (isByVal && declaringType != null && declaringType.IsValueType)
+                {
+                    if (StructMarshal.IsBlittable(declaringType))
+                    {
+                        unsafe
+                        {
+                            IntPtr data = StructMarshal.GetDataPointer(L, 1, declaringType);
+                            IntPtr fieldPtr = (IntPtr)((byte*)data + Unity.Collections.LowLevel.Unsafe.UnsafeUtility.GetFieldOffset(field));
+                            *(IntPtr*)fieldPtr = addr;
+                        }
+                    }
+                    else
+                    {
+                        setter(StructMarshal.GetCompanionBoxed(L, 1, declaringType), addr.ToInt64());
+                    }
+                }
+                else
+                {
+                    object target = BridgeMarshaling.PopTarget(L, 1, declaringType, isByVal: false);
+                    setter(target, addr.ToInt64());
+                }
+
+                return 0;
+            });
+        }
+
         private static LuaCSFunction Wrap(Func<IntPtr, int> core)
         {
             return L =>
@@ -312,7 +468,13 @@ namespace ZLua.Emit
                 {
                     try
                     {
-                        return core(L);
+                        int nrets = core(L);
+                        if (NestedLuaCallPendingError.TryTake(out string pending))
+                        {
+                            return LuaDllExtension.error(L, pending);
+                        }
+
+                        return nrets;
                     }
                     catch (Exception ex)
                     {
