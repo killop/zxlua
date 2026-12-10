@@ -6,6 +6,13 @@
 
 ---
 
+## [Unreleased] - 2026-12-10
+
+### 文档与代码审计
+- 新增全仓库代码审核报告 [`CODE_REVIEW.md`](CODE_REVIEW.md)（及 `.meta`），覆盖全仓库 100% 代码面，按 **Part A：ZXLua 二开修改**（51 项：14 Critical / 17 High / 14 Medium / 6 Low）与 **Part B：ZLua 原生核心**（58 项：19 Critical / 19 High / 12 Medium / 8 Low）分模块整理全部 109 项缺陷、根因、触发场景与分批修复路线图。
+
+---
+
 ## [1.2.0-zxlua] - 2026-12-09
 
 ### 一、新增：xLua 双端兼容层（Mono + Il2Cpp）
