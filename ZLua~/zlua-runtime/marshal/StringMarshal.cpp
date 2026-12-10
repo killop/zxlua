@@ -24,6 +24,7 @@
 #include "../utils/LuaException.h"
 
 #include "gc/GarbageCollector.h"
+#include "gc/WriteBarrier.h"
 #include "vm/String.h"
 #include <climits>
 #include <cstring>
@@ -129,7 +130,10 @@ void StringMarshal::ClearScratch()
     std::memset(s_shortStrSlots, 0, sizeof(s_shortStrSlots));
     if (s_shortStrRoots != nullptr)
     {
-        std::memset(s_shortStrRoots, 0, kShortStrCacheSize * sizeof(Il2CppString*));
+        for (size_t i = 0; i < kShortStrCacheSize; ++i)
+        {
+            il2cpp::gc::WriteBarrier::GenericStoreNull(&s_shortStrRoots[i]);
+        }
     }
 }
 
@@ -161,14 +165,66 @@ void StringMarshal::Push(lua_State* L, Il2CppString* str)
     }
 
     // Keep the converted ASCII prefix. Each remaining UTF-16 unit needs at
-    // most three UTF-8 bytes, including unpaired surrogates.
+    // most three UTF-8 bytes (a valid surrogate pair uses 4 bytes across 2 units <= 6).
     const size_t remainingLength = len - asciiLength;
     if (remainingLength > (SIZE_MAX - asciiLength) / 3)
         LuaException::Throw("zlua: string is too long to marshal to UTF-8");
     const size_t requiredCapacity = asciiLength + remainingLength * 3;
     output = buffer.EnsureCapacity(requiredCapacity, asciiLength);
-    char* end = utf8::unchecked::utf16to8(str->chars + asciiLength, str->chars + len, output + asciiLength);
-    lua_pushlstring(L, output, static_cast<size_t>(end - output));
+    char* dst = output + asciiLength;
+    for (size_t i = asciiLength; i < len; ++i)
+    {
+        uint32_t cp = static_cast<uint16_t>(str->chars[i]);
+        if (cp >= 0xD800u && cp <= 0xDBFFu)
+        {
+            if (i + 1 < len)
+            {
+                const uint32_t trail = static_cast<uint16_t>(str->chars[i + 1]);
+                if (trail >= 0xDC00u && trail <= 0xDFFFu)
+                {
+                    cp = 0x10000u + (((cp - 0xD800u) << 10) | (trail - 0xDC00u));
+                    ++i;
+                }
+                else
+                {
+                    cp = 0xFFFDu;
+                }
+            }
+            else
+            {
+                // Trailing unpaired lead surrogate: emit U+FFFD without reading past end.
+                cp = 0xFFFDu;
+            }
+        }
+        else if (cp >= 0xDC00u && cp <= 0xDFFFu)
+        {
+            cp = 0xFFFDu;
+        }
+
+        if (cp <= 0x7Fu)
+        {
+            *dst++ = static_cast<char>(cp);
+        }
+        else if (cp <= 0x7FFu)
+        {
+            *dst++ = static_cast<char>(0xC0u | (cp >> 6));
+            *dst++ = static_cast<char>(0x80u | (cp & 0x3Fu));
+        }
+        else if (cp <= 0xFFFFu)
+        {
+            *dst++ = static_cast<char>(0xE0u | (cp >> 12));
+            *dst++ = static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu));
+            *dst++ = static_cast<char>(0x80u | (cp & 0x3Fu));
+        }
+        else
+        {
+            *dst++ = static_cast<char>(0xF0u | (cp >> 18));
+            *dst++ = static_cast<char>(0x80u | ((cp >> 12) & 0x3Fu));
+            *dst++ = static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu));
+            *dst++ = static_cast<char>(0x80u | (cp & 0x3Fu));
+        }
+    }
+    lua_pushlstring(L, output, static_cast<size_t>(dst - output));
 }
 
 Il2CppString* StringMarshal::PopFromRawUtf8(const char* str, size_t len, uint32_t luaHash)
@@ -196,7 +252,7 @@ Il2CppString* StringMarshal::PopFromRawUtf8(const char* str, size_t len, uint32_
         {
             Il2CppString* managed = il2cpp::vm::String::NewUtf16(stackBuf, static_cast<int32_t>(len));
             Il2CppString** roots = EnsureShortStrRoots();
-            roots[slotIdx] = managed;
+            il2cpp::gc::WriteBarrier::GenericStore(&roots[slotIdx], managed);
             slot.luaPtr = str;
             slot.len = static_cast<uint32_t>(len);
             std::memcpy(slot.bytes, str, len);
@@ -237,7 +293,8 @@ Il2CppString* StringMarshal::Pop(lua_State* L, int idx)
     if (type == LUA_TUSERDATA)
     {
         Il2CppObject* obj = ObjectRegistry::Pop(L, idx);
-        IL2CPP_ASSERT(obj != nullptr);
+        if (obj == nullptr)
+            return nullptr;
         Il2CppClass* klass = obj->klass;
         if (klass->byval_arg.type != IL2CPP_TYPE_STRING)
         {
