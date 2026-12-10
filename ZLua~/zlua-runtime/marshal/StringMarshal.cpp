@@ -23,6 +23,7 @@
 #include "ObjectRegistry.h"
 #include "../utils/LuaException.h"
 
+#include "gc/GarbageCollector.h"
 #include "vm/String.h"
 #include <climits>
 #include <cstring>
@@ -39,6 +40,33 @@ static char* s_utf8Scratch = nullptr;
 static size_t s_utf8ScratchCap = 0;
 static Il2CppChar* s_utf16Scratch = nullptr;
 static size_t s_utf16ScratchCap = 0;
+
+// Direct-mapped short ASCII string cache (Lua interned char* -> GC-rooted Il2CppString*).
+// Self-validates bytes via memcmp so Lua GC address reuse can never produce stale hits.
+static constexpr size_t kShortStrCacheSize = 256;
+static constexpr size_t kShortStrCacheMask = kShortStrCacheSize - 1;
+static constexpr size_t kShortStrMaxLen = 32;
+
+struct ShortStringCacheSlot
+{
+    const char* luaPtr;
+    uint32_t len;
+    char bytes[kShortStrMaxLen];
+};
+
+static ShortStringCacheSlot s_shortStrSlots[kShortStrCacheSize];
+static Il2CppString** s_shortStrRoots = nullptr;
+
+static Il2CppString** EnsureShortStrRoots()
+{
+    if (ZLUA_UNLIKELY(s_shortStrRoots == nullptr))
+    {
+        s_shortStrRoots = static_cast<Il2CppString**>(
+            il2cpp::gc::GarbageCollector::AllocateFixed(kShortStrCacheSize * sizeof(Il2CppString*), nullptr));
+        std::memset(s_shortStrRoots, 0, kShortStrCacheSize * sizeof(Il2CppString*));
+    }
+    return s_shortStrRoots;
+}
 
 // Borrows the shared cache for small conversions and owns temporary storage
 // for large ones. Capacities and preserved lengths are measured in T elements.
@@ -98,6 +126,11 @@ void StringMarshal::ClearScratch()
     delete[] s_utf16Scratch;
     s_utf16Scratch = nullptr;
     s_utf16ScratchCap = 0;
+    std::memset(s_shortStrSlots, 0, sizeof(s_shortStrSlots));
+    if (s_shortStrRoots != nullptr)
+    {
+        std::memset(s_shortStrRoots, 0, kShortStrCacheSize * sizeof(Il2CppString*));
+    }
 }
 
 void StringMarshal::Push(lua_State* L, Il2CppString* str)
@@ -138,38 +171,68 @@ void StringMarshal::Push(lua_State* L, Il2CppString* str)
     lua_pushlstring(L, output, static_cast<size_t>(end - output));
 }
 
+Il2CppString* StringMarshal::PopFromRawUtf8(const char* str, size_t len, uint32_t luaHash)
+{
+    if (len == 0)
+        return il2cpp::vm::String::Empty();
+
+    if (ZLUA_LIKELY(len <= kShortStrMaxLen))
+    {
+        const size_t slotIdx = (luaHash != 0 ? static_cast<size_t>(luaHash) : (reinterpret_cast<uintptr_t>(str) >> 4)) & kShortStrCacheMask;
+        ShortStringCacheSlot& slot = s_shortStrSlots[slotIdx];
+        if (ZLUA_LIKELY(slot.luaPtr == str && slot.len == static_cast<uint32_t>(len) && std::memcmp(slot.bytes, str, len) == 0))
+        {
+            return s_shortStrRoots[slotIdx];
+        }
+
+        Il2CppChar stackBuf[kShortStrMaxLen];
+        size_t asciiLen = 0;
+        while (asciiLen < len && static_cast<uint8_t>(str[asciiLen]) <= 0x7F)
+        {
+            stackBuf[asciiLen] = static_cast<Il2CppChar>(static_cast<uint8_t>(str[asciiLen]));
+            ++asciiLen;
+        }
+        if (ZLUA_LIKELY(asciiLen == len))
+        {
+            Il2CppString* managed = il2cpp::vm::String::NewUtf16(stackBuf, static_cast<int32_t>(len));
+            Il2CppString** roots = EnsureShortStrRoots();
+            roots[slotIdx] = managed;
+            slot.luaPtr = str;
+            slot.len = static_cast<uint32_t>(len);
+            std::memcpy(slot.bytes, str, len);
+            return managed;
+        }
+    }
+
+    if (len > static_cast<size_t>(INT32_MAX))
+        LuaException::Throw("zlua: string is too long to marshal to System.String");
+
+    ScratchBuffer<Il2CppChar> buffer(s_utf16Scratch, s_utf16ScratchCap);
+    Il2CppChar* output = buffer.EnsureCapacity(len);
+    size_t asciiLength = 0;
+    while (asciiLength < len && static_cast<uint8_t>(str[asciiLength]) <= 0x7F)
+    {
+        output[asciiLength] = static_cast<Il2CppChar>(static_cast<uint8_t>(str[asciiLength]));
+        ++asciiLength;
+    }
+    if (asciiLength == len)
+        return il2cpp::vm::String::NewUtf16(output, static_cast<int32_t>(len));
+
+    if (!utf8::is_valid(str + asciiLength, str + len))
+        return il2cpp::vm::String::Empty();
+
+    Il2CppChar* end = utf8::unchecked::utf8to16(str + asciiLength, str + len, output + asciiLength);
+    return il2cpp::vm::String::NewUtf16(output, static_cast<int32_t>(end - output));
+}
+
 Il2CppString* StringMarshal::Pop(lua_State* L, int idx)
 {
     int type = lua_type(L, idx);
-    if (type == LUA_TSTRING)
+    if (ZLUA_LIKELY(type == LUA_TSTRING))
     {
         size_t len = 0;
         const char* str = lua_tolstring(L, idx, &len);
-        if (len == 0)
-        {
-            return il2cpp::vm::String::Empty();
-        }
-        if (len > static_cast<size_t>(INT32_MAX))
-            LuaException::Throw("zlua: string is too long to marshal to System.String");
-
-        ScratchBuffer<Il2CppChar> buffer(s_utf16Scratch, s_utf16ScratchCap);
-        Il2CppChar* output = buffer.EnsureCapacity(len);
-        size_t asciiLength = 0;
-        while (asciiLength < len && static_cast<uint8_t>(str[asciiLength]) <= 0x7F)
-        {
-            output[asciiLength] = static_cast<Il2CppChar>(static_cast<uint8_t>(str[asciiLength]));
-            ++asciiLength;
-        }
-        if (asciiLength == len)
-            return il2cpp::vm::String::NewUtf16(output, static_cast<int32_t>(len));
-
-        // The ASCII prefix is already valid and converted. Validate the suffix
-        // before unchecked decoding; invalid UTF-8 makes the whole string empty.
-        if (!utf8::is_valid(str + asciiLength, str + len))
-            return il2cpp::vm::String::Empty();
-
-        Il2CppChar* end = utf8::unchecked::utf8to16(str + asciiLength, str + len, output + asciiLength);
-        return il2cpp::vm::String::NewUtf16(output, static_cast<int32_t>(end - output));
+        return PopFromRawUtf8(str, len, 0);
     }
     if (type == LUA_TUSERDATA)
     {

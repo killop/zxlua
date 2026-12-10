@@ -31,6 +31,7 @@ class StringMarshal
 public:
     static void Push(lua_State* L, Il2CppString* str);
     static Il2CppString* Pop(lua_State* L, int idx);
+    static Il2CppString* PopFromRawUtf8(const char* str, size_t len, uint32_t luaHash);
 
     // Release retained buffers after the old Lua state closes.
     static void ClearScratch();
