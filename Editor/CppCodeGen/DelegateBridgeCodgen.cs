@@ -37,6 +37,8 @@ namespace ZLua.CppCodeGen
 
         public MethodDesc invokeMethod;
 
+        public bool hasSharedNonDefaultMarshal;
+
         public string InvokeImplMethodName => $"InvokeImpl_{uniqueName}";
     }
 
@@ -148,6 +150,31 @@ namespace ZLua.CppCodeGen
             writer.Save(Path.Combine(_outputDir, "DelegateBridgeStub.h"));
         }
 
+        private static bool HasAnyNonDefaultMarshalAs(DelegateBindingInfo binding)
+        {
+            if (binding == null || binding.invokeMethod == null)
+            {
+                return false;
+            }
+            if (!MetaUtil.IsVoid(binding.invokeMethod.ReturnInfo.type))
+            {
+                LuaMarshalAsInfo retMa = MarshalMetaUtil.GetLuaMarshalAsInfo(binding.invokeMethod.ReturnInfo.paramDef, ignoreMarshalAsFromParam: false);
+                if (retMa != null && retMa.marshalType != LuaMarshalType.Default)
+                {
+                    return true;
+                }
+            }
+            foreach (var p in binding.invokeMethod.ParamInfos)
+            {
+                LuaMarshalAsInfo pMa = MarshalMetaUtil.GetLuaMarshalAsInfo(p.paramDef, ignoreMarshalAsFromParam: false);
+                if (pMa != null && pMa.marshalType != LuaMarshalType.Default)
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
         private void GenerateSource()
         {
             var analyzer = new DelegateBridgeAnalyzer();
@@ -155,15 +182,22 @@ namespace ZLua.CppCodeGen
             var sortedBindings = originalBindings.Select(b => (b, $"{b.delegateType.FullName}"))
             .OrderBy(x => x.Item2).Select(x => x.Item1).ToList();
 
-            var uniqueStubNames = new HashSet<string>();
+            var stubBindings = new Dictionary<string, DelegateBindingInfo>();
             var effectiveBindings = new List<DelegateBindingInfo>();
             foreach (var binding in sortedBindings)
             {
-                if (!uniqueStubNames.Add(binding.stubName))
+                bool nonDefault = HasAnyNonDefaultMarshalAs(binding);
+                if (stubBindings.TryGetValue(binding.stubName, out var existing))
                 {
+                    if (nonDefault)
+                    {
+                        existing.hasSharedNonDefaultMarshal = true;
+                    }
                     continue;
                 }
+                binding.hasSharedNonDefaultMarshal = nonDefault;
                 binding.uniqueName = BridgeIdentity.Symbol("Delegate", binding.stubName);
+                stubBindings.Add(binding.stubName, binding);
                 effectiveBindings.Add(binding);
             }
 
@@ -249,8 +283,7 @@ namespace ZLua.CppCodeGen
             writer.IncreaseIndent();
 
             writer.WriteLine($"lua_State* L = LuaEnv::GetStateForInvoke(target);");
-            bool needsOpaqueScope = false;
-            bool canFastPrimPcall = binding.invokeMethod.ParamInfos.Count <= 4;
+            bool canFastPrimPcall = !binding.hasSharedNonDefaultMarshal && binding.invokeMethod.ParamInfos.Count <= 4;
             LuaMarshalAsInfo retMarshalAsCheck = isVoidReturn
                 ? null
                 : MarshalMetaUtil.GetLuaMarshalAsInfo(binding.invokeMethod.ReturnInfo.paramDef, ignoreMarshalAsFromParam: false);
@@ -264,10 +297,6 @@ namespace ZLua.CppCodeGen
 
             foreach (var p in binding.invokeMethod.ParamInfos)
             {
-                if (CodegenCommon.IsPassAsOpaqueValue(p.type) || MetaUtil.IsTypedReference(p.type))
-                {
-                    needsOpaqueScope = true;
-                }
                 LuaMarshalAsInfo pMa = MarshalMetaUtil.GetLuaMarshalAsInfo(p.paramDef, ignoreMarshalAsFromParam: false);
                 if (!CodegenCommon.CanEmitDirectDefaultPrimitiveMarshal(p.type, pMa) || GetFastParamTag(NameUtil.GetTypeName(p.type)) == 0)
                 {
@@ -349,26 +378,34 @@ namespace ZLua.CppCodeGen
                 writer.WriteLine("#endif");
             }
 
-            if (needsOpaqueScope)
-            {
-                writer.WriteLine("OpaqueParameterScope opaqueScope;");
-            }
+            // Unconditionally guard opaque handles on the general path (covers XML/type-level/shared OpaqueValue params).
+            writer.WriteLine("OpaqueParameterScope opaqueScope;");
             writer.WriteLine("const MethodMarshalCtx* ctx = luaMethod->methodMarshalCtx;");
             writer.WriteLine($"LuaStackGuard guard(L);");
+            int paramCount = binding.invokeMethod.ParamInfos.Count;
             writer.WriteLine("#if defined(ZLUA_FASTMT_V3)");
-            writer.WriteLine("const int errfunc = zlua_fast_prepare_call(L, LuaEnv::g_errorHandlerRef, luaMethod->funcRef);");
+            writer.WriteLine($"const int errfunc = zlua_fast_prepare_call(L, LuaEnv::g_errorHandlerRef, luaMethod->funcRef, {paramCount});");
+            writer.WriteLine("if (ZLUA_UNLIKELY(errfunc <= 0)) LuaException::Throw(\"zlua: Lua stack overflow\");");
             writer.WriteLine("#else");
+            writer.WriteLine($"if (ZLUA_UNLIKELY(!lua_checkstack(L, {paramCount + 4}))) LuaException::Throw(\"zlua: Lua stack overflow\");");
             writer.WriteLine("const int errfunc = guard.GetTop() + 1;");
             writer.WriteLine("lua_rawgeti(L, LUA_REGISTRYINDEX, LuaEnv::g_errorHandlerRef);");
             writer.WriteLine("lua_rawgeti(L, LUA_REGISTRYINDEX, luaMethod->funcRef);");
             writer.WriteLine("#endif");
+            writer.WriteLine("const int _funcTop = lua_gettop(L);");
 
             bool usedCtx = false;
             foreach (var param in binding.invokeMethod.ParamInfos)
             {
                 LuaMarshalAsInfo marshalAs = MarshalMetaUtil.GetLuaMarshalAsInfo(param.paramDef, ignoreMarshalAsFromParam: false);
                 string metaExpr = $"ctx->paramsMeta[{param.indexExcludedThis}]";
-                if (CodegenCommon.CanEmitDirectDefaultPrimitiveMarshal(param.type, marshalAs))
+                if (param.type.IsByRef)
+                {
+                    // All C#->Lua delegate byref params (ref/in/out) pass caller pointer slot via OpaqueValue handle.
+                    usedCtx = true;
+                    writer.WriteLine($"OpaqueValueMarshal::Push(L, &{param.name}, {metaExpr}->type);");
+                }
+                else if (!binding.hasSharedNonDefaultMarshal && CodegenCommon.CanEmitDirectDefaultPrimitiveMarshal(param.type, marshalAs))
                 {
                     writer.WriteLine(CodegenCommon.GeneratePushStatement(invokeDef, metaExpr, param.name, param.type, marshalAs));
                 }
@@ -380,35 +417,43 @@ namespace ZLua.CppCodeGen
                 }
             }
 
-            writer.WriteLine($"LuaUtil::PCall(L, {binding.invokeMethod.ParamInfos.Count}, {(isVoidReturn ? 0 : 1)}, errfunc);");
-
+            writer.WriteLine("const int _nargs = lua_gettop(L) - _funcTop;");
             if (!isVoidReturn)
             {
-                string retvalName = "_retval";
-                writer.WriteLine($"{returnTypeName} {retvalName}{{}};");
                 LuaMarshalAsInfo retMarshalAs =
                     MarshalMetaUtil.GetLuaMarshalAsInfo(binding.invokeMethod.ReturnInfo.paramDef, ignoreMarshalAsFromParam: false);
-                if (CodegenCommon.CanEmitDirectDefaultPrimitiveMarshal(returnType, retMarshalAs))
+                bool canDirectRetPop = !binding.hasSharedNonDefaultMarshal && CodegenCommon.CanEmitDirectDefaultPrimitiveMarshal(returnType, retMarshalAs);
+                if (canDirectRetPop)
                 {
+                    writer.WriteLine("LuaUtil::PCall(L, _nargs, 1, errfunc);");
+                    string retvalName = "_retval";
+                    writer.WriteLine($"{returnTypeName} {retvalName}{{}};");
                     writer.WriteLine(
                         CodegenCommon.GeneratePopStatement(invokeDef, "-1", "ctx->retMeta", retvalName, returnType, retMarshalAs));
+                    if (!usedCtx)
+                    {
+                        writer.WriteLine("(void)ctx;");
+                    }
+                    writer.WriteLine($"return {retvalName};");
                 }
                 else
                 {
                     usedCtx = true;
-                    writer.WriteLine($"ctx->retMeta->lua2csWriter(L, -1, &{retvalName}, false, ctx->retMeta);");
+                    writer.WriteLine("const int _nrets = (ctx->retMeta != nullptr && ctx->retMeta->stackSlots > 0) ? ctx->retMeta->stackSlots : 1;");
+                    writer.WriteLine("LuaUtil::PCall(L, _nargs, _nrets, errfunc);");
+                    string retvalName = "_retval";
+                    writer.WriteLine($"{returnTypeName} {retvalName}{{}};");
+                    writer.WriteLine($"ctx->retMeta->lua2csWriter(L, -_nrets, &{retvalName}, false, ctx->retMeta);");
+                    writer.WriteLine($"return {retvalName};");
                 }
-
+            }
+            else
+            {
+                writer.WriteLine("LuaUtil::PCall(L, _nargs, 0, errfunc);");
                 if (!usedCtx)
                 {
                     writer.WriteLine("(void)ctx;");
                 }
-
-                writer.WriteLine($"return {retvalName};");
-            }
-            else if (!usedCtx)
-            {
-                writer.WriteLine("(void)ctx;");
             }
 
             writer.DecreaseIndent();
