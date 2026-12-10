@@ -198,6 +198,44 @@ namespace ZLua.CppCodeGen
             writer.Save(Path.Combine(_outputDir, "DelegateBridgeStub.cpp"));
         }
 
+        private static int GetFastParamTag(string cppType)
+        {
+            switch (cppType)
+            {
+            case "int8_t":
+            case "uint8_t":
+            case "int16_t":
+            case "uint16_t":
+            case "int32_t":
+            case "uint32_t":
+            case "int64_t":
+            case "Il2CppChar":
+                return 1;
+            case "float":
+            case "double":
+                return 2;
+            case "bool":
+                return 3;
+            default:
+                return 0;
+            }
+        }
+
+        private static int GetFastRetTag(string cppType, bool isVoid)
+        {
+            if (isVoid) return 0;
+            switch (cppType)
+            {
+            case "int32_t": return 1;
+            case "int64_t": return 2;
+            case "float":
+            case "double": return 3;
+            case "bool": return 4;
+            case "uint32_t": return 5;
+            default: return -1;
+            }
+        }
+
         private void GenerateDelegateBridgeFunction(CodeWriter writer, DelegateBindingInfo binding)
         {
             TypeSig returnType = binding.invokeMethod.ReturnInfo.type;
@@ -211,16 +249,121 @@ namespace ZLua.CppCodeGen
             writer.IncreaseIndent();
 
             writer.WriteLine($"lua_State* L = LuaEnv::GetStateForInvoke(target);");
-            writer.WriteLine("OpaqueParameterScope opaqueScope;");
+            bool needsOpaqueScope = false;
+            bool canFastPrimPcall = binding.invokeMethod.ParamInfos.Count <= 4;
+            LuaMarshalAsInfo retMarshalAsCheck = isVoidReturn
+                ? null
+                : MarshalMetaUtil.GetLuaMarshalAsInfo(binding.invokeMethod.ReturnInfo.paramDef, ignoreMarshalAsFromParam: false);
+            int fastRetTag = (isVoidReturn || CodegenCommon.CanEmitDirectDefaultPrimitiveMarshal(returnType, retMarshalAsCheck))
+                ? GetFastRetTag(returnTypeName, isVoidReturn)
+                : -1;
+            if (fastRetTag < 0)
+            {
+                canFastPrimPcall = false;
+            }
+
+            foreach (var p in binding.invokeMethod.ParamInfos)
+            {
+                if (CodegenCommon.IsPassAsOpaqueValue(p.type) || MetaUtil.IsTypedReference(p.type))
+                {
+                    needsOpaqueScope = true;
+                }
+                LuaMarshalAsInfo pMa = MarshalMetaUtil.GetLuaMarshalAsInfo(p.paramDef, ignoreMarshalAsFromParam: false);
+                if (!CodegenCommon.CanEmitDirectDefaultPrimitiveMarshal(p.type, pMa) || GetFastParamTag(NameUtil.GetTypeName(p.type)) == 0)
+                {
+                    canFastPrimPcall = false;
+                }
+            }
+
             writer.WriteLine("LuaMethod* luaMethod = reinterpret_cast<LuaMethod*>(target);");
-            writer.WriteLine("const MethodMarshalCtx* ctx = luaMethod->methodMarshalCtx;");
-            writer.WriteLine($"LuaStackGuard guard(L);");
-            writer.WriteLine($"int errfunc = LuaEnv::PushErrorHandler();");
-            writer.WriteLine($"LuaUtil::PushRef(L, luaMethod->funcRef);");
             writer.WriteLine("(void)method;");
 
-            bool usedCtx = false;
             MethodDef invokeDef = binding.invokeMethod.MethodDef;
+            if (canFastPrimPcall)
+            {
+                int pc = binding.invokeMethod.ParamInfos.Count;
+                writer.WriteLine("#if defined(ZLUA_FASTMT_V3)");
+                writer.WriteLine("{");
+                writer.IncreaseIndent();
+                if (pc > 0)
+                {
+                    writer.WriteLine($"ZLuaFastVal _fargs[{pc}];");
+                    for (int i = 0; i < pc; i++)
+                    {
+                        var p = binding.invokeMethod.ParamInfos[i];
+                        string pType = NameUtil.GetTypeName(p.type);
+                        int pTag = GetFastParamTag(pType);
+                        if (pTag == 1)
+                            writer.WriteLine($"_fargs[{i}].tag = 1; _fargs[{i}].u.i = static_cast<lua_Integer>({p.name});");
+                        else if (pTag == 2)
+                            writer.WriteLine($"_fargs[{i}].tag = 2; _fargs[{i}].u.n = static_cast<lua_Number>({p.name});");
+                        else
+                            writer.WriteLine($"_fargs[{i}].tag = 3; _fargs[{i}].u.b = ({p.name}) ? 1 : 0;");
+                    }
+                }
+                writer.WriteLine("ZLuaFastVal _fret{};");
+                writer.WriteLine("const size_t _savedDepth = StructRegistry::GetCallDepth();");
+                string argsArg = pc > 0 ? "_fargs" : "nullptr";
+                writer.WriteLine($"const int _status = zlua_fast_pcall_prim(L, LuaEnv::g_errorHandlerRef, luaMethod->funcRef, {pc}, {argsArg}, {fastRetTag}, &_fret);");
+                writer.WriteLine("StructRegistry::RestoreCallDepth(_savedDepth);");
+                writer.WriteLine("if (ZLUA_LIKELY(_status == LUA_OK))");
+                if (isVoidReturn)
+                {
+                    writer.WriteLine("    return;");
+                }
+                else if (fastRetTag == 1)
+                {
+                    writer.WriteLine("    return static_cast<int32_t>(_fret.u.i);");
+                }
+                else if (fastRetTag == 2)
+                {
+                    writer.WriteLine("    return static_cast<int64_t>(_fret.u.i);");
+                }
+                else if (fastRetTag == 3)
+                {
+                    writer.WriteLine($"    return static_cast<{returnTypeName}>(_fret.u.n);");
+                }
+                else if (fastRetTag == 4)
+                {
+                    writer.WriteLine("    return _fret.u.b != 0;");
+                }
+                else
+                {
+                    writer.WriteLine("    return static_cast<uint32_t>(_fret.u.i);");
+                }
+                writer.WriteLine("if (_status > 0)");
+                writer.WriteLine("    LuaUtil::ThrowPCallErrorAndPop(L, 2);");
+                if (!isVoidReturn)
+                {
+                    writer.WriteLine("struct _Pop2Guard { lua_State* L; ~_Pop2Guard() { lua_pop(L, 2); } } _p2{ L };");
+                    writer.WriteLine($"{returnTypeName} _retval{{}};");
+                    writer.WriteLine(CodegenCommon.GeneratePopStatement(invokeDef, "-1", "luaMethod->methodMarshalCtx->retMeta", "_retval", returnType, retMarshalAsCheck));
+                    writer.WriteLine("return _retval;");
+                }
+                else
+                {
+                    writer.WriteLine("return;");
+                }
+                writer.DecreaseIndent();
+                writer.WriteLine("}");
+                writer.WriteLine("#endif");
+            }
+
+            if (needsOpaqueScope)
+            {
+                writer.WriteLine("OpaqueParameterScope opaqueScope;");
+            }
+            writer.WriteLine("const MethodMarshalCtx* ctx = luaMethod->methodMarshalCtx;");
+            writer.WriteLine($"LuaStackGuard guard(L);");
+            writer.WriteLine("#if defined(ZLUA_FASTMT_V3)");
+            writer.WriteLine("const int errfunc = zlua_fast_prepare_call(L, LuaEnv::g_errorHandlerRef, luaMethod->funcRef);");
+            writer.WriteLine("#else");
+            writer.WriteLine("const int errfunc = guard.GetTop() + 1;");
+            writer.WriteLine("lua_rawgeti(L, LUA_REGISTRYINDEX, LuaEnv::g_errorHandlerRef);");
+            writer.WriteLine("lua_rawgeti(L, LUA_REGISTRYINDEX, luaMethod->funcRef);");
+            writer.WriteLine("#endif");
+
+            bool usedCtx = false;
             foreach (var param in binding.invokeMethod.ParamInfos)
             {
                 LuaMarshalAsInfo marshalAs = MarshalMetaUtil.GetLuaMarshalAsInfo(param.paramDef, ignoreMarshalAsFromParam: false);
