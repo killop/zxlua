@@ -23,6 +23,7 @@
 #include "LuaAppDomain.h"
 #include "LuaEnv.h"
 #include "LuaGlobalRefs.h"
+#include "XLuaCompatInternalCalls.h"
 
 #include "../marshal/DelegateMarshal.h"
 #include "../utils/LuaException.h"
@@ -104,5 +105,6 @@ void LuaInternalCalls::RegisterCoreInternalCalls()
     il2cpp::vm::InternalCalls::Add("ZLua.LuaIl2CppAppDomain::ProcessPendingRefReleases", (Il2CppMethodPointer)LuaIl2CppAppDomain_ProcessPendingRefReleases);
     il2cpp::vm::InternalCalls::Add("ZLua.LuaIl2CppAppDomain::GetFunctionInternal", (Il2CppMethodPointer)LuaIl2CppAppDomain_GetFunctionInternal);
     il2cpp::vm::InternalCalls::Add("ZLua.LuaMethod::AddPendingRef", (Il2CppMethodPointer)LuaMethod_AddPendingRef);
+    XLuaCompatInternalCalls::Register();
 }
 } // namespace zlua
