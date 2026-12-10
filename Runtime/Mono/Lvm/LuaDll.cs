@@ -62,7 +62,7 @@ namespace ZLua
         public static extern IntPtr luaL_newstate();
 
 #if ZLUA_MONO_LUA55
-        internal const bool IsLua55 = true;
+        internal static readonly bool IsLua55 = true;
         // Lua 5.5: luaL_openlibs is a C macro → luaL_openselectedlibs(L, ~0, 0); no DLL export.
         [DllImport(LUA_DLL, CallingConvention = CALLING_CONVENTION)]
         public static extern void luaL_openselectedlibs(IntPtr luaState, int load, int preload);
@@ -72,7 +72,7 @@ namespace ZLua
             luaL_openselectedlibs(luaState, ~0, 0);
         }
 #else
-        internal const bool IsLua55 = false;
+        internal static readonly bool IsLua55 = false;
         [DllImport(LUA_DLL, CallingConvention = CALLING_CONVENTION)]
         public static extern void luaL_openlibs(IntPtr luaState);
 #endif
