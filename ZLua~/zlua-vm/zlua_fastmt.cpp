@@ -23,8 +23,33 @@
 #include "ltable.h"
 #include "ltm.h"
 #include "zlua_fastmt.h"
+#include "zlua_ic.h"
 
 #if ZLUA_FAST_METATABLE
+
+#if defined(ZLUA_VM)
+ZLuaRuntimeLayout g_zlua_rt_layout = { 0, 0, 0, 0, 0, 0 };
+
+LUA_API void zlua_ic_set_runtime_layout (uint32_t objPtrOffsetInUd,
+                                         uint32_t byValPooledOffset,
+                                         uint32_t byValPayloadOffset,
+                                         uint32_t arrayLenOffset,
+                                         uint32_t arrayDataOffset) {
+  g_zlua_rt_layout.objPtrOffsetInUd = objPtrOffsetInUd;
+  g_zlua_rt_layout.byValPooledOffset = byValPooledOffset;
+  g_zlua_rt_layout.byValPayloadOffset = byValPayloadOffset;
+  g_zlua_rt_layout.arrayLenOffset = arrayLenOffset;
+  g_zlua_rt_layout.arrayDataOffset = arrayDataOffset;
+  g_zlua_rt_layout.initialized = 1;
+}
+
+LUA_API void zlua_ic_invalidate_all (lua_State *L) {
+  if (L != NULL && G(L) != NULL) {
+    if (++G(L)->zlua_ic_epoch == 0)
+      G(L)->zlua_ic_epoch = 1;
+  }
+}
+#endif
 
 /* Defined in lapi.c - thin wrapper around static index2addr. */
 TValue *zlua_index2value (lua_State *L, int idx);
@@ -69,6 +94,9 @@ LUA_API void zlua_mt_unseal (lua_State *L, int mtIndex) {
     mt->zlua_mt_kind = 0;
     setnilvalue(&mt->zlua_index);
     setnilvalue(&mt->zlua_newindex);
+#if defined(ZLUA_VM)
+    zlua_ic_invalidate_all(L);
+#endif
   }
   lua_unlock(L);
 }
@@ -611,6 +639,10 @@ LUA_API void *zlua_fast_delegate_cache_get_tv (lua_State *L, int cacheRef, const
 
 LUA_API void *zlua_fast_delegate_cache_get (lua_State *L, int cacheRef, int funcIdx, void *delegateClass) {
   return zlua_fast_delegate_cache_get_tv(L, cacheRef, zlua_index2value(L, funcIdx), delegateClass);
+}
+
+LUA_API const TValue *zlua_tbl_getshortstr (const Table *t, const TString *key) {
+  return luaH_getshortstr(cast(Table *, cast(void *, t)), cast(TString *, cast(void *, key)));
 }
 
 LUA_API int zlua_vm_try_fast_call (lua_State *L, const CClosure *cl, StkId func, int nresults) {

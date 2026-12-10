@@ -136,6 +136,7 @@ LUA_API int zlua_fast_prepare_call (lua_State *L, int errRef, int funcRef, int n
 /* Zero-stack DelegateCache lookup: reg[cacheRef][func][delegateClass] -> udata. */
 LUA_API void *zlua_fast_delegate_cache_get (lua_State *L, int cacheRef, int funcIdx, void *delegateClass);
 LUA_API void *zlua_fast_delegate_cache_get_tv (lua_State *L, int cacheRef, const TValue *funcv, void *delegateClass);
+LUA_API const TValue *zlua_tbl_getshortstr (const Table *t, const TString *key);
 
 /* VM helpers: call tagged closures without going through __index / CallInfo. */
 LUA_API void zlua_vm_call_getter (lua_State *L, const TValue *f,

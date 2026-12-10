@@ -172,6 +172,9 @@ typedef struct global_State {
 #if ZLUA_FAST_METATABLE
   GCObject *zlua_ud_freelist;  /* freelist of recycled small userdata blocks */
   unsigned int zlua_ud_pool_count;
+#if defined(ZLUA_VM)
+  uint32_t zlua_ic_epoch;      /* global IC invalidation epoch (starts at 1) */
+#endif
 #endif
 } global_State;
 

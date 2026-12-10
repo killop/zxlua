@@ -38,12 +38,16 @@
 #include "../utils/MetadataUtil.h"
 
 #include "vm/Array.h"
+#include "vm/Field.h"
 #include "vm/Object.h"
 #include "vm/Runtime.h"
 
 extern "C"
 {
 #include "lua/zlua_fastmt.h"
+#if defined(ZLUA_VM)
+#include "lua/zlua_ic.h"
+#endif
 #if defined(ZLUA_FASTMT_V3)
 #include "lua/lstate.h"
 #endif
@@ -174,6 +178,33 @@ static void PopulateDirectFastInfo(FastMemberCtx* ctx, TypeBinding* binding)
 
         if (ctx->kind == FastInstanceKind::ReferenceByObj)
         {
+            // Auto-property fast path: non-virtual property with Roslyn compiler-generated
+            // '<PropName>k__BackingField' of the exact same primitive type maps directly to a field load/store.
+            if (ctx->ownerKlass != nullptr && prop->property->name != nullptr && prop->getter != nullptr && prop->setter != nullptr)
+            {
+                const bool getOk = (gm != nullptr && (gm->flags & METHOD_ATTRIBUTE_VIRTUAL) == 0 && gm->klass == ctx->ownerKlass);
+                const bool setOk = (sm != nullptr && (sm->flags & METHOD_ATTRIBUTE_VIRTUAL) == 0 && sm->klass == ctx->ownerKlass);
+                if (getOk && setOk)
+                {
+                    std::string backingName = std::string("<") + prop->property->name + ">k__BackingField";
+                    FieldInfo* backing = il2cpp::vm::Class::GetFieldFromName(ctx->ownerKlass, backingName.c_str());
+                    if (backing != nullptr && il2cpp::vm::Field::IsInstance(backing) &&
+                        backing->type != nullptr && !backing->type->byref && backing->type->type == pt->type)
+                    {
+                        ctx->directOffset = backing->offset;
+                        switch (te)
+                        {
+                        case IL2CPP_TYPE_I4: ctx->directKind = FastDirectKind::RefObjFieldInt32; return;
+                        case IL2CPP_TYPE_I8: ctx->directKind = FastDirectKind::RefObjFieldInt64; return;
+                        case IL2CPP_TYPE_R4: ctx->directKind = FastDirectKind::RefObjFieldFloat; return;
+                        case IL2CPP_TYPE_R8: ctx->directKind = FastDirectKind::RefObjFieldDouble; return;
+                        case IL2CPP_TYPE_BOOLEAN: ctx->directKind = FastDirectKind::RefObjFieldBool; return;
+                        default: break;
+                        }
+                    }
+                }
+            }
+
             switch (te)
             {
             case IL2CPP_TYPE_I4: ctx->directKind = FastDirectKind::RefObjPropInt32; return;
@@ -563,7 +594,8 @@ extern "C" LUA_API int zlua_fast_direct_set(lua_State* L, const void* rawCtx, vo
     {
     case FastDirectKind::RefObjFieldInt32:
     {
-        if (ZLUA_UNLIKELY(ctx->info.field->isReadOnly || valTag != 1 || intVal < INT32_MIN || intVal > INT32_MAX))
+        const bool isRo = (ctx->info.kind == MetaKind::Field) ? ctx->info.field->isReadOnly : (ctx->info.property->setter == nullptr);
+        if (ZLUA_UNLIKELY(isRo || valTag != 1 || intVal < INT32_MIN || intVal > INT32_MAX))
             return 0;
         Il2CppObject* o = ExtractValidatedRefObj(udata, ctx->ownerKlass);
         if (ZLUA_UNLIKELY(o == nullptr))
@@ -573,7 +605,8 @@ extern "C" LUA_API int zlua_fast_direct_set(lua_State* L, const void* rawCtx, vo
     }
     case FastDirectKind::RefObjFieldInt64:
     {
-        if (ZLUA_UNLIKELY(ctx->info.field->isReadOnly || valTag != 1))
+        const bool isRo = (ctx->info.kind == MetaKind::Field) ? ctx->info.field->isReadOnly : (ctx->info.property->setter == nullptr);
+        if (ZLUA_UNLIKELY(isRo || valTag != 1))
             return 0;
         Il2CppObject* o = ExtractValidatedRefObj(udata, ctx->ownerKlass);
         if (ZLUA_UNLIKELY(o == nullptr))
@@ -583,7 +616,8 @@ extern "C" LUA_API int zlua_fast_direct_set(lua_State* L, const void* rawCtx, vo
     }
     case FastDirectKind::RefObjFieldFloat:
     {
-        if (ZLUA_UNLIKELY(ctx->info.field->isReadOnly || (valTag != 1 && valTag != 2)))
+        const bool isRo = (ctx->info.kind == MetaKind::Field) ? ctx->info.field->isReadOnly : (ctx->info.property->setter == nullptr);
+        if (ZLUA_UNLIKELY(isRo || (valTag != 1 && valTag != 2)))
             return 0;
         Il2CppObject* o = ExtractValidatedRefObj(udata, ctx->ownerKlass);
         if (ZLUA_UNLIKELY(o == nullptr))
@@ -593,7 +627,8 @@ extern "C" LUA_API int zlua_fast_direct_set(lua_State* L, const void* rawCtx, vo
     }
     case FastDirectKind::RefObjFieldDouble:
     {
-        if (ZLUA_UNLIKELY(ctx->info.field->isReadOnly || (valTag != 1 && valTag != 2)))
+        const bool isRo = (ctx->info.kind == MetaKind::Field) ? ctx->info.field->isReadOnly : (ctx->info.property->setter == nullptr);
+        if (ZLUA_UNLIKELY(isRo || (valTag != 1 && valTag != 2)))
             return 0;
         Il2CppObject* o = ExtractValidatedRefObj(udata, ctx->ownerKlass);
         if (ZLUA_UNLIKELY(o == nullptr))
@@ -603,7 +638,8 @@ extern "C" LUA_API int zlua_fast_direct_set(lua_State* L, const void* rawCtx, vo
     }
     case FastDirectKind::RefObjFieldBool:
     {
-        if (ZLUA_UNLIKELY(ctx->info.field->isReadOnly || valTag != 3))
+        const bool isRo = (ctx->info.kind == MetaKind::Field) ? ctx->info.field->isReadOnly : (ctx->info.property->setter == nullptr);
+        if (ZLUA_UNLIKELY(isRo || valTag != 3))
             return 0;
         Il2CppObject* o = ExtractValidatedRefObj(udata, ctx->ownerKlass);
         if (ZLUA_UNLIKELY(o == nullptr))
@@ -1628,6 +1664,453 @@ extern "C" LUA_API int zlua_fast_invoke_indexer_set(lua_State* L, const void* ra
     }
     return 0;
 }
+
+#if defined(ZLUA_VM)
+static bool TryPopulateListIC(const Table* mt, Il2CppClass* klass, ZLuaICSlot* outSlot)
+{
+    if (klass == nullptr || klass->namespaze == nullptr || klass->name == nullptr || klass->generic_class == nullptr)
+        return false;
+    if (std::strcmp(klass->namespaze, "System.Collections.Generic") != 0 || std::strcmp(klass->name, "List`1") != 0)
+        return false;
+    const Il2CppGenericInst* inst = klass->generic_class->context.class_inst;
+    if (inst == nullptr || inst->type_argc != 1 || inst->type_argv[0] == nullptr)
+        return false;
+    ZLuaICKind kind = ZLUA_IC_EMPTY;
+    switch (inst->type_argv[0]->type)
+    {
+    case IL2CPP_TYPE_I4: kind = ZLUA_IC_LIST_I32; break;
+    case IL2CPP_TYPE_R4: kind = ZLUA_IC_LIST_F32; break;
+    case IL2CPP_TYPE_R8: kind = ZLUA_IC_LIST_F64; break;
+    default: return false;
+    }
+    FieldInfo* itemsField = il2cpp::vm::Class::GetFieldFromName(klass, "_items");
+    FieldInfo* sizeField = il2cpp::vm::Class::GetFieldFromName(klass, "_size");
+    FieldInfo* verField = il2cpp::vm::Class::GetFieldFromName(klass, "_version");
+    if (itemsField == nullptr || sizeField == nullptr || itemsField->offset < 0 || sizeField->offset < 0)
+        return false;
+    outSlot->kind = static_cast<uint8_t>(kind);
+    outSlot->flags = 1;
+    outSlot->ptrA = mt;
+    outSlot->u32A = static_cast<uint32_t>(itemsField->offset);
+    outSlot->u32B = static_cast<uint32_t>(sizeField->offset);
+    outSlot->aux16 = (verField != nullptr && verField->offset >= 0) ? static_cast<uint16_t>(verField->offset) : 0;
+    return true;
+}
+
+extern "C" LUA_API int zlua_rt_populate_get_ic(lua_State* L, const void* mtOrTable, const void* objUd,
+                                               const void* keyTs, int isTableObj, int isKeyInt,
+                                               ZLuaICSlot* outSlot)
+{
+    using namespace zlua;
+    (void)L;
+    if (mtOrTable == nullptr || outSlot == nullptr)
+        return 0;
+
+    if (isTableObj != 0)
+    {
+        if (keyTs == nullptr)
+            return 0;
+        const Table* h = static_cast<const Table*>(mtOrTable);
+        const Table* mt = h->metatable;
+        if (mt == nullptr || mt->zlua_mt_kind == 0 || !ttistable(&mt->zlua_index))
+            return 0;
+        const TValue* slot = zlua_tbl_getshortstr(hvalue(&mt->zlua_index), static_cast<const TString*>(keyTs));
+        if (ttisnil(slot))
+            return 0;
+        if (zlua_is_getter(slot))
+        {
+            const CClosure* cl = clCvalue(slot);
+            if (cl->nupvalues < 1 || !ttislightuserdata(&cl->upvalue[0]))
+                return 0;
+            const FastMemberCtx* fctx = static_cast<const FastMemberCtx*>(pvalue(&cl->upvalue[0]));
+            if (fctx == nullptr || fctx->ownerKlass == nullptr || !fctx->ownerKlass->cctor_finished_or_no_cctor)
+                return 0;
+            if (fctx->directStaticAddr == nullptr)
+                return 0;
+            ZLuaICKind kind = ZLUA_IC_EMPTY;
+            switch (fctx->directKind)
+            {
+            case FastDirectKind::StaticFieldInt32:  kind = ZLUA_IC_STATIC_FIELD_I32; break;
+            case FastDirectKind::StaticFieldInt64:  kind = ZLUA_IC_STATIC_FIELD_I64; break;
+            case FastDirectKind::StaticFieldFloat:  kind = ZLUA_IC_STATIC_FIELD_F32; break;
+            case FastDirectKind::StaticFieldDouble: kind = ZLUA_IC_STATIC_FIELD_F64; break;
+            case FastDirectKind::StaticFieldBool:   kind = ZLUA_IC_STATIC_FIELD_BOOL; break;
+            default: return 0;
+            }
+            outSlot->kind = static_cast<uint8_t>(kind);
+            outSlot->flags = 1;
+            outSlot->ptrA = h;
+            outSlot->ptrB = fctx->directStaticAddr;
+            outSlot->ptrC = fctx->ownerKlass;
+            return 1;
+        }
+        if (ttisCclosure(slot))
+        {
+            outSlot->kind = ZLUA_IC_STATIC_METHOD;
+            outSlot->flags = 1;
+            outSlot->ptrA = h;
+            outSlot->ptrB = slot;
+            return 1;
+        }
+        return 0;
+    }
+
+    const Table* mt = static_cast<const Table*>(mtOrTable);
+    if (isKeyInt != 0)
+    {
+        if (objUd == nullptr)
+            return 0;
+        const ZLuaObjectUserData* ud = static_cast<const ZLuaObjectUserData*>(objUd);
+        if (!ud->header.IsByObj() || ud->obj == nullptr)
+            return 0;
+        Il2CppClass* klass = ud->obj->klass;
+        if (mt->zlua_mt_kind == 3 && klass->byval_arg.type == IL2CPP_TYPE_SZARRAY && klass->rank == 1 && klass->element_class != nullptr)
+        {
+            ZLuaICKind kind = ZLUA_IC_EMPTY;
+            switch (klass->element_class->byval_arg.type)
+            {
+            case IL2CPP_TYPE_I4: kind = ZLUA_IC_SZARRAY_I32; break;
+            case IL2CPP_TYPE_R4: kind = ZLUA_IC_SZARRAY_F32; break;
+            case IL2CPP_TYPE_R8: kind = ZLUA_IC_SZARRAY_F64; break;
+            default: return 0;
+            }
+            outSlot->kind = static_cast<uint8_t>(kind);
+            outSlot->flags = 1;
+            outSlot->ptrA = mt;
+            return 1;
+        }
+        if (mt->zlua_mt_kind == 2)
+        {
+            return TryPopulateListIC(mt, klass, outSlot) ? 1 : 0;
+        }
+        return 0;
+    }
+
+    if (keyTs == nullptr || !ttistable(&mt->zlua_index))
+        return 0;
+    const TValue* slot = zlua_tbl_getshortstr(hvalue(&mt->zlua_index), static_cast<const TString*>(keyTs));
+    if (ttisnil(slot))
+        return 0;
+    if (zlua_is_getter(slot))
+    {
+        const CClosure* cl = clCvalue(slot);
+        if (cl->nupvalues < 1 || !ttislightuserdata(&cl->upvalue[0]))
+            return 0;
+        const FastMemberCtx* fctx = static_cast<const FastMemberCtx*>(pvalue(&cl->upvalue[0]));
+        if (fctx == nullptr)
+            return 0;
+        if (fctx->info.kind == MetaKind::Property && (fctx->info.property == nullptr || fctx->info.property->getter == nullptr))
+            return 0;
+        switch (fctx->directKind)
+        {
+        case FastDirectKind::RefObjFieldInt32:
+            outSlot->kind = ZLUA_IC_OBJ_FIELD_I32; outSlot->flags = 1; outSlot->ptrA = mt; outSlot->u32A = static_cast<uint32_t>(fctx->directOffset); outSlot->ptrB = fctx; return 1;
+        case FastDirectKind::RefObjFieldInt64:
+            outSlot->kind = ZLUA_IC_OBJ_FIELD_I64; outSlot->flags = 1; outSlot->ptrA = mt; outSlot->u32A = static_cast<uint32_t>(fctx->directOffset); outSlot->ptrB = fctx; return 1;
+        case FastDirectKind::RefObjFieldFloat:
+            outSlot->kind = ZLUA_IC_OBJ_FIELD_F32; outSlot->flags = 1; outSlot->ptrA = mt; outSlot->u32A = static_cast<uint32_t>(fctx->directOffset); outSlot->ptrB = fctx; return 1;
+        case FastDirectKind::RefObjFieldDouble:
+            outSlot->kind = ZLUA_IC_OBJ_FIELD_F64; outSlot->flags = 1; outSlot->ptrA = mt; outSlot->u32A = static_cast<uint32_t>(fctx->directOffset); outSlot->ptrB = fctx; return 1;
+        case FastDirectKind::RefObjFieldBool:
+            outSlot->kind = ZLUA_IC_OBJ_FIELD_BOOL; outSlot->flags = 1; outSlot->ptrA = mt; outSlot->u32A = static_cast<uint32_t>(fctx->directOffset); outSlot->ptrB = fctx; return 1;
+        case FastDirectKind::ByValFieldInt32:
+            outSlot->kind = ZLUA_IC_BYVAL_FIELD_I32; outSlot->flags = 1; outSlot->ptrA = mt; outSlot->u32A = static_cast<uint32_t>(fctx->directOffset); return 1;
+        case FastDirectKind::ByValFieldFloat:
+            outSlot->kind = ZLUA_IC_BYVAL_FIELD_F32; outSlot->flags = 1; outSlot->ptrA = mt; outSlot->u32A = static_cast<uint32_t>(fctx->directOffset); return 1;
+        case FastDirectKind::ByValFieldDouble:
+            outSlot->kind = ZLUA_IC_BYVAL_FIELD_F64; outSlot->flags = 1; outSlot->ptrA = mt; outSlot->u32A = static_cast<uint32_t>(fctx->directOffset); return 1;
+        case FastDirectKind::RefObjFieldBlittableStruct:
+            if (fctx->directStructMtRef > 0 && fctx->directStructSize <= 64)
+            {
+                outSlot->kind = ZLUA_IC_OBJ_FIELD_BLIT;
+                outSlot->flags = 1;
+                outSlot->ptrA = mt;
+                outSlot->u32A = static_cast<uint32_t>(fctx->directOffset);
+                outSlot->u32B = static_cast<uint32_t>(fctx->directStructMtRef);
+                outSlot->aux16 = static_cast<uint16_t>(fctx->directStructSize);
+                outSlot->ptrB = fctx;
+                outSlot->ptrC = fctx->directStructKlass;
+                return 1;
+            }
+            return 0;
+        default:
+            return 0;
+        }
+    }
+    if (ttisCclosure(slot))
+    {
+        outSlot->kind = ZLUA_IC_OBJ_METHOD;
+        outSlot->flags = 1;
+        outSlot->ptrA = mt;
+        outSlot->ptrB = slot;
+        return 1;
+    }
+    return 0;
+}
+
+extern "C" LUA_API int zlua_rt_populate_set_ic(lua_State* L, const void* mtOrTable, const void* objUd,
+                                               const void* keyTs, int isTableObj, int isKeyInt,
+                                               ZLuaICSlot* outSlot)
+{
+    using namespace zlua;
+    (void)L;
+    if (mtOrTable == nullptr || outSlot == nullptr || isTableObj != 0)
+        return 0;
+
+    const Table* mt = static_cast<const Table*>(mtOrTable);
+    if (isKeyInt != 0)
+    {
+        if (objUd == nullptr)
+            return 0;
+        const ZLuaObjectUserData* ud = static_cast<const ZLuaObjectUserData*>(objUd);
+        if (!ud->header.IsByObj() || ud->obj == nullptr)
+            return 0;
+        Il2CppClass* klass = ud->obj->klass;
+        if (mt->zlua_mt_kind == 3 && klass->byval_arg.type == IL2CPP_TYPE_SZARRAY && klass->rank == 1 && klass->element_class != nullptr)
+        {
+            ZLuaICKind kind = ZLUA_IC_EMPTY;
+            switch (klass->element_class->byval_arg.type)
+            {
+            case IL2CPP_TYPE_I4: kind = ZLUA_IC_SZARRAY_I32; break;
+            case IL2CPP_TYPE_R4: kind = ZLUA_IC_SZARRAY_F32; break;
+            case IL2CPP_TYPE_R8: kind = ZLUA_IC_SZARRAY_F64; break;
+            default: return 0;
+            }
+            outSlot->kind = static_cast<uint8_t>(kind);
+            outSlot->flags = 1;
+            outSlot->ptrA = mt;
+            return 1;
+        }
+        if (mt->zlua_mt_kind == 2)
+        {
+            return TryPopulateListIC(mt, klass, outSlot) ? 1 : 0;
+        }
+        return 0;
+    }
+
+    if (keyTs == nullptr || !ttistable(&mt->zlua_newindex))
+        return 0;
+    const TValue* slot = zlua_tbl_getshortstr(hvalue(&mt->zlua_newindex), static_cast<const TString*>(keyTs));
+    if (ttisnil(slot) || !zlua_is_setter(slot))
+        return 0;
+    const CClosure* cl = clCvalue(slot);
+    if (cl->nupvalues < 1 || !ttislightuserdata(&cl->upvalue[0]))
+        return 0;
+    const FastMemberCtx* fctx = static_cast<const FastMemberCtx*>(pvalue(&cl->upvalue[0]));
+    if (fctx == nullptr)
+        return 0;
+    if (fctx->info.kind == MetaKind::Field && (fctx->info.field == nullptr || fctx->info.field->isReadOnly))
+        return 0;
+    if (fctx->info.kind == MetaKind::Property && (fctx->info.property == nullptr || fctx->info.property->setter == nullptr))
+        return 0;
+
+    switch (fctx->directKind)
+    {
+    case FastDirectKind::RefObjFieldInt32:
+        outSlot->kind = ZLUA_IC_OBJ_FIELD_I32; outSlot->flags = 1; outSlot->ptrA = mt; outSlot->u32A = static_cast<uint32_t>(fctx->directOffset); return 1;
+    case FastDirectKind::RefObjFieldInt64:
+        outSlot->kind = ZLUA_IC_OBJ_FIELD_I64; outSlot->flags = 1; outSlot->ptrA = mt; outSlot->u32A = static_cast<uint32_t>(fctx->directOffset); return 1;
+    case FastDirectKind::RefObjFieldFloat:
+        outSlot->kind = ZLUA_IC_OBJ_FIELD_F32; outSlot->flags = 1; outSlot->ptrA = mt; outSlot->u32A = static_cast<uint32_t>(fctx->directOffset); return 1;
+    case FastDirectKind::RefObjFieldDouble:
+        outSlot->kind = ZLUA_IC_OBJ_FIELD_F64; outSlot->flags = 1; outSlot->ptrA = mt; outSlot->u32A = static_cast<uint32_t>(fctx->directOffset); return 1;
+    case FastDirectKind::RefObjFieldBool:
+        outSlot->kind = ZLUA_IC_OBJ_FIELD_BOOL; outSlot->flags = 1; outSlot->ptrA = mt; outSlot->u32A = static_cast<uint32_t>(fctx->directOffset); return 1;
+    default:
+        return 0;
+    }
+}
+
+extern "C" LUA_API int zlua_rt_populate_call_ic(lua_State* L, const void* rawClosure, int nargs,
+                                                const void* rawArgsTv, ZLuaICSlot* outSlot)
+{
+    using namespace zlua;
+    (void)L;
+    if (rawClosure == nullptr || rawArgsTv == nullptr || outSlot == nullptr)
+        return 0;
+    const CClosure* cl = static_cast<const CClosure*>(rawClosure);
+    const TValue* args = static_cast<const TValue*>(rawArgsTv);
+    const MethodMarshalCtx* mctx = nullptr;
+
+    if (cl->f == zlua_fast_call_instance || cl->f == zlua_fast_call_static)
+    {
+        if (cl->nupvalues >= 3 && ttislightuserdata(&cl->upvalue[2]))
+            mctx = static_cast<const MethodMarshalCtx*>(pvalue(&cl->upvalue[2]));
+    }
+    else if (cl->f == zlua_fast_call_overload)
+    {
+        if (cl->nupvalues >= 3 && ttislightuserdata(&cl->upvalue[2]))
+        {
+            const MethodGroups* groups = static_cast<const MethodGroups*>(pvalue(&cl->upvalue[2]));
+            if (groups != nullptr && nargs == 2 && ttisinteger(&args[1]) &&
+                groups->smallArgCountMethodGroups[1] != nullptr)
+            {
+                mctx = groups->smallArgCountMethodGroups[1]->fastNumMethod;
+            }
+        }
+    }
+    else if (cl->f == zlua_fast_call_struct_ctor)
+    {
+        if (cl->nupvalues >= 1 && ttislightuserdata(&cl->upvalue[0]))
+        {
+            const TypeBinding* binding = static_cast<const TypeBinding*>(pvalue(&cl->upvalue[0]));
+            if (binding != nullptr && binding->fastStructCtorSig == 3 && binding->byValMetatableRef > 0 &&
+                nargs == 4 && binding->klass->cctor_finished_or_no_cctor)
+            {
+                outSlot->kind = ZLUA_IC_CALL_CTOR_F3;
+                outSlot->flags = 0;
+                outSlot->ptrB = reinterpret_cast<const void*>(binding->fastStructCtorFn);
+                outSlot->ptrC = binding->fastStructCtorMethod;
+                outSlot->ptrD = binding->klass;
+                outSlot->u32A = binding->fastStructPayloadSize;
+                outSlot->u32B = static_cast<uint32_t>(binding->byValMetatableRef);
+                return 1;
+            }
+        }
+        return 0;
+    }
+
+    if (mctx == nullptr || mctx->fastSig == FastCallSig::None)
+        return 0;
+
+    if (mctx->fastSig == FastCallSig::Static_I4_I4_RetI4 && nargs == 2)
+    {
+        if (!mctx->method->klass->cctor_finished_or_no_cctor || !ZLuaCanDirectCallMethodPointer(mctx->method))
+            return 0;
+        outSlot->kind = ZLUA_IC_CALL_STATIC_I4_I4_R4;
+        outSlot->flags = 0;
+        outSlot->ptrB = reinterpret_cast<const void*>(mctx->fastFn);
+        outSlot->ptrC = mctx->method;
+        return 1;
+    }
+
+    if (nargs < 1 || !ttisfulluserdata(&args[0]))
+        return 0;
+    Il2CppObject* self = ExtractRefSelf(args[0], mctx->method->klass);
+    if (self == nullptr)
+        return 0;
+    const MethodInfo* m = nullptr;
+    Il2CppMethodPointer fn = nullptr;
+    if (!ResolveVirtualIfNeeded(self, mctx, m, fn))
+        return 0;
+    const Table* selfMt = uvalue(&args[0])->metatable;
+
+    if (mctx->fastSig == FastCallSig::InstRef_I4_I4_RetI4 && nargs == 3)
+    {
+        outSlot->kind = ZLUA_IC_CALL_INST_I4_I4_R4;
+        outSlot->flags = 0;
+        outSlot->ptrB = reinterpret_cast<const void*>(fn);
+        outSlot->ptrC = m;
+        outSlot->ptrD = selfMt;
+        return 1;
+    }
+    if (mctx->fastSig == FastCallSig::InstRef_I4_RetI4 && nargs == 2)
+    {
+        outSlot->kind = ZLUA_IC_CALL_INST_I4_R4;
+        outSlot->flags = 0;
+        outSlot->ptrB = reinterpret_cast<const void*>(fn);
+        outSlot->ptrC = m;
+        outSlot->ptrD = selfMt;
+        return 1;
+    }
+    if (mctx->fastSig == FastCallSig::InstRef_Obj_RetI4 && nargs == 2 && ttisfulluserdata(&args[1]))
+    {
+        Il2CppObject* arg0 = ExtractRefSelf(args[1], mctx->fastArg0Klass);
+        if (arg0 == nullptr || MetadataUtil::IsXLuaRawObject(arg0))
+            return 0;
+        outSlot->kind = ZLUA_IC_CALL_INST_OBJ_R4;
+        outSlot->flags = 0;
+        outSlot->ptrB = reinterpret_cast<const void*>(fn);
+        outSlot->ptrC = m;
+        outSlot->ptrD = selfMt;
+        outSlot->ptrE = uvalue(&args[1])->metatable;
+        return 1;
+    }
+    if (mctx->fastSig == FastCallSig::InstRef_F3_RetF3 && nargs == 2 && ttisfulluserdata(&args[1]))
+    {
+        const int retMtRef = MarshalMeta::TryGetCachedByValMetatableRef(mctx->retMeta);
+        if (retMtRef <= 0 || ExtractBlittablePayload(args[1], mctx->fastArg0Klass, 12) == nullptr)
+            return 0;
+        outSlot->kind = ZLUA_IC_CALL_INST_V3_RV3;
+        outSlot->flags = 0;
+        outSlot->ptrB = reinterpret_cast<const void*>(fn);
+        outSlot->ptrC = m;
+        outSlot->ptrD = selfMt;
+        outSlot->ptrE = uvalue(&args[1])->metatable;
+        outSlot->u32B = static_cast<uint32_t>(retMtRef);
+        return 1;
+    }
+    return 0;
+}
+
+extern "C" LUA_API int32_t zlua_rt_call_inst_i4_i4_r4(lua_State* L, const void* fnPtr, const void* methodInfo,
+                                                      void* self, int32_t a0, int32_t a1)
+{
+    using namespace zlua;
+    int32_t r = 0;
+    Il2CppException* caught = nullptr;
+    try
+    {
+        StructPayloadCallScope scope;
+        r = reinterpret_cast<int32_t (*)(void*, int32_t, int32_t, const MethodInfo*)>(fnPtr)(
+            self, a0, a1, static_cast<const MethodInfo*>(methodInfo));
+    }
+    catch (Il2CppExceptionWrapper& e) { caught = e.ex; }
+    if (ZLUA_UNLIKELY(caught != nullptr)) { LuaException::CallLuaError(L, caught); }
+    return r;
+}
+
+extern "C" LUA_API int32_t zlua_rt_call_inst_obj_r4(lua_State* L, const void* fnPtr, const void* methodInfo,
+                                                    void* self, void* arg0)
+{
+    using namespace zlua;
+    int32_t r = 0;
+    Il2CppException* caught = nullptr;
+    try
+    {
+        StructPayloadCallScope scope;
+        r = reinterpret_cast<int32_t (*)(void*, void*, const MethodInfo*)>(fnPtr)(
+            self, arg0, static_cast<const MethodInfo*>(methodInfo));
+    }
+    catch (Il2CppExceptionWrapper& e) { caught = e.ex; }
+    if (ZLUA_UNLIKELY(caught != nullptr)) { LuaException::CallLuaError(L, caught); }
+    return r;
+}
+
+extern "C" LUA_API int32_t zlua_rt_call_inst_i4_r4(lua_State* L, const void* fnPtr, const void* methodInfo,
+                                                   void* self, int32_t a0)
+{
+    using namespace zlua;
+    int32_t r = 0;
+    Il2CppException* caught = nullptr;
+    try
+    {
+        StructPayloadCallScope scope;
+        r = reinterpret_cast<int32_t (*)(void*, int32_t, const MethodInfo*)>(fnPtr)(
+            self, a0, static_cast<const MethodInfo*>(methodInfo));
+    }
+    catch (Il2CppExceptionWrapper& e) { caught = e.ex; }
+    if (ZLUA_UNLIKELY(caught != nullptr)) { LuaException::CallLuaError(L, caught); }
+    return r;
+}
+
+extern "C" LUA_API int32_t zlua_rt_call_static_i4_i4_r4(lua_State* L, const void* fnPtr, const void* methodInfo,
+                                                        int32_t a0, int32_t a1)
+{
+    using namespace zlua;
+    int32_t r = 0;
+    Il2CppException* caught = nullptr;
+    try
+    {
+        StructPayloadCallScope scope;
+        r = reinterpret_cast<int32_t (*)(int32_t, int32_t, const MethodInfo*)>(fnPtr)(
+            a0, a1, static_cast<const MethodInfo*>(methodInfo));
+    }
+    catch (Il2CppExceptionWrapper& e) { caught = e.ex; }
+    if (ZLUA_UNLIKELY(caught != nullptr)) { LuaException::CallLuaError(L, caught); }
+    return r;
+}
+#endif /* ZLUA_VM */
 #endif /* ZLUA_FASTMT_V3 */
 #endif /* ZLUA_FASTMT_V2 */
 

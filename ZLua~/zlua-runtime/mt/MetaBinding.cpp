@@ -30,6 +30,9 @@
 #include "TypeRegistryCommon.h"
 #if ZLUA_FAST_METATABLE
 #include "FastMetatable.h"
+#if defined(ZLUA_VM) && ZLUA_FAST_METATABLE
+#include "lua/zlua_ic.h"
+#endif
 #endif
 
 #include "../LuaConsts.h"
@@ -2179,6 +2182,9 @@ void MetaBinding::EnablePrivateAccessible(lua_State* L, Il2CppClass* klass)
                 FastMetatable::RawSetMemberOnTables(L, binding, false, true, kv.first, kv.second);
         }
     }
+#if defined(ZLUA_VM)
+    zlua_ic_invalidate_all(L);
+#endif
 #endif
 }
 

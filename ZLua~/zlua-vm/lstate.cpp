@@ -339,6 +339,9 @@ LUA_API lua_State *lua_newstate (lua_Alloc f, void *ud) {
 #if ZLUA_FAST_METATABLE
   g->zlua_ud_freelist = NULL;
   g->zlua_ud_pool_count = 0;
+#if defined(ZLUA_VM)
+  g->zlua_ic_epoch = 1;
+#endif
 #endif
   for (i=0; i < LUA_NUMTAGS; i++) g->mt[i] = NULL;
   if (luaD_rawrunprotected(L, f_luaopen, NULL) != LUA_OK) {

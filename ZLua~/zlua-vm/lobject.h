@@ -10,6 +10,7 @@
 
 
 #include <stdarg.h>
+#include <stdint.h>
 
 
 #include "llimits.h"
@@ -404,6 +405,8 @@ typedef struct LocVar {
 /*
 ** Function Prototypes
 */
+struct ZLuaICSlot;
+
 typedef struct Proto {
   CommonHeader;
   lu_byte numparams;  /* number of fixed parameters */
@@ -426,6 +429,14 @@ typedef struct Proto {
   struct LClosure *cache;  /* last-created closure with this prototype */
   TString  *source;  /* used for debug information */
   GCObject *gclist;
+#if defined(ZLUA_VM) && ZLUA_FAST_METATABLE
+  struct ZLuaICSlot *zlua_ic;  /* per-PC inline cache + JIT type feedback (length = sizecode) */
+  uint32_t zlua_hot_count;     /* call/loop hotness counter for zlua-jit */
+  lu_byte  zlua_jit_state;     /* 0=cold, 1=compiled, 2=blacklisted */
+  lu_byte  zlua_jit_c_sig;     /* direct C ABI entrypoint signature tag */
+  void    *zlua_jit_code;      /* compiled native entrypoint */
+  void    *zlua_jit_native_c;  /* direct C ABI delegate entrypoint */
+#endif
 } Proto;
 
 
@@ -500,6 +511,10 @@ typedef struct Table {
   lu_byte lsizenode;  /* log2 of size of 'node' array */
 #if ZLUA_FAST_METATABLE
   lu_byte zlua_mt_kind;  /* 0 = normal; non-0 = ZLua sealed IMT/SMT */
+#if defined(ZLUA_VM)
+  lu_byte zlua_ic_cached; /* 1 if cached in any ZLuaICSlot -> bump ic_epoch on free */
+  uint32_t zlua_shape_ver; /* incremented on hash resize or new key insertion */
+#endif
 #endif
   unsigned int sizearray;  /* size of 'array' array */
   TValue *array;  /* array part */

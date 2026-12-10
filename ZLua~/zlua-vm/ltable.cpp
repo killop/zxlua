@@ -329,6 +329,9 @@ static void setnodevector (lua_State *L, Table *t, unsigned int size) {
     t->lsizenode = cast_byte(lsize);
     t->lastfree = gnode(t, size);  /* all positions are free */
   }
+#if defined(ZLUA_VM) && ZLUA_FAST_METATABLE
+  if (++t->zlua_shape_ver == 0) t->zlua_shape_ver = 1;
+#endif
 }
 
 
@@ -428,6 +431,10 @@ Table *luaH_new (lua_State *L) {
   setnodevector(L, t, 0);
 #if ZLUA_FAST_METATABLE
   t->zlua_mt_kind = 0;
+#if defined(ZLUA_VM)
+  t->zlua_ic_cached = 0;
+  t->zlua_shape_ver = 1;
+#endif
   setnilvalue(&t->zlua_index);
   setnilvalue(&t->zlua_newindex);
 #endif
@@ -436,6 +443,11 @@ Table *luaH_new (lua_State *L) {
 
 
 void luaH_free (lua_State *L, Table *t) {
+#if defined(ZLUA_VM) && ZLUA_FAST_METATABLE
+  if (t->zlua_ic_cached) {
+    if (++G(L)->zlua_ic_epoch == 0) G(L)->zlua_ic_epoch = 1;
+  }
+#endif
   if (!isdummy(t))
     luaM_freearray(L, t->node, cast(size_t, sizenode(t)));
   luaM_freearray(L, t->array, t->sizearray);
@@ -466,6 +478,10 @@ static Node *getfreepos (Table *t) {
 TValue *luaH_newkey (lua_State *L, Table *t, const TValue *key) {
   Node *mp;
   TValue aux;
+#if defined(ZLUA_VM) && ZLUA_FAST_METATABLE
+  /* New key insertion may relocate colliding hash nodes; invalidate shape version. */
+  if (++t->zlua_shape_ver == 0) t->zlua_shape_ver = 1;
+#endif
   if (ttisnil(key)) luaG_runerror(L, "table index is nil");
   else if (ttisfloat(key)) {
     lua_Integer k;

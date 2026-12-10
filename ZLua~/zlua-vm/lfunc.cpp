@@ -19,6 +19,7 @@
 #include "lmem.h"
 #include "lobject.h"
 #include "lstate.h"
+#include "zlua_ic.h"
 
 
 
@@ -118,11 +119,23 @@ Proto *luaF_newproto (lua_State *L) {
   f->linedefined = 0;
   f->lastlinedefined = 0;
   f->source = NULL;
+#if defined(ZLUA_VM) && ZLUA_FAST_METATABLE
+  f->zlua_ic = NULL;
+  f->zlua_hot_count = 0;
+  f->zlua_jit_state = 0;
+  f->zlua_jit_c_sig = 0;
+  f->zlua_jit_code = NULL;
+  f->zlua_jit_native_c = NULL;
+#endif
   return f;
 }
 
 
 void luaF_freeproto (lua_State *L, Proto *f) {
+#if defined(ZLUA_VM) && ZLUA_FAST_METATABLE
+  if (f->zlua_ic != NULL)
+    luaM_freearray(L, f->zlua_ic, f->sizecode);
+#endif
   luaM_freearray(L, f->code, f->sizecode);
   luaM_freearray(L, f->p, f->sizep);
   luaM_freearray(L, f->k, f->sizek);

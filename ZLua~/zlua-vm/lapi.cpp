@@ -868,7 +868,13 @@ LUA_API int lua_setmetatable (lua_State *L, int objindex) {
   }
   switch (ttnov(obj)) {
     case LUA_TTABLE: {
-      hvalue(obj)->metatable = mt;
+      Table *h = hvalue(obj);
+      h->metatable = mt;
+#if defined(ZLUA_VM) && ZLUA_FAST_METATABLE
+      if (h->zlua_ic_cached) {
+        if (++G(L)->zlua_ic_epoch == 0) G(L)->zlua_ic_epoch = 1;
+      }
+#endif
       if (mt) {
         luaC_objbarrier(L, gcvalue(obj), mt);
         luaC_checkfinalizer(L, gcvalue(obj), mt);

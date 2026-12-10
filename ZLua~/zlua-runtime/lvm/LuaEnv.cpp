@@ -33,7 +33,11 @@
 #include "../marshal/DelegateMarshal.h"
 #include "../marshal/ObjectRegistry.h"
 #include "../marshal/StringMarshal.h"
+#include "../marshal/StructMarshal.h"
 #include "../marshal/StructRegistry.h"
+#if defined(ZLUA_VM) && ZLUA_FAST_METATABLE
+#include "lua/zlua_ic.h"
+#endif
 #include "../marshal/MarshalDefs.h"
 #include "../marshal/MarshalMeta.h"
 #include "../marshal/OpaqueValueMarshal.h"
@@ -198,6 +202,14 @@ void LuaEnv::Initialize()
         ObjectRegistry::Initialize(g_state);
         StructRegistry::Initialize(g_state);
         MetaTableCache::Initialize(g_state);
+#if defined(ZLUA_VM) && ZLUA_FAST_METATABLE
+        zlua_ic_set_runtime_layout(
+            static_cast<uint32_t>(offsetof(ZLuaObjectUserData, obj)),
+            static_cast<uint32_t>(offsetof(ByValUserDataHeader, pooled)),
+            static_cast<uint32_t>(sizeof(ByValUserDataHeader)),
+            static_cast<uint32_t>(offsetof(Il2CppArray, max_length)),
+            static_cast<uint32_t>(sizeof(Il2CppArray)));
+#endif
         LuaLoader::InstallHooks();
         AssemblyRegistry::InitializeCSharpRoot(g_state);
     }
