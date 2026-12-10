@@ -8,6 +8,29 @@
 
 ## [Unreleased] - 2026-12-10
 
+### Batch 1 审核缺陷修复（全部 ZXLua 二开 Critical + 核心 VM / Runtime 内存与 ABI 安全）
+- **Mono 默认宏对齐与回调安全（`B-C18`, `B-C19`, `A-C10`）**：
+  - 统一 `LuaDll.cs`、`LuaConsts.cs`、`EmmyLuaDebugger.cs`、`LuaDllExtension.cs`、`LuaCallbackGate.cs` 与 `XLuaCompatRuntimeMono.cs` 的 `#else` 默认版本分支为 Lua 5.5（`ZLUA_MONO_LUA55` / `ZLUA_MONO_LUA54_OR_NEWER`），修复未定义 `ZLUA_LUA_*` 宏时 `EntryPointNotFoundException` 启动崩溃。
+  - 新增托管安全 `LuaDllExtension.CheckString`，替换 `XLuaCompatLib.cs` 与 `AssemblyRegistry.cs` 中 5 处原生 `luaL_checkstring`；`TypeRegistry.GetTypeFromTypeTable` 改为 `lua_rawget`。
+- **兼容层生命周期、`LuaBase`、`LuaTable` 与 `LuaFunction` 加固（`A-C7`, `A-C8`, `A-C9`, `A-C10`, `A-C13`, `A-C14`, `A-H11`, `A-H12`, `A-H13`, `A-H14`, `A-H15`, `A-H16`, `A-M1`, `A-M2`, `A-M3`, `A-M4`, `A-M11`, `A-M12`, `A-M13`, `A-M14`, `A-L1`, `A-L2`, `A-L3`, `A-L4`）**：
+  - `LuaAppDomain::IsInitialized()` 区分原生预创建状态与托管宿主所有权（`s_hostInitialized`），修复 IL2CPP 首个 `new XLua.LuaEnv()` 跳过帧泵和状态关闭。
+  - `IXLuaCompatRuntime` 与 `LuaBase` 引入 `domainId` 校验和缓存哈希，防止跨 `Reset`/重建误释放存活引用，并保持 `Dispose` 后 `Equals`/`GetHashCode` 契约稳定。
+  - `XLuaEnv` 链式保留并按缓存委托恢复已有 `ModuleLoader`，支持 `LuaAppDomain.Reset` 刷新，拒绝抽象 `MulticastDelegate`，支持 0 字节 chunk 加载，并在 Lua 5.5 下切换至 `collectgarbage("param", "pause"/"stepmul", data)` 调参接口。
+  - `XLuaFunction` 全部 9 处委托缓存改为精确类型比较（`.GetType() == typeof(...)`），IL2CPP 缺失闭合委托桥接时缓存哨兵并自动回退 `InvokeFallback`，统一包装 `XLua.LuaException`，`FastDelegateEligibility` 排除 `decimal` 与嵌套集合 POCO。
+  - `XLuaTable` 与双端表访问路径拦截 `null`/`NaN` 键，非 raw 表访问进入受保护 Lua 调用并转换 `XLua.LuaException`，raw-only 快路径消除带 `__index` 表的双次触发，`ForEach` 同步过滤键值类型并补 IL2CPP RAII 引用守卫，`CastToType` 拒原生/枚举/抽象类型并释放嵌套表及使用 `InvariantCulture`，`XLuaCompatFastHooks` 收敛为 `internal`。
+  - `SetChunkEnv` / `LuaFunction.SetEnv` 在找不到 `_ENV` 时不再覆写捕获数据，Lua 5.2+ 使用 `lua_upvaluejoin` 独立化 `_ENV` 避免污染兄弟闭包；Mono `AddBuiltinLoader` 加 `LuaCallbackBoundary` 异常防护；`HotfixDelegateAttribute` 改为 `public`，`SignatureLoader` 支持动态 RSA 密钥长度与 `IDisposable`。
+- **IL2CPP Runtime 内存安全、封送与元表修复（`A-C2`, `A-C3`, `A-C4`, `A-C5`, `A-C11`, `A-C12`, `A-H1`, `A-H2`, `A-H5`, `A-H6`, `A-H7`, `A-H8`, `A-H9`, `A-H10`, `A-M5`, `A-M6`, `A-M7`, `A-M8`, `A-M9`, `A-M10`, `A-L5`, `B-C1`, `B-C3`, `B-C6`, `B-C7`, `B-C8`, `B-C9`, `B-C12`, `B-C13`, `B-H2`, `B-H3`, `B-H5`, `B-H6`, `B-H7`, `B-M5`, `B-M6`）**：
+  - 引入 3 字节 `UserDataHeader` 魔数（`'Z','L'`）与 `zlua_rawlen` 长度校验，全面防护 `lightuserdata`/外部 userdata 误解引用与 `xlua.release` 后空指针访问；替换 `ObjectRegistry` 弱表 `luaL_ref` 为 C++ freelist + 身份校验，先绑元表再注册 GC Root，`CastInPlace` 拒绝 `Nullable<T>`。
+  - `StringMarshal` 补齐短字符串固定根写屏障（`WriteBarrier::GenericStore`）与越界安全的 UTF-16→UTF-8 编码（防孤立高代理越界读）。
+  - `XLuaCompatLib` 修复 `xlua.access` 传栈指针写引用字段、`const`/struct/`Nullable<T>` 属性访问、移除 `ZLUA_TRY_BEGIN` 内 `luaL_checkstring`、修复泛型方法实参数量/约束校验与 `GenericMethodFactoryCtx` 内存泄漏、修复 `uint64.*` 强转 UB、`xlua.tofunction` ref 泄漏及 `xlua.metatable_operation` 反密封元表。
+  - `LuaException` 重构 `ZLUA_TRY_BEGIN/END` 与 `FastMetatable` 全部 `catch` 路径，在离开 `catch` 与 RAII 作用域后再调用 `lua_error`，消除 Itanium ABI 异常链损坏与 `StructPayloadCallScope` 泄漏；恢复 HybridCLR `ZLuaEnsureInvokable` 并新增 `ZLuaCanDirectCallMethodPointer` 统一校验 FGS/HybridCLR/未解析桩。
+  - `FastMetatable`、`MetaBinding`、`MethodBridge`、`PropertyBridge` 与 `FieldBridge` 修复装箱值类型虚调用解箱、事件访问器解箱、`ref T` 返回拒绝、`BlitF` 显式/紧凑布局拒绝、`ExtractRefSelf`/`InstanceTarget` `this` 兼容性校验、`ExtractStringArg` 移入 `try`、静态基类 `.cctor` 初始化与 `readonly` 字段禁写、`Nullable<T>` 默认参数、`EnablePrivateAccessible` 私有构造/重载合并、1-arg 分发 `marshalType` 检查与 `RegisterGenericMethodGroup` 遮蔽字段/属性保护。
+  - `ObjectMarshal` 改为 Pop 阶段解包 `XLua.RawObject` 并将泛型 `List<T>`/`Dictionary<K,V>` 表路由至集合填充；`MetadataUtil`/`MarshalMeta`/`TypedMarshal` 修复 `GetParameterToken(-1)` 越界读、`MetadataCache::GetCustomAttributeTypeToken`、`Nullable<T>` `PushByType` 与泛型约束校验。
+- **CodeGen 与 Lua 5.1–5.5 全版本 VM 补丁修复（`A-C1`, `A-C6`, `A-H1`, `A-H3`, `A-H4`, `A-M7`, `A-M11`, `A-L6`, `B-C2`, `B-C10`, `B-H13`, `B-M1`）**：
+  - `DelegateBridgeCodgen.cs` 无条件发射 `OpaqueParameterScope`，检查共享 `stubName` 非默认 `MarshalAs`，修复 `byref`/`out` 参数与 `UnpackedValues` 槽数计算，并向 `zlua_fast_prepare_call` 传递参数个数与栈溢出保护。
+  - `5.3.3.patch` 为 V3 快路径补齐 `LUA_MINSTACK` 栈检查与轻量 C `CallInfo` 重入帧保护、`zlua_fast_push_blittable` 初始化后置 GC 与 `TM_GC` 终结器注册、4 参结构体构造快路径放宽至 `nargs <= 5`、`retTag == 5` 先设 `L->top` 再 `luaC_checkGC`、`zlua_ud_freelist` 复用清零与紧急 GC 排空、`zlua_tbl_lookup_ascii` 短串上限与 `invalidateTMcache`。
+  - 同步修复 Lua 5.1–5.5 全部 16 份 VM 补丁中的 `luaV_finishget`/`luaV_gettable`/`zlua_vm_call_*` `StkId`/`key` UAF、Lua 5.1 `luaV_settable` 改只读 `luaH_get`、全版本导出 `zlua_mt_unseal`，并将 iOS `#define system(s)` 限定于 `#if defined(loslib_c)`。
+
 ### 文档与代码审计
 - 新增全仓库代码审核报告 [`CODE_REVIEW.md`](CODE_REVIEW.md)（及 `.meta`），覆盖全仓库 100% 代码面，按 **Part A：ZXLua 二开修改**（51 项：14 Critical / 17 High / 14 Medium / 6 Low）与 **Part B：ZLua 原生核心**（58 项：19 Critical / 19 High / 12 Medium / 8 Low）分模块整理全部 109 项缺陷、根因、触发场景与分批修复路线图。
 
