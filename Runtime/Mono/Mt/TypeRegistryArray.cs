@@ -83,6 +83,9 @@ namespace ZLua.Mt
         {
             TypeRegistryCommon.RegisterNativeInstanceMethod(L, binding, LuaConsts.Get, s_arrayGet);
             TypeRegistryCommon.RegisterNativeInstanceMethod(L, binding, LuaConsts.Set, s_arraySet);
+            // xLua compatibility: arr[0] and arr[0] = v
+            ClosurePin.WriteToTable(L, binding.ByObjInstanceTables.MethodTableRef, "__zlua_indexer_get", s_arrayGet);
+            ClosurePin.WriteToTable(L, binding.ByObjInstanceTables.MethodTableRef, "__zlua_indexer_set", s_arraySet);
         }
 
         [MonoLuaCallback(typeof(LuaCSFunction))]

@@ -19,6 +19,7 @@
 // SOFTWARE.
 
 using System;
+using System.Collections;
 using System.Reflection;
 using ZLua.Emit;
 using ZLua.Marshaling;
@@ -35,6 +36,11 @@ namespace ZLua.Mt
         private static readonly LuaCSFunction s_ctorNotReady = ConstructorNotReady;
         private static readonly LuaCSFunction s_structDefault = InvokeStructDefault;
         private static readonly LuaCSFunction s_delegateInstanceCall = DelegateInstanceCall;
+        private static readonly LuaCSFunction s_delegateAdd = DelegateCombine;
+        private static readonly LuaCSFunction s_delegateSub = DelegateRemove;
+        private static readonly LuaCSFunction s_byObjToString = ByObjInstanceToString;
+        private static readonly LuaCSFunction s_byValToString = ByValInstanceToString;
+        private static readonly LuaCSFunction s_byObjDefaultEq = ByObjDefaultEq;
 
         internal static MemberTableSet CreateEmptyMemberTableSet(IntPtr L)
         {
@@ -159,6 +165,11 @@ namespace ZLua.Mt
                 LuaDll.lua_setfield(L, mtIndex, LuaConsts.MetaGc);
             }
 
+            LuaCallbackGate.PushCFunction(
+                L,
+                global::System.Runtime.InteropServices.Marshal.GetFunctionPointerForDelegate(s_byValToString));
+            LuaDll.lua_setfield(L, mtIndex, LuaConsts.MetaToString);
+
             binding.ByValInstanceTables = CreateEmptyMemberTableSet(L);
             PushMemberTableSet(L, binding.ByValInstanceTables);
             int setterIdx = LuaDll.lua_gettop(L);
@@ -242,6 +253,16 @@ namespace ZLua.Mt
                 LuaDll.lua_setfield(L, mtIndex, LuaConsts.MetaGc);
             }
 
+            LuaCallbackGate.PushCFunction(
+                L,
+                global::System.Runtime.InteropServices.Marshal.GetFunctionPointerForDelegate(s_byObjToString));
+            LuaDll.lua_setfield(L, mtIndex, LuaConsts.MetaToString);
+
+            LuaCallbackGate.PushCFunction(
+                L,
+                global::System.Runtime.InteropServices.Marshal.GetFunctionPointerForDelegate(s_byObjDefaultEq));
+            LuaDll.lua_setfield(L, mtIndex, LuaConsts.MetaEq);
+
             binding.ByObjInstanceTables = CreateEmptyMemberTableSet(L);
             PushMemberTableSet(L, binding.ByObjInstanceTables);
             int setterIdx = LuaDll.lua_gettop(L);
@@ -256,6 +277,28 @@ namespace ZLua.Mt
                     L,
                     global::System.Runtime.InteropServices.Marshal.GetFunctionPointerForDelegate(s_delegateInstanceCall));
                 LuaDll.lua_setfield(L, mtIndex, LuaConsts.MetaCall);
+
+                LuaCallbackGate.PushCFunction(
+                    L,
+                    global::System.Runtime.InteropServices.Marshal.GetFunctionPointerForDelegate(s_delegateAdd));
+                LuaDll.lua_setfield(L, mtIndex, LuaConsts.MetaAdd);
+
+                LuaCallbackGate.PushCFunction(
+                    L,
+                    global::System.Runtime.InteropServices.Marshal.GetFunctionPointerForDelegate(s_delegateSub));
+                LuaDll.lua_setfield(L, mtIndex, LuaConsts.MetaSub);
+            }
+
+            if (typeof(IEnumerable).IsAssignableFrom(type) && type != typeof(string))
+            {
+                if (LuaDll.lua_getglobal(L, "__zlua_xlua_enumerable_pairs") == LuaDataType.Function)
+                {
+                    LuaDll.lua_setfield(L, mtIndex, LuaConsts.MetaPairs);
+                }
+                else
+                {
+                    LuaDll.lua_pop(L, 1);
+                }
             }
 
             LuaDll.lua_setfield(L, typeTableIndex, LuaConsts.ByObjInstanceMt);
@@ -268,6 +311,167 @@ namespace ZLua.Mt
             {
                 object obj = ObjectRegistry.PopThis(L, 1);
                 return DelegateInvokerCache.Invoke(obj as Delegate, L);
+            }
+            catch (Exception ex)
+            {
+                return LuaCallbackBoundary.ToLuaError(L, ex);
+            }
+        }
+
+        [MonoLuaCallback(typeof(LuaCSFunction))]
+        private static int DelegateCombine(IntPtr L)
+        {
+            LuaCallbackBoundary.Enter();
+            try
+            {
+                try
+                {
+                    object first = LuaDll.lua_type(L, 1) == LuaDataType.UserData ? ObjectRegistry.Pop(L, 1) : null;
+                    object second = LuaDll.lua_type(L, 2) == LuaDataType.UserData ? ObjectRegistry.Pop(L, 2) : null;
+                    Type delegateType = (first as Delegate)?.GetType() ?? (second as Delegate)?.GetType();
+                    if (delegateType == null)
+                    {
+                        LuaCallbackBoundary.Throw("one parameter must be a delegate, other one must be delegate or function");
+                    }
+
+                    Delegate d1 = DelegateMarshal.Pop(L, 1, delegateType);
+                    Delegate d2 = DelegateMarshal.Pop(L, 2, delegateType);
+                    Delegate combined = Delegate.Combine(d1, d2);
+                    if (combined == null)
+                    {
+                        LuaDll.lua_pushnil(L);
+                    }
+                    else
+                    {
+                        ObjectMarshal.Push(L, combined, delegateType);
+                    }
+
+                    return 1;
+                }
+                catch (Exception ex)
+                {
+                    return LuaCallbackBoundary.ToLuaError(L, ex);
+                }
+            }
+            finally
+            {
+                LuaCallbackBoundary.Leave();
+            }
+        }
+
+        [MonoLuaCallback(typeof(LuaCSFunction))]
+        private static int DelegateRemove(IntPtr L)
+        {
+            LuaCallbackBoundary.Enter();
+            try
+            {
+                try
+                {
+                    Delegate d1 = LuaDll.lua_type(L, 1) == LuaDataType.UserData ? ObjectRegistry.Pop(L, 1) as Delegate : null;
+                    if (d1 == null)
+                    {
+                        LuaCallbackBoundary.Throw("#1 parameter must be a delegate");
+                    }
+
+                    Type delegateType = d1.GetType();
+                    Delegate d2 = DelegateMarshal.Pop(L, 2, delegateType);
+                    Delegate remaining = Delegate.Remove(d1, d2);
+                    if (remaining == null)
+                    {
+                        LuaDll.lua_pushnil(L);
+                    }
+                    else
+                    {
+                        ObjectMarshal.Push(L, remaining, delegateType);
+                    }
+
+                    return 1;
+                }
+                catch (Exception ex)
+                {
+                    return LuaCallbackBoundary.ToLuaError(L, ex);
+                }
+            }
+            finally
+            {
+                LuaCallbackBoundary.Leave();
+            }
+        }
+
+        [MonoLuaCallback(typeof(LuaCSFunction))]
+        private static int ByObjInstanceToString(IntPtr L)
+        {
+            LuaCallbackBoundary.Enter();
+            try
+            {
+                try
+                {
+                    object obj = ObjectRegistry.Pop(L, 1);
+                    string text = obj != null ? (obj.ToString() ?? string.Empty) : "<null>";
+                    PrimitiveMarshal.PushString(L, text);
+                    return 1;
+                }
+                catch (Exception ex)
+                {
+                    return LuaCallbackBoundary.ToLuaError(L, ex);
+                }
+            }
+            finally
+            {
+                LuaCallbackBoundary.Leave();
+            }
+        }
+
+        [MonoLuaCallback(typeof(LuaCSFunction))]
+        private static int ByValInstanceToString(IntPtr L)
+        {
+            LuaCallbackBoundary.Enter();
+            try
+            {
+                try
+                {
+                    unsafe
+                    {
+                        ByValUserDataHeader* header = StructMarshal.GetByValHeader(L, 1);
+                        if (header == null)
+                        {
+                            LuaDll.lua_pushstring(L, "<invalid struct>");
+                            return 1;
+                        }
+
+                        Type structType = TypeHandleStore.GetType(header->TypeHandle);
+                        object boxed = StructMarshal.PopValue(L, 1, structType);
+                        PrimitiveMarshal.PushString(L, boxed?.ToString() ?? string.Empty);
+                        return 1;
+                    }
+                }
+                catch (Exception ex)
+                {
+                    return LuaCallbackBoundary.ToLuaError(L, ex);
+                }
+            }
+            finally
+            {
+                LuaCallbackBoundary.Leave();
+            }
+        }
+
+        [MonoLuaCallback(typeof(LuaCSFunction))]
+        private static int ByObjDefaultEq(IntPtr L)
+        {
+            try
+            {
+                bool aOk = ObjectRegistry.TryGetObject(L, 1, out object a);
+                bool bOk = ObjectRegistry.TryGetObject(L, 2, out object b);
+                if (!aOk || !bOk)
+                {
+                    LuaDll.lua_pushboolean(L, 0);
+                    return 1;
+                }
+
+                bool eq = ReferenceEquals(a, b) || (a != null && a.Equals(b));
+                LuaDll.lua_pushboolean(L, eq ? 1 : 0);
+                return 1;
             }
             catch (Exception ex)
             {

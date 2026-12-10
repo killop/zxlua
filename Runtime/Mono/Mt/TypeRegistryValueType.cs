@@ -21,11 +21,13 @@
 using System;
 using ZLua.Emit;
 using ZLua.Marshaling;
+using ZLua.Utils;
 
 namespace ZLua.Mt
 {
     internal static class TypeRegistryValueType
     {
+        private static readonly LuaCSFunction s_enumCastFrom = EnumCastFrom;
         internal static void CreateTypeTable(IntPtr L, Type type)
         {
             // Non-enum, non-nullable struct (and primitive boxed path uses ByObj only).
@@ -71,6 +73,13 @@ namespace ZLua.Mt
             LuaDll.lua_pushboolean(L, 1);
             LuaDll.lua_setfield(L, typeTableIndex, LuaConsts.Enum);
             TypeRegistryCommon.RegisterStaticLiteralFields(L, type, typeTableIndex);
+            // xLua Enum.__CastFrom(intOrString) compatibility
+            TypeHandleStore.PushLightUserData(L, type);
+            LuaCallbackGate.PushCClosure(
+                L,
+                global::System.Runtime.InteropServices.Marshal.GetFunctionPointerForDelegate(s_enumCastFrom),
+                1);
+            LuaDll.lua_setfield(L, typeTableIndex, "__CastFrom");
             TypeRegistryCommon.AttachByObjInstanceMetatable(L, type, typeTableIndex, binding);
             TypeRegistryCommon.AttachStaticTypeMetatable(
                 L,
@@ -101,6 +110,53 @@ namespace ZLua.Mt
                 enableConstructorCall: false,
                 enableStructDefault: false);
             MemberTableEmitter.Fill(L, binding, typeTableIndex);
+        }
+
+        [MonoLuaCallback(typeof(LuaCSFunction))]
+        private static int EnumCastFrom(IntPtr L)
+        {
+            LuaCallbackBoundary.Enter();
+            try
+            {
+                try
+                {
+                    Type enumType = TypeHandleStore.ReadLightUserData(
+                        L, LuaDll.lua_upvalueindex(LuaCallbackGate.ManagedUpvalueIndex(1)));
+                    if (enumType == null || !enumType.IsEnum)
+                    {
+                        LuaCallbackBoundary.Throw("xlua: __CastFrom invalid enum type");
+                    }
+
+                    LuaDataType argType = LuaDll.lua_type(L, 1);
+                    if (argType == LuaDataType.Number)
+                    {
+                        Type underlying = Enum.GetUnderlyingType(enumType);
+                        object raw = TypedMarshal.PopObject(L, 1, underlying);
+                        object enumVal = Enum.ToObject(enumType, raw);
+                        TypedMarshal.PushObject(L, enumVal, enumType);
+                        return 1;
+                    }
+
+                    if (argType == LuaDataType.String)
+                    {
+                        string name = LuaDllExtension.tostring(L, 1);
+                        object enumVal = Enum.Parse(enumType, name, ignoreCase: true);
+                        TypedMarshal.PushObject(L, enumVal, enumType);
+                        return 1;
+                    }
+
+                    LuaCallbackBoundary.Throw("#1 argument must be an integer or a string");
+                    return 0;
+                }
+                catch (Exception ex)
+                {
+                    return LuaCallbackBoundary.ToLuaError(L, ex);
+                }
+            }
+            finally
+            {
+                LuaCallbackBoundary.Leave();
+            }
         }
     }
 }

@@ -70,26 +70,52 @@ local function bind_indexer(methodTable, fieldGetterTable, fieldSetterTable, ext
         if member ~= nil then
             return member
         end
-        if type(key) == 'string' and string_find(key, '(', 1, true) then
-            local resolved = resolveSig(key)
-            if resolved ~= nil then
-                return resolved
-            end
-        end
         local getter = rawget(fieldGetterTable, key)
         if getter ~= nil then
             return getter(obj)
         end
-        if extrasTable ~= nil then
-            local extra = rawget(extrasTable, key)
-            if extra ~= nil then
-                return extra
+        if type(key) == 'string' then
+            if string_find(key, '(', 1, true) then
+                local resolved = resolveSig(key)
+                if resolved ~= nil then
+                    return resolved
+                end
             end
+            if extrasTable ~= nil then
+                local extra = rawget(extrasTable, key)
+                if extra ~= nil then
+                    return extra
+                end
+            end
+            if isStatic then
+                local resolved = resolveSig(key)
+                if resolved ~= nil then
+                    return resolved
+                end
+            end
+            if rawget(fieldSetterTable, key) ~= nil then
+                error('zlua: property has no getter: ' .. qualified(key))
+            end
+            if not isStatic then
+                local getItem = rawget(methodTable, 'get_Item')
+                if getItem ~= nil then
+                    return getItem(obj, key)
+                end
+            end
+            error('zlua: member not found: ' .. qualified(key))
+        else
+            if not isStatic then
+                local arrGet = rawget(methodTable, '__zlua_indexer_get')
+                if arrGet ~= nil then
+                    return arrGet(obj, key)
+                end
+                local getItem = rawget(methodTable, 'get_Item')
+                if getItem ~= nil then
+                    return getItem(obj, key)
+                end
+            end
+            error('zlua: member not found: ' .. qualified(key))
         end
-        if rawget(fieldSetterTable, key) ~= nil then
-            error('zlua: property has no getter: ' .. qualified(key))
-        end
-        error('zlua: member not found: ' .. qualified(key))
     end
 
     local function newindex(obj, key, value)
@@ -98,10 +124,33 @@ local function bind_indexer(methodTable, fieldGetterTable, fieldSetterTable, ext
             setter(obj, value)
             return
         end
-        if rawget(fieldGetterTable, key) ~= nil then
-            error('zlua: property is read-only: ' .. qualified(key))
+        if type(key) == 'string' then
+            if rawget(fieldGetterTable, key) ~= nil then
+                error('zlua: property is read-only: ' .. qualified(key))
+            end
+            if not isStatic then
+                local setItem = rawget(methodTable, 'set_Item')
+                if setItem ~= nil then
+                    setItem(obj, key, value)
+                    return
+                end
+            end
+            error(newindexPrefix .. qualified(key))
+        else
+            if not isStatic then
+                local arrSet = rawget(methodTable, '__zlua_indexer_set')
+                if arrSet ~= nil then
+                    arrSet(obj, key, value)
+                    return
+                end
+                local setItem = rawget(methodTable, 'set_Item')
+                if setItem ~= nil then
+                    setItem(obj, key, value)
+                    return
+                end
+            end
+            error(newindexPrefix .. qualified(key))
         end
-        error(newindexPrefix .. qualified(key))
     end
 
     return index, newindex
@@ -265,7 +314,7 @@ return bind_indexer
                 }
 
                 string key = LuaDllExtension.tostring(L, 1);
-                if (string.IsNullOrEmpty(key) || key.IndexOf('(') < 0)
+                if (string.IsNullOrEmpty(key))
                 {
                     LuaDll.lua_pushnil(L);
                     return 1;
@@ -278,9 +327,63 @@ return bind_indexer
                 bool isByVal = LuaDll.lua_toboolean(
                     L, LuaDll.lua_upvalueindex(LuaCallbackGate.ManagedUpvalueIndex(3))) != 0;
 
-                if (MetaBinding.TryResolveSignatureMethodAndPush(L, type, key, isStatic, isByVal) == 1)
+                if (key.IndexOf('(') >= 0)
                 {
+                    if (MetaBinding.TryResolveSignatureMethodAndPush(L, type, key, isStatic, isByVal) == 1)
+                    {
+                        return 1;
+                    }
+
+                    LuaDll.lua_pushnil(L);
                     return 1;
+                }
+
+                if (isStatic && type != null)
+                {
+                    if (string.Equals(key, "UnderlyingSystemType", StringComparison.Ordinal))
+                    {
+                        ZLua.Marshaling.ObjectMarshal.Push(L, type, typeof(Type));
+                        CacheStaticExtra(L, type, key);
+                        return 1;
+                    }
+
+                    // Nested non-generic type: CS.Outer.Inner -> Outer+Inner
+                    Type nested = type.GetNestedType(key, System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic);
+                    if (nested != null && (nested.IsNestedPublic || MetaBinding.IsPrivateAccessible(type)))
+                    {
+                        TypeRegistry.PushInternedTypeTable(L, nested);
+                        CacheStaticExtra(L, type, key);
+                        return 1;
+                    }
+
+                    // Nested open-generic base name: CS.Outer.Inner(CS.System.Int32) -> Outer+Inner`1
+                    Type[] allNested = type.GetNestedTypes(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic);
+                    string genericPrefix = key + "`";
+                    for (int i = 0; i < allNested.Length; i++)
+                    {
+                        Type candidate = allNested[i];
+                        if ((candidate.IsNestedPublic || MetaBinding.IsPrivateAccessible(type))
+                            && candidate.Name.StartsWith(genericPrefix, StringComparison.Ordinal))
+                        {
+                            if (LuaDll.lua_getglobal(L, "__zlua_xlua_make_ns_table") == LuaDataType.Function)
+                            {
+                                LuaDll.lua_pushstring(L, TypeRegistry.GetLuaFullName(type) + "+" + key);
+                                if (LuaDll.lua_pcall(L, 1, 1, 0) == 0)
+                                {
+                                    CacheStaticExtra(L, type, key);
+                                    return 1;
+                                }
+
+                                LuaDll.lua_pop(L, 1);
+                            }
+                            else
+                            {
+                                LuaDll.lua_pop(L, 1);
+                            }
+
+                            break;
+                        }
+                    }
                 }
 
                 LuaDll.lua_pushnil(L);
@@ -289,6 +392,19 @@ return bind_indexer
             catch (Exception ex)
             {
                 return LuaCallbackBoundary.ToLuaError(L, ex);
+            }
+        }
+
+        private static void CacheStaticExtra(IntPtr L, Type type, string key)
+        {
+            if (MetaBinding.TryGetBinding(type, out TypeBinding binding)
+                && binding.StaticTables != null
+                && binding.StaticTables.IsValid)
+            {
+                LuaDll.lua_rawgeti(L, LuaConsts.LuaRegistryIndex, binding.StaticTables.MethodTableRef);
+                LuaDll.lua_pushvalue(L, -2);
+                LuaDll.lua_setfield(L, -2, key);
+                LuaDll.lua_pop(L, 1);
             }
         }
 

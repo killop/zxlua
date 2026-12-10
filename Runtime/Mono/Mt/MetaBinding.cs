@@ -32,6 +32,7 @@ namespace ZLua.Mt
         Method = 0,
         Field = 1,
         Property = 2,
+        Event = 3,
     }
 
     /// <summary>
@@ -46,6 +47,7 @@ namespace ZLua.Mt
         public MethodInfo Method;
         public FieldInfo Field;
         public PropertyInfo Property;
+        public EventInfo Event;
 
         /// <summary>Overload group (same name); Phase 3 resolves.</summary>
         public List<MethodInfo> MethodOverloads;
@@ -90,9 +92,224 @@ namespace ZLua.Mt
     internal static class MetaBinding
     {
         private static readonly Dictionary<Type, TypeBinding> s_bindings = new Dictionary<Type, TypeBinding>();
+        private static readonly HashSet<Type> s_privateAccessible = new HashSet<Type>();
 
         private const BindingFlags PublicDeclared =
         BindingFlags.Public | BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly;
+
+        internal static bool IsPrivateAccessible(Type type)
+        {
+            return type != null && s_privateAccessible.Contains(type);
+        }
+
+        internal static void EnablePrivateAccessible(IntPtr L, Type type)
+        {
+            if (type == null)
+            {
+                return;
+            }
+
+            Type walk = type;
+            while (walk != null && walk != typeof(object))
+            {
+                bool newlyAdded = s_privateAccessible.Add(walk);
+                if (newlyAdded && s_bindings.TryGetValue(walk, out TypeBinding existingBinding))
+                {
+                    AddNonPublicMembersToBinding(L, existingBinding, walk);
+                }
+
+                walk = walk.BaseType;
+            }
+
+            if (s_bindings.TryGetValue(type, out TypeBinding targetBinding))
+            {
+                AddNonPublicMembersToBinding(L, targetBinding, type);
+            }
+        }
+
+        private static void AddNonPublicMembersToBinding(IntPtr L, TypeBinding binding, Type type)
+        {
+            if (type.IsGenericTypeDefinition)
+            {
+                return;
+            }
+
+            const BindingFlags nonPublicDeclared =
+                BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly;
+
+            var addedStatic = new List<MetaInfo>();
+            var addedByObj = new List<MetaInfo>();
+            var addedByVal = new List<MetaInfo>();
+
+            Type walk = type;
+            while (walk != null && walk != typeof(object) && walk != typeof(ValueType) && walk != typeof(Enum))
+            {
+                FieldInfo[] fields = walk.GetFields(nonPublicDeclared);
+                for (int i = 0; i < fields.Length; i++)
+                {
+                    FieldInfo field = fields[i];
+                    Dictionary<string, MetaInfo> map = field.IsStatic ? binding.StaticMap : binding.ByObjInstanceMap;
+                    if (map.ContainsKey(field.Name))
+                    {
+                        continue;
+                    }
+
+                    MetaInfo info = new MetaInfo
+                    {
+                        Kind = MetaKind.Field,
+                        Name = field.Name,
+                        IsStatic = field.IsStatic,
+                        Field = field,
+                    };
+                    map[field.Name] = info;
+                    if (field.IsStatic)
+                    {
+                        addedStatic.Add(info);
+                    }
+                    else
+                    {
+                        addedByObj.Add(info);
+                        if (NeedsByValInstanceMap(type))
+                        {
+                            binding.ByValInstanceMap[field.Name] = info;
+                            addedByVal.Add(info);
+                        }
+                    }
+                }
+
+                PropertyInfo[] props = walk.GetProperties(nonPublicDeclared);
+                for (int i = 0; i < props.Length; i++)
+                {
+                    PropertyInfo prop = props[i];
+                    if (prop.GetIndexParameters().Length > 0)
+                    {
+                        continue;
+                    }
+
+                    MethodInfo getter = prop.GetGetMethod(nonPublic: true);
+                    MethodInfo setter = prop.GetSetMethod(nonPublic: true);
+                    bool isStatic = (getter != null && getter.IsStatic) || (setter != null && setter.IsStatic);
+                    Dictionary<string, MetaInfo> map = isStatic ? binding.StaticMap : binding.ByObjInstanceMap;
+                    if (map.ContainsKey(prop.Name))
+                    {
+                        continue;
+                    }
+
+                    MetaInfo info = new MetaInfo
+                    {
+                        Kind = MetaKind.Property,
+                        Name = prop.Name,
+                        IsStatic = isStatic,
+                        Property = prop,
+                    };
+                    map[prop.Name] = info;
+                    if (isStatic)
+                    {
+                        addedStatic.Add(info);
+                    }
+                    else
+                    {
+                        addedByObj.Add(info);
+                        if (NeedsByValInstanceMap(type))
+                        {
+                            binding.ByValInstanceMap[prop.Name] = info;
+                            addedByVal.Add(info);
+                        }
+                    }
+                }
+
+                MethodInfo[] methods = walk.GetMethods(nonPublicDeclared);
+                for (int i = 0; i < methods.Length; i++)
+                {
+                    MethodInfo method = methods[i];
+                    if (method.IsConstructor || method.IsSpecialName)
+                    {
+                        continue;
+                    }
+
+                    if (method.DeclaringType == typeof(object) && method.Name == "Finalize")
+                    {
+                        continue;
+                    }
+
+                    string finalName = GetLuaFinalName(method);
+                    Dictionary<string, MetaInfo> map = method.IsStatic ? binding.StaticMap : binding.ByObjInstanceMap;
+                    if (map.TryGetValue(finalName, out MetaInfo existing))
+                    {
+                        if (existing.Kind != MetaKind.Method)
+                        {
+                            continue;
+                        }
+
+                        if (existing.MethodOverloads == null)
+                        {
+                            existing.MethodOverloads = new List<MethodInfo> { existing.Method };
+                        }
+
+                        if (!existing.MethodOverloads.Contains(method))
+                        {
+                            existing.MethodOverloads.Add(method);
+                            if (method.IsStatic)
+                            {
+                                addedStatic.Add(existing);
+                            }
+                            else
+                            {
+                                addedByObj.Add(existing);
+                                if (NeedsByValInstanceMap(type))
+                                {
+                                    addedByVal.Add(existing);
+                                }
+                            }
+                        }
+
+                        continue;
+                    }
+
+                    MetaInfo info = new MetaInfo
+                    {
+                        Kind = MetaKind.Method,
+                        Name = finalName,
+                        IsStatic = method.IsStatic,
+                        Method = method,
+                    };
+                    map[finalName] = info;
+                    if (method.IsStatic)
+                    {
+                        addedStatic.Add(info);
+                    }
+                    else
+                    {
+                        addedByObj.Add(info);
+                        if (NeedsByValInstanceMap(type))
+                        {
+                            binding.ByValInstanceMap[finalName] = info;
+                            addedByVal.Add(info);
+                        }
+                    }
+                }
+
+                walk = walk.BaseType;
+            }
+
+            if (L != IntPtr.Zero)
+            {
+                if (binding.StaticTables != null && binding.StaticTables.IsValid)
+                {
+                    MemberTableEmitter.FillItems(L, binding, binding.StaticTables, addedStatic, isStatic: true, isByVal: false);
+                }
+
+                if (binding.ByObjInstanceTables != null && binding.ByObjInstanceTables.IsValid)
+                {
+                    MemberTableEmitter.FillItems(L, binding, binding.ByObjInstanceTables, addedByObj, isStatic: false, isByVal: false);
+                }
+
+                if (binding.ByValInstanceTables != null && binding.ByValInstanceTables.IsValid)
+                {
+                    MemberTableEmitter.FillItems(L, binding, binding.ByValInstanceTables, addedByVal, isStatic: false, isByVal: true);
+                }
+            }
+        }
 
         internal static TypeBinding EnsureBinding(Type type)
         {
@@ -124,6 +341,7 @@ namespace ZLua.Mt
         internal static void Shutdown()
         {
             s_bindings.Clear();
+            s_privateAccessible.Clear();
         }
 
         /// <summary>
@@ -450,6 +668,46 @@ namespace ZLua.Mt
             CollectMethods(binding, type);
             CollectExtensionMethods(binding, type);
             CollectFieldsAndProperties(binding, type);
+            CollectEvents(binding, type);
+            if (IsPrivateAccessible(type))
+            {
+                AddNonPublicMembersToBinding(IntPtr.Zero, binding, type);
+            }
+        }
+
+        private static void CollectEvents(TypeBinding binding, Type type)
+        {
+            EventInfo[] events = type.GetEvents(BindingFlags.Public | BindingFlags.Instance | BindingFlags.Static);
+            for (int i = 0; i < events.Length; i++)
+            {
+                EventInfo ev = events[i];
+                MethodInfo addMethod = ev.GetAddMethod(nonPublic: false);
+                MethodInfo removeMethod = ev.GetRemoveMethod(nonPublic: false);
+                if (addMethod == null && removeMethod == null)
+                {
+                    continue;
+                }
+
+                bool isStatic = (addMethod != null && addMethod.IsStatic) || (removeMethod != null && removeMethod.IsStatic);
+                Dictionary<string, MetaInfo> map = isStatic ? binding.StaticMap : binding.ByObjInstanceMap;
+                if (map.ContainsKey(ev.Name))
+                {
+                    continue;
+                }
+
+                MetaInfo info = new MetaInfo
+                {
+                    Kind = MetaKind.Event,
+                    Name = ev.Name,
+                    IsStatic = isStatic,
+                    Event = ev,
+                };
+                map[ev.Name] = info;
+                if (!isStatic && NeedsByValInstanceMap(type))
+                {
+                    binding.ByValInstanceMap[ev.Name] = info;
+                }
+            }
         }
 
         private static void CollectConstructors(TypeBinding binding, Type type)
@@ -463,8 +721,9 @@ namespace ZLua.Mt
 
         private static void CollectMethods(TypeBinding binding, Type type)
         {
-            // Include inherited public methods (virtual dispatch view uses declared-type facade later).
-            MethodInfo[] methods = type.GetMethods(BindingFlags.Public | BindingFlags.Instance | BindingFlags.Static);
+            // Include inherited public instance and static methods (e.g. GameObject.Destroy / Instantiate / op_Equality from UnityEngine.Object).
+            MethodInfo[] methods = type.GetMethods(
+                BindingFlags.Public | BindingFlags.Instance | BindingFlags.Static | BindingFlags.FlattenHierarchy);
             for (int i = 0; i < methods.Length; i++)
             {
                 MethodInfo method = methods[i];
