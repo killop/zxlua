@@ -56,6 +56,7 @@ inline T ZLuaInvokerGet(void* target, const MethodInfo* method, const PropertyMa
 {
     IL2CPP_ASSERT(sizeof(T) >= ctx->meta->size);
     (void)ctx;
+    ZLuaEnsureInvokable(method);
     T value{};
     method->invoker_method(method->methodPointer, method, target, nullptr, &value);
     return value;
@@ -77,6 +78,7 @@ inline void ZLuaInvokerSet(void* target, T value, const MethodInfo* method, cons
         params[0] = &value;
     }
 
+    ZLuaEnsureInvokable(method);
     method->invoker_method(method->methodPointer, method, target, params, nullptr);
 }
 
@@ -89,7 +91,7 @@ template <typename T, void (*Push)(lua_State*, T)>
 inline void PropertyInstanceGetterByValue(lua_State* L, void* target, const MethodInfo* method, const PropertyMarshalCtx* ctx)
 {
     (void)ctx;
-    if (ZLuaRequiresGenericInvoke(method))
+    if (ZLUA_UNLIKELY(!ZLuaCanDirectCallMethodPointer(method)))
     {
         Push(L, ZLuaInvokerGet<T>(target, method, ctx));
         return;
@@ -104,7 +106,7 @@ template <typename T, T (*Pop)(lua_State*, int)>
 inline void PropertyInstanceSetterByValue(lua_State* L, void* target, int valueIdx, const MethodInfo* method, const PropertyMarshalCtx* ctx)
 {
     (void)ctx;
-    if (ZLuaRequiresGenericInvoke(method))
+    if (ZLUA_UNLIKELY(!ZLuaCanDirectCallMethodPointer(method)))
     {
         ZLuaInvokerSet<T>(target, Pop(L, valueIdx), method, ctx);
         return;
@@ -119,7 +121,7 @@ inline void PropertyStaticGetterByValue(lua_State* L, void* target, const Method
 {
     (void)target;
     (void)ctx;
-    if (ZLuaRequiresGenericInvoke(method))
+    if (ZLUA_UNLIKELY(!ZLuaCanDirectCallMethodPointer(method)))
     {
         Push(L, ZLuaInvokerGet<T>(nullptr, method, ctx));
         return;
@@ -135,7 +137,7 @@ inline void PropertyStaticSetterByValue(lua_State* L, void* target, int valueIdx
 {
     (void)target;
     (void)ctx;
-    if (ZLuaRequiresGenericInvoke(method))
+    if (ZLUA_UNLIKELY(!ZLuaCanDirectCallMethodPointer(method)))
     {
         ZLuaInvokerSet<T>(nullptr, Pop(L, valueIdx), method, ctx);
         return;
@@ -153,7 +155,7 @@ inline void PropertyStaticSetterByValue(lua_State* L, void* target, int valueIdx
 template <typename T, void (*Push)(lua_State*, T, const PropertyMarshalCtx*)>
 inline void PropertyInstanceGetterByValueCtx(lua_State* L, void* target, const MethodInfo* method, const PropertyMarshalCtx* ctx)
 {
-    if (ZLuaRequiresGenericInvoke(method))
+    if (ZLUA_UNLIKELY(!ZLuaCanDirectCallMethodPointer(method)))
     {
         Push(L, ZLuaInvokerGet<T>(target, method, ctx), ctx);
         return;
@@ -167,7 +169,7 @@ inline void PropertyInstanceGetterByValueCtx(lua_State* L, void* target, const M
 template <typename T, T (*Pop)(lua_State*, int, const PropertyMarshalCtx*)>
 inline void PropertyInstanceSetterByValueCtx(lua_State* L, void* target, int valueIdx, const MethodInfo* method, const PropertyMarshalCtx* ctx)
 {
-    if (ZLuaRequiresGenericInvoke(method))
+    if (ZLUA_UNLIKELY(!ZLuaCanDirectCallMethodPointer(method)))
     {
         ZLuaInvokerSet<T>(target, Pop(L, valueIdx, ctx), method, ctx);
         return;
@@ -181,7 +183,7 @@ template <typename T, void (*Push)(lua_State*, T, const PropertyMarshalCtx*)>
 inline void PropertyStaticGetterByValueCtx(lua_State* L, void* target, const MethodInfo* method, const PropertyMarshalCtx* ctx)
 {
     (void)target;
-    if (ZLuaRequiresGenericInvoke(method))
+    if (ZLUA_UNLIKELY(!ZLuaCanDirectCallMethodPointer(method)))
     {
         Push(L, ZLuaInvokerGet<T>(nullptr, method, ctx), ctx);
         return;
@@ -196,7 +198,7 @@ template <typename T, T (*Pop)(lua_State*, int, const PropertyMarshalCtx*)>
 inline void PropertyStaticSetterByValueCtx(lua_State* L, void* target, int valueIdx, const MethodInfo* method, const PropertyMarshalCtx* ctx)
 {
     (void)target;
-    if (ZLuaRequiresGenericInvoke(method))
+    if (ZLUA_UNLIKELY(!ZLuaCanDirectCallMethodPointer(method)))
     {
         ZLuaInvokerSet<T>(nullptr, Pop(L, valueIdx, ctx), method, ctx);
         return;
@@ -216,7 +218,7 @@ inline void PropertyInstanceSetterOutParamCtx(lua_State* L, void* target, int va
 {
     T value;
     Pop(L, valueIdx, ctx, &value);
-    if (ZLuaRequiresGenericInvoke(method))
+    if (ZLUA_UNLIKELY(!ZLuaCanDirectCallMethodPointer(method)))
     {
         ZLuaInvokerSet<T>(target, value, method, ctx);
         return;
@@ -232,7 +234,7 @@ inline void PropertyStaticSetterOutParamCtx(lua_State* L, void* target, int valu
     (void)target;
     T value;
     Pop(L, valueIdx, ctx, &value);
-    if (ZLuaRequiresGenericInvoke(method))
+    if (ZLUA_UNLIKELY(!ZLuaCanDirectCallMethodPointer(method)))
     {
         ZLuaInvokerSet<T>(nullptr, value, method, ctx);
         return;
@@ -333,7 +335,7 @@ inline void PropertyInstanceSetterInvokerRefLike(lua_State* L, void* target, int
 {
     T value = nullptr;
     ctx->meta->lua2csWriter(L, valueIdx, &value, false, ctx->meta);
-    void* params[1] = {&value};
+    void* params[1] = {reinterpret_cast<void*>(value)};
     method->invoker_method(method->methodPointer, method, target, params, nullptr);
 }
 
@@ -352,7 +354,7 @@ inline void PropertyStaticSetterInvokerRefLike(lua_State* L, void* target, int v
     (void)target;
     T value = nullptr;
     ctx->meta->lua2csWriter(L, valueIdx, &value, false, ctx->meta);
-    void* params[1] = {&value};
+    void* params[1] = {reinterpret_cast<void*>(value)};
     method->invoker_method(method->methodPointer, method, nullptr, params, nullptr);
 }
 

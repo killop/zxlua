@@ -146,7 +146,7 @@ namespace ZLua.CppCodeGen
                 {
                     continue;
                 }
-                if (UsesCompositeMarshal(binding))
+                if (UsesCompositeMarshal(binding) || UsesUnsupportedReturnStub(binding))
                 {
                     continue;
                 }
@@ -159,6 +159,7 @@ namespace ZLua.CppCodeGen
             writer.WriteLine("#include \"MethodBridgeStub.h\"");
             writer.WriteLine();
             CodegenCommon.AddCommonIncludes(writer);
+            writer.WriteLine("#include \"../bridge/MethodBridge.h\"");
             writer.WriteLine();
             writer.WriteLine("namespace zlua");
             writer.WriteLine("{");
@@ -215,6 +216,21 @@ namespace ZLua.CppCodeGen
             return false;
         }
 
+        private static bool UsesUnsupportedReturnStub(MethodBindingInfo binding)
+        {
+            TypeSig retType = binding.returnMetaInfo?.typeSig?.RemovePinnedAndModifiers();
+            if (retType != null && retType.IsByRef)
+            {
+                return true;
+            }
+            LuaMarshalAsInfo retMarshal = binding.returnMetaInfo?.marshalAsInfo;
+            if (retMarshal != null && retMarshal.marshalType == LuaMarshalType.OpaqueValue)
+            {
+                return true;
+            }
+            return false;
+        }
+
         private void GenerateMethodBridgeFunctions(CodeWriter writer, MethodBindingInfo binding)
         {
             TypeSig retType = binding.returnMetaInfo.typeSig;
@@ -224,6 +240,12 @@ namespace ZLua.CppCodeGen
             writer.WriteLine($"static int {binding.BridgeMethodName}(lua_State* L, void* target, int argStart, {ConstStrings.typeMethodInfo} method, {ConstStrings.typeConstMethodMarshalCtxPtr} ctx)");
             writer.WriteLine("{");
             writer.IncreaseIndent();
+            writer.WriteLine("if (ZLUA_UNLIKELY(!ZLuaCanDirectCallMethodPointer(method)))");
+            writer.WriteLine("{");
+            writer.IncreaseIndent();
+            writer.WriteLine("return MethodBridge::SelectDefaultInvoker(method)(L, target, argStart, method, ctx);");
+            writer.DecreaseIndent();
+            writer.WriteLine("}");
             foreach (var param in binding.parameters)
             {
                 string metaExpr = $"ctx->paramsMeta[{param.indexExcludedThis}]";

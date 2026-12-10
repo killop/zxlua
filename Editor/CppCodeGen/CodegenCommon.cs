@@ -205,6 +205,7 @@ namespace ZLua.CppCodeGen
             bool isDelegate = MetaUtil.IsSubOfMulticastDelegate(paramType);
             bool isTypedReference = MetaUtil.IsTypedReference(paramType);
             string metatableRefExpr = $"MarshalMeta::EnsureByValMetatableRef(L, {metaExpr})";
+            string objMetatableRefExpr = $"MarshalMeta::EnsureByObjMetatableRef(L, {metaExpr})";
 
         restart:
             switch (marshalType)
@@ -221,7 +222,7 @@ namespace ZLua.CppCodeGen
                 }
                 if (isDelegate)
                 {
-                    return $"DelegateMarshal::Push(L, reinterpret_cast<Il2CppDelegate*>({paramName}), {metatableRefExpr});";
+                    return $"DelegateMarshal::Push(L, reinterpret_cast<Il2CppDelegate*>({paramName}), {objMetatableRefExpr});";
                 }
                 if (isReferenceType)
                 {
@@ -352,7 +353,7 @@ namespace ZLua.CppCodeGen
                 }
                 if (isPassAsOpaqueValue)
                 {
-                    return $"OpaqueValueMarshal::Pop(L, -1, &{paramName}, {typeExpr});";
+                    return $"OpaqueValueMarshal::Pop(L, {luaValueIndex}, &{paramName}, {typeExpr});";
                 }
                 string primitivePop = TryGeneratePrimitivePop(paramTypeName, paramName, luaValueIndex);
                 if (primitivePop != null)

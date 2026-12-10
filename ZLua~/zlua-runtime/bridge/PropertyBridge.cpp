@@ -801,8 +801,8 @@ PropertyAccessor PropertyBridge::ResolvePropertyAccessor(const PropertyInfo* pro
         return accessor;
     }
 
-    const bool getterHasFullGenericSharing = false;
-    const bool setterHasFullGenericSharing = false;
+    const bool getterHasFullGenericSharing = property->get != nullptr && ZLuaHasFullGenericSharingSignature(property->get);
+    const bool setterHasFullGenericSharing = property->set != nullptr && ZLuaHasFullGenericSharingSignature(property->set);
 
 #define ZLUA_SELECT_PROP_ACCESSOR(FgsG, FgsS, NormG, NormS)                                                                                                                        \
     do                                                                                                                                                                             \

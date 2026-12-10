@@ -56,12 +56,12 @@ namespace ZLua.CppCodeGen
         private bool IsNonArgumentProperty(PropertyDef propertyDef)
         {
             MethodDef getter = propertyDef.GetMethod;
-            if (getter != null && getter.Parameters.Count == 0)
+            if (getter != null && getter.MethodSig != null && getter.MethodSig.Params.Count == 0)
             {
                 return true;
             }
             MethodDef setter = propertyDef.SetMethod;
-            if (setter != null && setter.Parameters.Count == 1)
+            if (setter != null && setter.MethodSig != null && setter.MethodSig.Params.Count == 1)
             {
                 return true;
             }
@@ -200,9 +200,23 @@ namespace ZLua.CppCodeGen
             writer.WriteLine($"static void {binding.StaticGetterMethodName}(lua_State* L, void* target /* nullptr */, {ConstStrings.typeMethodInfo} method, {ConstStrings.typeConstPropertyMarshalCtxPtr} ctx)");
             writer.WriteLine("{");
             writer.IncreaseIndent();
+            writer.WriteLine("(void)target;");
+            writer.WriteLine($"{retTypeName} result{{}};");
+            writer.WriteLine("if (ZLUA_UNLIKELY(!ZLuaCanDirectCallMethodPointer(method)))");
+            writer.WriteLine("{");
+            writer.IncreaseIndent();
+            writer.WriteLine("ZLuaEnsureInvokable(method);");
+            writer.WriteLine("method->invoker_method(method->methodPointer, method, nullptr, nullptr, &result);");
+            writer.DecreaseIndent();
+            writer.WriteLine("}");
+            writer.WriteLine("else");
+            writer.WriteLine("{");
+            writer.IncreaseIndent();
             writer.WriteLine($"typedef {retTypeName} (*FnGetter)({ConstStrings.typeMethodInfo});");
             writer.WriteLine($"FnGetter fnGetter = (FnGetter)method->{ConstStrings.nameMethodPointer};");
-            writer.WriteLine($"{retTypeName} result = fnGetter(method);");
+            writer.WriteLine("result = fnGetter(method);");
+            writer.DecreaseIndent();
+            writer.WriteLine("}");
             string marshalMethodName = MetaUtil.IsNullable(binding.retType) ? "PushNullableValue" : "PushValue";
             writer.WriteLine($"StructMarshal::{marshalMethodName}(L, &result, ctx->valueTypeKlass, MarshalMeta::EnsureByValMetatableRef(L, ctx->meta));");
             writer.DecreaseIndent();
@@ -216,12 +230,26 @@ namespace ZLua.CppCodeGen
             writer.WriteLine($"static void {binding.StaticSetterMethodName}(lua_State* L, void* target, int valueIdx, {ConstStrings.typeMethodInfo} method, {ConstStrings.typeConstPropertyMarshalCtxPtr} ctx)");
             writer.WriteLine("{");
             writer.IncreaseIndent();
-            writer.WriteLine($"typedef void (*FnSetter)({retTypeName}, {ConstStrings.typeMethodInfo});");
+            writer.WriteLine("(void)target;");
             writer.WriteLine($"{retTypeName} value;");
             string marshalMethodName = MetaUtil.IsNullable(binding.retType) ? "PopNullableValue" : "PopValue";
             writer.WriteLine($"StructMarshal::{marshalMethodName}(L, valueIdx, ctx->valueTypeKlass, &value);");
+            writer.WriteLine("if (ZLUA_UNLIKELY(!ZLuaCanDirectCallMethodPointer(method)))");
+            writer.WriteLine("{");
+            writer.IncreaseIndent();
+            writer.WriteLine("ZLuaEnsureInvokable(method);");
+            writer.WriteLine("void* params[1] = { &value };");
+            writer.WriteLine("method->invoker_method(method->methodPointer, method, nullptr, params, nullptr);");
+            writer.DecreaseIndent();
+            writer.WriteLine("}");
+            writer.WriteLine("else");
+            writer.WriteLine("{");
+            writer.IncreaseIndent();
+            writer.WriteLine($"typedef void (*FnSetter)({retTypeName}, {ConstStrings.typeMethodInfo});");
             writer.WriteLine($"FnSetter fnSetter = (FnSetter)method->{ConstStrings.nameMethodPointer};");
             writer.WriteLine($"fnSetter(value, method);");
+            writer.DecreaseIndent();
+            writer.WriteLine("}");
             writer.DecreaseIndent();
             writer.WriteLine("}");
         }
@@ -233,9 +261,22 @@ namespace ZLua.CppCodeGen
             writer.WriteLine($"static void {binding.InstanceGetterMethodName}(lua_State* L, void* target, {ConstStrings.typeMethodInfo} method, {ConstStrings.typeConstPropertyMarshalCtxPtr} ctx)");
             writer.WriteLine("{");
             writer.IncreaseIndent();
+            writer.WriteLine($"{retTypeName} result{{}};");
+            writer.WriteLine("if (ZLUA_UNLIKELY(!ZLuaCanDirectCallMethodPointer(method)))");
+            writer.WriteLine("{");
+            writer.IncreaseIndent();
+            writer.WriteLine("ZLuaEnsureInvokable(method);");
+            writer.WriteLine("method->invoker_method(method->methodPointer, method, target, nullptr, &result);");
+            writer.DecreaseIndent();
+            writer.WriteLine("}");
+            writer.WriteLine("else");
+            writer.WriteLine("{");
+            writer.IncreaseIndent();
             writer.WriteLine($"typedef {retTypeName} (*FnGetter)(void*, {ConstStrings.typeMethodInfo});");
             writer.WriteLine($"FnGetter fnGetter = (FnGetter)method->{ConstStrings.nameMethodPointer};");
-            writer.WriteLine($"{retTypeName} result = fnGetter(target, method);");
+            writer.WriteLine("result = fnGetter(target, method);");
+            writer.DecreaseIndent();
+            writer.WriteLine("}");
             string marshalMethodName = MetaUtil.IsNullable(binding.retType) ? "PushNullableValue" : "PushValue";
             writer.WriteLine($"StructMarshal::{marshalMethodName}(L, &result, ctx->valueTypeKlass, MarshalMeta::EnsureByValMetatableRef(L, ctx->meta));");
             writer.DecreaseIndent();
@@ -248,12 +289,25 @@ namespace ZLua.CppCodeGen
             writer.WriteLine($"static void {binding.InstanceSetterMethodName}(lua_State* L, void* target, int valueIdx, {ConstStrings.typeMethodInfo} method, {ConstStrings.typeConstPropertyMarshalCtxPtr} ctx)");
             writer.WriteLine("{");
             writer.IncreaseIndent();
-            writer.WriteLine($"typedef void (*FnSetter)(void*, {retTypeName}, {ConstStrings.typeMethodInfo});");
             writer.WriteLine($"{retTypeName} value;");
             string marshalMethodName = MetaUtil.IsNullable(binding.retType) ? "PopNullableValue" : "PopValue";
             writer.WriteLine($"StructMarshal::{marshalMethodName}(L, valueIdx, ctx->valueTypeKlass, &value);");
+            writer.WriteLine("if (ZLUA_UNLIKELY(!ZLuaCanDirectCallMethodPointer(method)))");
+            writer.WriteLine("{");
+            writer.IncreaseIndent();
+            writer.WriteLine("ZLuaEnsureInvokable(method);");
+            writer.WriteLine("void* params[1] = { &value };");
+            writer.WriteLine("method->invoker_method(method->methodPointer, method, target, params, nullptr);");
+            writer.DecreaseIndent();
+            writer.WriteLine("}");
+            writer.WriteLine("else");
+            writer.WriteLine("{");
+            writer.IncreaseIndent();
+            writer.WriteLine($"typedef void (*FnSetter)(void*, {retTypeName}, {ConstStrings.typeMethodInfo});");
             writer.WriteLine($"FnSetter fnSetter = (FnSetter)method->{ConstStrings.nameMethodPointer};");
             writer.WriteLine($"fnSetter(target, value, method);");
+            writer.DecreaseIndent();
+            writer.WriteLine("}");
             writer.DecreaseIndent();
             writer.WriteLine("}");
         }

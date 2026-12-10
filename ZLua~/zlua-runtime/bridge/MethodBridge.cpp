@@ -247,12 +247,9 @@ FnLua2CsInvoker MethodBridge::ResolveMethodInvoker(const MethodInfo* method)
     // Force the generic invoker_method path. Checked before the methodPointer tests
     // below because at this point an interpreted method's pointer may still be an
     // unresolved stub; this call also initializes it.
-    if (ZLuaRequiresGenericInvoke(method))
-    {
-        return SelectDefaultInvoker(method);
-    }
-
-    if (method->methodPointer == nullptr || ZLuaIsAnUnresolvedCallStubWasNotFound(method->methodPointer) || DoesAnyParameterOrReturnTypeHaveNotDefaultMarshal(method))
+    if (!ZLuaCanDirectCallMethodPointer(method) ||
+        (method->return_type != nullptr && method->return_type->byref) ||
+        DoesAnyParameterOrReturnTypeHaveNotDefaultMarshal(method))
     {
         return SelectDefaultInvoker(method);
     }
