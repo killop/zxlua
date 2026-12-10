@@ -1,7 +1,7 @@
 /*
 ** ZLuaVM Native JIT Target-Independent Intermediate Representation (IR).
-** Shared by the Windows x86-64 backend (zlua_jit_x64.cpp) and
-** the Android/POSIX ARM64 backend (zlua_jit_arm64.cpp).
+** Shared by the x86-64 backend (zlua_jit_x64.cpp: Win64 + System V AMD64) and
+** the ARM64 backend (zlua_jit_arm64.cpp: macOS Apple Silicon + Android/Linux AAPCS64).
 */
 #ifndef zlua_jit_ir_h
 #define zlua_jit_ir_h

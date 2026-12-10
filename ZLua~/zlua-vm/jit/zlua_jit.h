@@ -1,5 +1,7 @@
 /*
-** ZLuaVM Embedded Native JIT Compiler (Windows x86-64 + Android/POSIX ARM64).
+** ZLuaVM Embedded Native JIT Compiler:
+**   - x86-64: Windows (Win64 ABI), macOS Intel/Universal & Linux (System V AMD64 ABI)
+**   - ARM64:  macOS Apple Silicon (MAP_JIT + pthread_jit_write_protect_np), Android & Linux (AAPCS64)
 ** Hard-gated off (ZLUA_VM_NATIVE_JIT == 0) on iOS, WebGL, and consoles.
 */
 #ifndef zlua_jit_h
@@ -20,7 +22,7 @@
 #define ZLUA_JIT_ARCH_X64 0
 #endif
 
-#if defined(__aarch64__) || defined(_M_ARM64)
+#if defined(__aarch64__) || defined(__arm64__) || defined(_M_ARM64)
 #define ZLUA_JIT_ARCH_ARM64 1
 #else
 #define ZLUA_JIT_ARCH_ARM64 0

@@ -1,6 +1,10 @@
 /*
 ** ZLuaVM Embedded Native JIT Core:
-**   - Strict W^X executable code slab allocator (Win32 VirtualAlloc/VirtualProtect, POSIX mmap/mprotect)
+**   - Strict W^X executable code slab allocator:
+**       * Windows: VirtualAlloc/VirtualProtect + FlushInstructionCache
+**       * macOS Apple Silicon (ARM64): MAP_JIT + pthread_jit_write_protect_np + sys_icache_invalidate
+**       * macOS Intel (x86-64): MAP_JIT + mprotect(RW/RX) + sys_icache_invalidate
+**       * Android / Linux: mmap + mprotect(RW/RX) + __builtin___clear_cache
 **   - Bytecode + ZLuaICSlot analyzer -> LoopIR & DirectCIR
 **   - Runtime compilation trigger, dispatch, Deopt resume, and lifecycle teardown
 */
@@ -33,9 +37,22 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#define ZLUA_JIT_MACOS_ARM64_WX 0
 #else
 #include <sys/mman.h>
 #include <unistd.h>
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#include <libkern/OSCacheControl.h>
+#if !TARGET_OS_IPHONE && (defined(__aarch64__) || defined(__arm64__))
+#include <pthread.h>
+#define ZLUA_JIT_MACOS_ARM64_WX 1
+#else
+#define ZLUA_JIT_MACOS_ARM64_WX 0
+#endif
+#else
+#define ZLUA_JIT_MACOS_ARM64_WX 0
+#endif
 #endif
 
 namespace zlua_jit {
@@ -106,12 +123,30 @@ void *CommitCode (CodePool *pool, const uint8_t *code, size_t size) {
     uint8_t *mem = NULL;
 #if defined(_WIN32)
     mem = (uint8_t *)VirtualAlloc(NULL, cap, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+#elif ZLUA_JIT_MACOS_ARM64_WX
+    /*
+    ** macOS Apple Silicon hardware per-thread W^X (APRR/SPRR):
+    ** MAP_JIT slabs MUST be mapped PROT_READ|PROT_WRITE|PROT_EXEC and toggled
+    ** via pthread_jit_write_protect_np(0/1) rather than mprotect().
+    ** If Hardened Runtime lacks com.apple.security.cs.allow-jit, mmap returns
+    ** MAP_FAILED and ZLuaVM cleanly falls back to Layer 1 AOT interpreter.
+    */
+    void *p = mmap(NULL, cap, PROT_READ | PROT_WRITE | PROT_EXEC,
+                   MAP_PRIVATE | MAP_ANONYMOUS | MAP_JIT, -1, 0);
+    if (p != MAP_FAILED)
+      mem = (uint8_t *)p;
 #else
     int flags = MAP_PRIVATE | MAP_ANONYMOUS;
 #if defined(__APPLE__) && defined(MAP_JIT)
     flags |= MAP_JIT;
 #endif
     void *p = mmap(NULL, cap, PROT_READ | PROT_WRITE, flags, -1, 0);
+#if defined(__APPLE__) && defined(MAP_JIT)
+    if (p == MAP_FAILED) {
+      /* Fallback for non-Hardened legacy macOS x86-64 builds where MAP_JIT may be rejected. */
+      p = mmap(NULL, cap, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    }
+#endif
     if (p != MAP_FAILED)
       mem = (uint8_t *)p;
 #endif
@@ -121,11 +156,27 @@ void *CommitCode (CodePool *pool, const uint8_t *code, size_t size) {
     slab.mem = mem;
     slab.cap = cap;
     slab.used = 0;
+#if ZLUA_JIT_MACOS_ARM64_WX
+    slab.isExec = true;
+#else
     slab.isExec = false;
+#endif
     pool->slabs.push_back(slab);
     target = &pool->slabs.back();
   }
 
+  uint8_t *dst = target->mem + target->used;
+
+#if ZLUA_JIT_MACOS_ARM64_WX
+  /* Apple Silicon per-thread W^X: enable write -> copy -> restore exec -> invalidate icache. */
+  pthread_jit_write_protect_np(0);
+  memcpy(dst, code, size);
+  pthread_jit_write_protect_np(1);
+  sys_icache_invalidate(dst, size);
+  target->used += alignedSize;
+  target->isExec = true;
+  return dst;
+#else
   /* Strict W^X: transition RX -> RW before writing. */
   if (target->isExec) {
 #if defined(_WIN32)
@@ -139,7 +190,6 @@ void *CommitCode (CodePool *pool, const uint8_t *code, size_t size) {
     target->isExec = false;
   }
 
-  uint8_t *dst = target->mem + target->used;
   memcpy(dst, code, size);
   target->used += alignedSize;
 
@@ -152,12 +202,15 @@ void *CommitCode (CodePool *pool, const uint8_t *code, size_t size) {
 #else
   if (mprotect(target->mem, target->cap, PROT_READ | PROT_EXEC) != 0)
     return NULL;
-#if defined(__GNUC__) || defined(__clang__)
+#if defined(__APPLE__)
+  sys_icache_invalidate(dst, size);
+#elif defined(__GNUC__) || defined(__clang__)
   __builtin___clear_cache((char *)dst, (char *)dst + size);
 #endif
 #endif
   target->isExec = true;
   return dst;
+#endif
 }
 
 static CodePool *EnsureCodePool (lua_State *L) {
