@@ -1,5 +1,168 @@
 # ZXLua & ZLua 代码审核报告
 
+## 2026-12-10 第二轮全量复审（`71a6315..45279cd` 及跨层/上游复核）
+
+- **审查基线**：`main` 分支 `45279cd`（涵盖 Step 1–4 `ZLuaVM`、字节码 IC、16 字节内联 `Vec2`/`Vec3`、嵌入式 W^X Native JIT（Win64 / macOS Apple Silicon / macOS Intel / Linux x64 / Android ARM64）以及全仓库跨层契约与上轮复测项）
+- **修复状态**：**46 / 46 全部修复并验证通过**（Part A `38 / 38 ✅` + Part B `8 / 8 ✅`）。
+
+### 总览统计（按归属区分：ZXLua 二开 vs ZLua 原生核心）
+
+| 模块归属 | Critical（崩溃/内存破坏/ABI 错乱/硬编译失败） | High（严重功能失效/UB/跨端不一致） | Medium（边界缺陷/泄漏/隐蔽问题） | 合计 | 状态 |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| **Part A：ZXLua 二开**（`ZLuaVM` / IC / 内联 `Vec` / Native JIT / 兼容层 / Editor） | **17** | **13** | **8** | **38** | **38 / 38 ✅** |
+| **Part B：ZLua 原生核心**（上游补丁 / 运行时 / Mono / Editor 路径） | **1** | **4** | **3** | **8** | **8 / 8 ✅** |
+| **第二轮总计** | **18** | **17** | **11** | **46** | **46 / 46 ✅** |
+
+### 第二轮修复全量验证矩阵
+
+| 验证维度 | 覆盖范围与结果 |
+| :--- | :--- |
+| **`ZLuaVM` 37 文件跨目标 Lump 构建（7 套配置）** | Win64 `JIT=1`、Win64 `JIT=0`、macOS Apple Silicon (ARM64)、macOS Intel (x64 SysV)、`ZLUA_FAST_METATABLE=0`（自动关 `INLINE_VEC`/`JIT`）、`ZLUA_VM_INLINE_VEC=0 + _XBOX_ONE=1`（强制 `JIT=0`）、UWP `WINAPI_FAMILY=2`（`<winapifamily.h>` 校验强制 `JIT=0`）全部 **0 错误**且通过 `static_assert` 门控校验。 |
+| **Native JIT 真机与跨端模拟验证** | 12/12 项完整 `ZLuaVM` + Win64 真机 Native JIT 回归全过（覆盖 `maxstacksize > 24`、`OP_MOVE` 别名/交换、`JG_REG_F64` 64 位整数保真、`for` 循环变量写回、`JOP_ADD_ZVEC3` 自加 `v = v + v`、Win64 DirectC 5 槽与超槽 `CSIG_FAILED`、`NaN` 内联 `ZVEC3` 表键、`setuservalue/getuservalue` 保留 `.z`、伪造 0 字节 userdata `Udata::len` 与 `expectedKlass` 守卫、跳板 `catch(...) -> -1` 精确 Deopt、C# 重入 Lua 触发 `zlua_in_jit_loop` 纪元失效 Deopt、16 次连续 Deopt 回收重编）；ARM64 宿主机编码与降低测试 **5/5 通过**（含 `MOV X29, SP`=`0x910003FD`、`B.LT` `<0` Deopt、`DirectC` 寄存器边界）；SysV AMD64 ABI **4/4**、Win64 真机 **2/2**、macOS ARM64 单区域 `MAP_JIT` 池复用 / Intel / Linux / iOS 硬门控模拟测试 **4/4 全过**。 |
+| **IL2CPP C++ 运行时全量编译（双配置）** | MSVC `/std:c++17 /W3` 对 `ZLua~/zlua-runtime/` 全部 **47 / 47** 个 `.cpp` 文件（对接最新 `ZLuaVM` 与 Unity 2022.3.60f1 IL2CPP 头文件）在 `ZLUA_FAST_METATABLE=1` 及 `ZLUA_FAST_METATABLE=0` 下均 **0 错误、0 警告**。 |
+| **Unity 4 个 C# 程序集构建** | `ZLua.Common`、`ZLua.Mono`、`ZLua.Il2Cpp`、`ZLua.Editor` 全部 **0 错误**。 |
+| **Mono 全量回归测试 × 5 种 Lua 版本** | 默认无宏（Lua 5.5）、`ZLUA_LUA_5_5`、`ZLUA_LUA_5_4`、`ZLUA_LUA_5_3`、`ZLUA_LUA_5_1` 共 5 种构建全部 **24 / 24 通过（120 / 120 零失败）**，新增覆盖 Lua 5.1 有符号 `long` `±(2^53+1)`/`MinValue`/`MaxValue` 表与函数无损往返、受保护 `__metatable` `pairs()`、有界 1D `System.Array` 下界 `pairs()`、`KeyValuePair`+普通对象混合 `ArrayList` `pairs()`、负数 `[Flags]` + `util.createdelegate`、以及多 `LuaEnv` 乱序 `Dispose` 与 `Reset` 后 `AddLoader` 留存。 |
+| **补丁与内置脚本一致性** | `ZLua~/patches/lua/lua-5.3/5.3.1.patch` 全部 10 个 hunk 与 `/dev/null` 新文件头校验 **0 错误**；`ZLua~/zlua-runtime/generated/BuiltinScripts.inc` 已与 `xluacompat.lua` 重新同步生成。 |
+
+---
+
+### Part A：ZXLua 二开问题清单（38 项 — 38 / 38 ✅ 已修复）
+
+#### R2-A-Critical（17 项）
+
+1. **R2-A-C1 · 循环 JIT 在检查容量前越界写入 `vregIsLuaReg[24]`**
+   - 位置：[zlua_jit.cpp:639](ZLua~/zlua-vm/jit/zlua_jit.cpp#L639) · [zlua_jit_ir.h:179](ZLua~/zlua-vm/jit/zlua_jit_ir.h#L179)
+   - 根因：`LoopBuilder::Build` 在校验 `maxLuaReg <= kMaxVRegs (24)` 前即按 `p->maxstacksize` 写入 `ir->vregIsLuaReg[r]`，局部变量较多的普通 Lua 函数在回退前即栈越界写。
+   - 修复：在任何按 `maxLuaReg` 写数组前先校验 `if (p->maxstacksize > kMaxVRegs) return false;`。
+
+2. **R2-A-C2 · x86-64 `JOP_ADD_ZVEC3` 在 `v = v + v`（`dx == ax == bx`）时误发 `subps` 归零**
+   - 位置：[zlua_jit_x64.cpp:760-780](ZLua~/zlua-vm/jit/zlua_jit_x64.cpp#L760-L780)
+   - 根因：同寄存器自加同时跳过 `dx != ax && dx == bx` 与 `dx != bx`，落入 `else` 分支无条件发射 `subps`，计算 `v - v = (0,0,0)`（Win64 与 SysV 均受影响）。
+   - 修复：对 `JOP_ADD_ZVEC3` 改为 `if (dx == bx)` 直接 `addps(dx, ax)`，并在 `else` 中显式按 `op.op` 区分 `addps`/`subps`。
+
+3. **R2-A-C3 · Win64 `EmitDirectCX64Bytes` 临时寄存器 `R10`/`R11` 覆盖活跃虚拟寄存器 `kMap[5..6]`**
+   - 位置：[zlua_jit_x64.cpp:1372-1424](ZLua~/zlua-vm/jit/zlua_jit_x64.cpp#L1372-L1424)
+   - 根因：Win64 将 7 个易失寄存器全数映射到 `kMap[0..6]`（含 `R10`/`R11`），而乘法常量/大立即数/`DC_SUB_I64` 又直接借用 `R11`/`R10`，导致局部值被覆盖（`20 → 18`）及 `r6 = a - r6` 自清零。
+   - 修复：Win64 映射收紧为 5 槽 `{ RCX, RDX, RAX, R8, R9 }`（`numRegs <= 5`），永久保留 `R10`/`R11` 为独立暂存寄存器。
+
+4. **R2-A-C4 · `OP_MOVE` 循环临时寄存器别名复用及外层局部变量赋值丢失**
+   - 位置：[zlua_jit.cpp:722-732, 795-836](ZLua~/zlua-vm/jit/zlua_jit.cpp#L722-L732)
+   - 根因：`OP_MOVE` 对循环临时变量直接做 `regs[a] = src` 别名复用而不发拷贝，源变量随后被修改时读到新值（`4950 → 4987`、两变量交换错误）；向 `< forBaseReg` 外层局部变量赋常量/上值也未生成 IR 与更新 `vreg[a]`。
+   - 修复：对 `OP_MOVE` 始终发射独立 `JOP_MOVE_*` / 物化立即数指令；对无法物化回外层局部变量的 `RS_CONST_*`/`JV_PTR` 等写操作拒绝编译回退解释器。
+
+5. **R2-A-C5 · `JG_REG_F64` 无条件接受整数并强转 `double`，破坏 Lua 5.3 64 位整数类型与精度**
+   - 位置：[zlua_jit.cpp:349-362](ZLua~/zlua-vm/jit/zlua_jit.cpp#L349-L362) · [zlua_jit_x64.cpp:547-563](ZLua~/zlua-vm/jit/zlua_jit_x64.cpp#L547-L563) · [zlua_jit_arm64.cpp:635-653](ZLua~/zlua-vm/jit/zlua_jit_arm64.cpp#L635-L653)
+   - 根因：浮点预热后编译的 `JG_REG_F64` 入口接受 `LUA_TNUMINT` 并直接转 `double`，再次传入 `9007199254740993` 连加 10 次从整数 `9007199254741003` 错变成浮点 `9007199254740992`。
+   - 修复：`JG_REG_F64` 仅对明确存在浮点运算写入的累加器允许 `INT` 入口强转，或默认严格守卫 `LUA_TNUMFLT`（类型不匹配时回退解释器）。
+
+6. **R2-A-C6 · `HoistUpvalObj`/`upvalTblGuarded` 复用漏验 `expectedMt`/`Table*` + `upvalTblGuarded[64]` 越界读写**
+   - 位置：[zlua_jit.cpp:274, 414-420, 822-894](ZLua~/zlua-vm/jit/zlua_jit.cpp#L414-L420)
+   - 根因：复用已提升上值槽时未核对新旧 `expectedMt`/`Table*`，且 `OP_GETTABUP` 未检查 `uvIdx < 64 && uvIdx < cl->p->sizeupvalues`，可致托管堆越界写/类型混淆与栈越界。
+   - 修复：记录 `upvalObjMt[64]` 与 `upvalTblPtr[64]` 并在复用时严格比对；入口增加 `uvIdx` 边界检查。
+
+7. **R2-A-C7 · `LoopBuilder::Build` 编译期未检 `zlua_shape_ver` 直接解引用已释放 `ic->ptrB`（Heap UAF）**
+   - 位置：[zlua_jit.cpp:845-848, 920-923](ZLua~/zlua-vm/jit/zlua_jit.cpp#L845-L848)
+   - 根因：Lua 表 `rehash` 释放旧 `Node[]` 仅递增 `zlua_shape_ver`（不递增 `zlua_ic_epoch`），JIT 编译期只检 `epoch` 即解引用 `ic->ptrB`。
+   - 修复：解引用 `ic->ptrB` 前严格校验 `ic->ptrA != NULL && ((const Table*)ic->ptrA)->zlua_shape_ver == ic->u32A`（并校验上值表指针一致）。
+
+8. **R2-A-C8 · `deoptRestartPc` 错算与未物化寄存器致 Deopt 调 `nil` 崩溃 / 双重副作用**
+   - 位置：[zlua_jit.cpp:393, 722-732, 1029-1034, 1174](ZLua~/zlua-vm/jit/zlua_jit.cpp#L1029-L1034)
+   - 根因：外层本地接收者 `originPc == 0` 导致 `OP_SELF`+`OP_CALL` 预调用 Deopt 回跳至 `OP_CALL` 时 `base[a..a+3]` 仍为 `nil`；或回跳跨过已修改累加器/副作用指令造成重复执行；`OP_LOADK`/`OP_MOVE`/`OP_GETUPVAL` 未物化的活临时槽在 Deopt 后为 `nil`。
+   - 修复：修正 `originPc` 计算并禁止 `deoptRestartPc` 跨过副作用/已写寄存器；仅当所有跨 Deopt 存活寄存器均可完整回写或由纯重放安全恢复时才允许编译。
+
+9. **R2-A-C9 · JIT 外部 C# 调用缺少 `CallInfo` 栈帧、`catch(...)` 防护与重入 `zlua_ic_epoch` 失效（`std::terminate` / 栈溢出 / 悬空对象 UAF）**
+   - 位置：[zlua_jit.cpp:690-698, 1480-1561](ZLua~/zlua-vm/jit/zlua_jit.cpp#L1480-L1561) · [FastMetatable.cpp:1659, 2391-2529](ZLua~/zlua-runtime/mt/FastMetatable.cpp#L2391-L2529) · [DelegateMarshal.cpp:90-124](ZLua~/zlua-runtime/marshal/DelegateMarshal.cpp#L90-L124) · [ObjectRegistry.cpp:441-454](ZLua~/zlua-runtime/marshal/ObjectRegistry.cpp#L441-L454)
+   - 根因：`UnwrapWeakRefDelegate` 位于 `try/catch` 之外；`zlua_jit_tramp_*` 仅捕 `Il2CppExceptionWrapper&` 漏 `catch(...)`；进入含外调循环未压 `ZLuaFastFrame`/检 `LUA_MINSTACK`；C# 回调重入 Lua 修改上值/表键或释放对象（`OnReleaseObjectUserData`）未递增 `zlua_ic_epoch`。
+   - 修复：`UnwrapWeakRefDelegate` 与全部 7 个跳板全量 `try/catch (Il2CppExceptionWrapper&)` + `catch(...)`；在 `global_State` 增 `zlua_in_jit_loop` 计数并在 C# 重入 Lua / `OnReleaseObjectUserData` / userdata `lua_setmetatable` 时递增 `zlua_ic_epoch`；含外调循环在 `zlua_jit_exec_or_compile_loop` 外层压入轻量 `ZLuaFastFrame`。
+
+10. **R2-A-C10 · 虚方法 / 接口 / 事件 / `arg0` / `List<T>` IC 仅守卫 Lua `metatable`（视图类型）而非具体 `Il2CppObject::klass`**
+    - 位置：[FastMetatable.cpp:1786-1815, 1899-1902, 2015-2018, 2100-2251](ZLua~/zlua-runtime/mt/FastMetatable.cpp#L2100-L2251) · [lvm.cpp:64-169, 284-303, 391-425](ZLua~/zlua-vm/lvm.cpp#L64-L169) · [zlua_jit_x64.cpp:437-448](ZLua~/zlua-vm/jit/zlua_jit_x64.cpp#L437-L448) · [zlua_jit_arm64.cpp:490-503](ZLua~/zlua-vm/jit/zlua_jit_arm64.cpp#L490-L503)
+    - 根因：以 `Base`/`IFoo`/`IList`/`System.Object` 视图暴露的不同派生类共享同一 Lua `metatable`，导致虚调用调错子类重写、`arg0` 传错类型或未解包 `RawObject`、`IList` 将非 `List<T>` 对象按 `_items`/`_size` 偏移读写内存。
+    - 修复：在 `ZLuaICSlot` 增加精确 `ptrF`（`expectedKlass`），在解释器与 JIT 入口一并校验 `*(void**)obj == expectedKlass`；`List<T>` IC 额外要求 `ud->viewKlass == klass` 并验证 `idx < items->max_length`；`OBJ` 参数 IC 拒绝 `System.Object`/`RawObject` 视图并核验精确 `arg0->klass`。
+
+11. **R2-A-C11 · `ZLUA_IC_OBJ_METHOD`/`STATIC_METHOD` 缓存 `mt->zlua_index` 裸 `TValue*` 致 UAF + `OP_CALL` IC 缓存可回收 `CClosure*` 无失效致 ABA 误调**
+    - 位置：[FastMetatable.cpp:1864-1871, 1971-1978, 2669-2789](ZLua~/zlua-runtime/mt/FastMetatable.cpp#L2669-L2789) · [TypeRegistryCommon.cpp:622-628](ZLua~/zlua-runtime/mt/TypeRegistryCommon.cpp#L622-L628) · [lvm.cpp:304-309, 1801-1806, 2130-2144](ZLua~/zlua-vm/lvm.cpp#L2130-L2144) · [lgc.cpp:714-717](ZLua~/zlua-vm/lgc.cpp#L714-L717)
+    - 根因：懒解析签名重载或静态嵌套类会 `lua_rawset` 触发 `mt->zlua_index` rehash 释放旧 `Node[]` 而未递增 `zlua_ic_epoch`；`xlua.tofunction` 生成的可回收 `CClosure` 释放后地址复用触发 `OP_CALL` IC 假命中。
+    - 修复：`RawSetMethodOnIndexTable`/`RawSetMemberOnTables`/`FastMemberTableIndexMiss` 递增 `zlua_ic_epoch`，同时在方法 IC 中校验 `hvalue(&mt->zlua_index)->zlua_shape_ver`；为 `CClosure` 增加 1 字节 `zlua_ic_cached` 标志，在 `lgc.cpp:freeobj` 释放时递增 `zlua_ic_epoch`。
+
+12. **R2-A-C12 · `OP_CALL` IC 填充期间在 Lua 帧无保护创建元表致 `L->stack` 重分配后 `ra`/`args`/`base` 悬空 UAF**
+    - 位置：[lvm.cpp:2138-2169](ZLua~/zlua-vm/lvm.cpp#L2138-L2169) · [FastMetatable.cpp:2144-2147, 2238-2248](ZLua~/zlua-runtime/mt/FastMetatable.cpp#L2144-L2147)
+    - 根因：冷填充期间调用 `GetOrCreateByValMetatableRef`/`EnsureByValMetatableRef` 在无 C `CallInfo` 保护下压栈分配表与触发 GC，可能扩容/缩容释放旧 `L->stack`。
+    - 修复：`zlua_rt_populate_call_ic` 严格禁止分配 Lua 栈（改用只读 `TryGetCachedByValMetatableRef`，未就绪时返回 0 留待首次正常调用初始化后再填充），且 `lvm.cpp` 填充后刷新 `base`/`ra`。
+
+13. **R2-A-C13 · 64 槽 `TString*` 键缓存双重 UAF（紧急 GC + `__gc` 重入驱逐）与 `Shutdown` 根泄漏**
+    - 位置：[zlua_fastmt.cpp:494-509](ZLua~/zlua-vm/zlua_fastmt.cpp#L494-L509) · [XLuaCompatInternalCalls.cpp:734-788](ZLua~/zlua-runtime/lvm/XLuaCompatInternalCalls.cpp#L734-L788) · [LuaEnv.cpp:224-261](ZLua~/zlua-runtime/lvm/LuaEnv.cpp#L224-L261)
+    - 根因：`rootTbl` 未预分配数组槽导致 `luaH_setint` 紧急 GC 可清扫未锚定的 `ts`；`luaC_checkGC` 位于写入 `s_tblKeyLuaStrs` 之前，终结器重入覆盖 `rootTbl[slot+1]` 使外层缓存无根 `TString*`；`Shutdown` 未清 `s_tblKeyCsRoots`。
+    - 修复：用 `lua_createtable(L, 64, 0)` 预分配数组槽，移除 `zlua_fast_intern_shortstr` 内 `luaC_checkGC`（改为锚定并先提交槽位），在 `LuaEnv::Shutdown()` 中清理全部 64 个托管根。
+
+14. **R2-A-C14 · 内联 `Vec2`/`Vec3` 探测 `ProbeInlineVecFlags` 对 `in Vec3` (`byref`) 运算符崩 SIGSEGV、缺 `Explicit`/`Pack` 校验并在注册期执行用户副作用代码**
+    - 位置：[StructMarshal.cpp:60-280](ZLua~/zlua-runtime/marshal/StructMarshal.cpp#L60-L280)
+    - 根因：未验 `byref == 0`、`IsPublicMethod`、`!EXPLICIT_LAYOUT`、`minimumAlignment == 4 && (packingSize == 0 || packingSize >= 4)`，且对任意用户结构体试探性调用真实构造与运算符。
+    - 修复：移除对任意用户结构体的试探性执行，改为严格布局/非-byref/公开方法校验 + 已知纯数学向量白名单（`UnityEngine.Vector2/3`、`System.Numerics.Vector2/3`、`Unity.Mathematics.float2/3`）。
+
+15. **R2-A-C15 · `ldo.cpp` 零开销 C++ EH 未用 RAII 恢复 `L->errorJmp` + `lprefix.h` 破坏 macOS/Linux 编译 + `luaconf.h` `loslib_c` 破坏 iOS Lump 编译**
+    - 位置：[ldo.cpp:58-64, 139-151, 506-813](ZLua~/zlua-vm/ldo.cpp#L139-L151) · [lprefix.h:14-20](ZLua~/zlua-vm/lprefix.h#L14-L20) · [luaconf.h:804-818](ZLua~/zlua-vm/luaconf.h#L804-L818) · [loslib.cpp:141-150](ZLua~/zlua-vm/loslib.cpp#L141-L150)
+    - 根因：非 `lua_longjmp*` C++ 异常穿透 `luaD_rawrunprotected` 留下悬空栈指针 `L->errorJmp`；`lprefix.h` 定义 `_XOPEN_SOURCE 600` 未带 `_DARWIN_C_SOURCE`/`_DEFAULT_SOURCE` 隐藏 `MAP_ANONYMOUS`/`MAP_JIT`/`pthread_jit_write_protect_np`；IL2CPP 字母序 Lump 编译时 `luaconf.h` 守卫锁死致 `loslib.cpp` 直调 iOS 禁用 API `system()`。
+    - 修复：`ldo.cpp` 引入 RAII 守卫恢复 `L->errorJmp`/`L->nCcalls`/`L->ci`/`L->errfunc`/`L->nny`；`lprefix.h` 补 `_DARWIN_C_SOURCE`/`_DEFAULT_SOURCE`；在 `loslib.cpp` 直接用 `#if defined(LUA_USE_IOS)` 保护 `os_execute`。
+
+16. **R2-A-C16 · `DelegateBridgeCodgen` 与 `MarshalMeta::EnsureInlineVecTagSlow` 忽略 XML `LuaMarshalAs` 规则，在 `UnpackedValues` 返回时截断并破坏 Lua 栈**
+    - 位置：[DelegateBridgeCodgen.cs:153-176, 360-528](Editor/CppCodeGen/DelegateBridgeCodgen.cs#L360-L528) · [MarshalMeta.cpp:451-458](ZLua~/zlua-runtime/marshal/MarshalMeta.cpp#L451-L458)
+    - 根因：代码生成仅检查 CLR 特性而忽略 XML `MarshalAs`；`EnsureInlineVecTagSlow` 未检查 `meta->marshalType`，致 `zlua_fast_pcall_prim` 对 `Table`/`UnpackedValues`/`OpaqueValue` 走错封送并在 `c.nresults = 1` 时截断返回值。
+    - 修复：`EnsureInlineVecTagSlow` 拒绝非 `Default`/`UserData` 或 `stackSlots != 1`；在 `MethodMarshalCtx` 预计算 `allDefaultMarshal` 门控 `zlua_fast_pcall_prim` 与直推/直弹快路径。
+
+17. **R2-A-C17 · `LuaAppDomain.ActiveDomainId` 跨多 `LuaEnv`/`Reset`/`ShutdownForXLua` `__gc` 重入被毒化 + `Reset` 后 `AddLoader` 失效**
+    - 位置：[XLuaBase.cs:24-33, 50-93](Runtime/Common/XLuaCompat/XLuaBase.cs#L24-L33) · [XLuaEnv.cs:48-78, 308-344](Runtime/Common/XLuaCompat/XLuaEnv.cs#L48-L78) · [LuaIl2CppAppDomain.cs:264-268](Runtime/Il2Cpp/LuaIl2CppAppDomain.cs#L264-L268)
+    - 根因：`LuaBase` 构造覆盖 `ActiveDomainId`、`OnDomainReset` 仅更新单个 `s_activeEnv` 且未重新挂回 `_moduleLoaderDelegate`（致 `Reset` 后 `AddLoader` 注册模块无法 `require`）、`ShutdownForXLua` 在 `lua_close` 前清零 `ActiveDomainId` 易被 `__gc` 复活、多 `LuaEnv` 销毁撕裂共享 `lua_State` 与加载器链。
+    - 修复：移除 `LuaBase` 构造对 `ActiveDomainId` 的写入并改用 `Interlocked.Exchange` 防并发双重释放；`ShutdownForXLua` 在 `finally` 中于 `lua_close` 后清零 `ActiveDomainId`；维护活跃 `LuaEnv` 列表使 `OnDomainReset` 同步刷新全部实例并重挂自定义加载器链、仅最后一个活跃宿主销毁时关闭底层状态。
+
+#### R2-A-High（13 项）
+
+| 编号 | 问题摘要 | 关键位置 | 修复方案 |
+| :--- | :--- | :--- | :--- |
+| **R2-A-H1** | 切换 `enableNativeJit`/`enableInlineMathStructs` 后 `zlua_vm_config.h` 保持旧值且安装检查不提示重装 | [LocalInstaller.cs:112-150, 482-507](Editor/LocalInstaller.cs#L112-L150) · [InstallFingerprint.cs:11-30](Editor/Utils/InstallFingerprint.cs#L11-L30) · [ZLuaConfWriter.cs:59-118](Editor/Utils/ZLuaConfWriter.cs#L59-L118) | 将两项纳入 `InstallFingerprintData` 并在 `ZLuaConfWriter.WriteOrRefreshLocalFromSettings` 同步刷新 `zlua_vm_config.h`。 |
+| **R2-A-H2** | 使用 `zluavm-5.3`/`ZLuaVM`/`luajit-2.1.*` 别名导致构建前检查无限报需重装 | [LuaVersionUtil.cs:63-143](Editor/Utils/LuaVersionUtil.cs#L63-L143) · [LocalInstaller.cs:125, 330](Editor/LocalInstaller.cs#L125) · [BatchCommands.cs:42-49](Editor/BatchCommands.cs#L42-L49) | `ResolveConfiguredOrDefault` 与 `BatchCommands` 统一返回规范化的 `parsed.Id`。 |
+| **R2-A-H3** | macOS Apple Silicon Hardened Runtime 限单一 `MAP_JIT` 区域导致 64 KiB 用满无法扩容；`CommitCode` 失败残留不可执行页 & `JitVec` OOM 越界 | [zlua_jit.cpp:88, 107-214](ZLua~/zlua-vm/jit/zlua_jit.cpp#L107-L214) · [zlua_jit_ir.h:30-45](ZLua~/zlua-vm/jit/zlua_jit_ir.h#L30-L45) | macOS ARM64 进程级单次预留大块 `MAP_JIT` 区域子分配并支持池复用；`JitVec` 校验溢出返回 `bool`；`CommitCode` 失败不留活跃 slab 在 RW 态并用 `new (std::nothrow)`。 |
+| **R2-A-H4** | 数值 `for` 循环外部变量 `i`（`R(forBaseReg + 3)`）赋值被 JIT 忽略（`300 → 3223`） | [zlua_jit.cpp:324-330, 699-701](ZLua~/zlua-vm/jit/zlua_jit.cpp#L699-L701) | 将 `preWriteMask` 拒绝掩码从 `7u << forBaseReg` 扩为 `0xFu << forBaseReg`。 |
+| **R2-A-H5** | 10+ 处 IR 生成直接覆写 `ir->vregType[a]` 致 ARM64 `V8..V15` 高 64 位破坏及 Deopt 槽类型错乱 | [zlua_jit.cpp:594-1291](ZLua~/zlua-vm/jit/zlua_jit.cpp#L594) · [zlua_jit_arm64.cpp:399-476](ZLua~/zlua-vm/jit/zlua_jit_arm64.cpp#L399-L476) | 全部写入改走 `CheckAndSetVRegType`；ARM64 `LoadVec3`/`StoreVec3` 额外门控 `!ir.hasExternalCalls`。 |
+| **R2-A-H6** | Roslyn 自动属性 `<Prop>k__BackingField` 绕过破坏 `new` 隐藏属性、枚举尺寸不匹配越界写及自定义/织入/`init` setter | [FastMetatable.cpp:181-206](ZLua~/zlua-runtime/mt/FastMetatable.cpp#L181-L206) | 校验 `backing->parent == ctx->ownerKlass`、精确 `FieldType == pklass`、双 accessor 公开且非虚/非 `init`、并验证 `[CompilerGeneratedAttribute]`。 |
+| **R2-A-H7** | `luaV_finishget`/`luaV_finishset` 仅 hop 0 检查密封元表/内联 `ZVEC`，代理表链式访问污染全局 `setterTable` 并泄漏裸 getter | [lvm.cpp:679-987](ZLua~/zlua-vm/lvm.cpp#L679-L987) | 将密封元表与 `ttis_zvec` 分发移入 `for (loop = 0; loop < MAXTAGLOOP; loop++)` 循环内部。 |
+| **R2-A-H8** | `OP_GETTABLE` `needAnchor` (`A == B`) 在 `__index` 协程 `yield` 时每轮泄漏 `+1` 栈槽致栈溢出 | [lvm.cpp:1719-1735, 1447-1450](ZLua~/zlua-vm/lvm.cpp#L1719-L1735) | 在 `luaV_finishOp` 恢复 `L->top = ci->top` 并仅对 IC 候选对象启用 `needAnchor`。 |
+| **R2-A-H9** | 静态表 IC 漏设 `h->zlua_ic_cached = 1` 且未验 `shape_ver`；JIT `EnsureLuaRegLoaded` 对小型非 ZLua userdata 堆越界读 | [lvm.cpp:244-254, 497-503](ZLua~/zlua-vm/lvm.cpp#L497-L503) · [zlua_jit.cpp:382-399, 422](ZLua~/zlua-vm/jit/zlua_jit.cpp#L382-L399) | `lvm.cpp:501` 设置 `h->zlua_ic_cached = 1` 并记录校验 `h->zlua_shape_ver`；JIT 校验 `mt->zlua_mt_kind != 0 && u->len >= offset + sizeof(void*)`。 |
+| **R2-A-H10** | `xlua.metatable_operation` 未失效内联 `ZVEC` 快路径；`Udata` uservalue 截断 `ZVEC` `tt_`/`z_`；`zlua_vm_call_setter`/`indexer_set`/`xlua.access` 丢弃 `ZVEC` 写回 | [XLuaCompatLib.cpp:248-258, 547-605](ZLua~/zlua-runtime/lvm/XLuaCompatLib.cpp#L547-L605) · [lobject.h:380-414](ZLua~/zlua-vm/lobject.h#L380-L414) · [lvm.cpp:463-530, 687-900](ZLua~/zlua-vm/lvm.cpp#L463-L530) · [zlua_fastmt.cpp:1007-1119](ZLua~/zlua-vm/zlua_fastmt.cpp#L1007-L1119) | 覆写元方法时清除 `vtype.flags` 并递增 `zlua_ic_epoch`、`.x/.y/.z` 门控 `mt->zlua_mt_kind != 0`；拓宽 `Udata::ttuv_` 并增 `user_z_`；setter/indexer 写回原槽，`xlua.access` 写内联 `ZVEC` 明确报错。 |
+| **R2-A-H11** | `ZLUA_FAST_METATABLE == 0` 编译失败；`IsInlineVec3CandidateType` 漏拒 `ExplicitLayout` 致 12B `memcpy` 越界；`Lua2CSMarshalUnityVector2/3/4` 拒收 Lua 表；`xlua.cast` 同类型值类型多余装箱 | [zlua_vm_config.h:5-11](ZLua~/zlua-vm/zlua_vm_config.h#L5-L11) · [DelegateBridgeCodgen.cs:236-259, 363](Editor/CppCodeGen/DelegateBridgeCodgen.cs#L236-L259) · [MarshalMeta.cpp:307-382](ZLua~/zlua-runtime/marshal/MarshalMeta.cpp#L307-L382) · [XLuaCompatLib.cpp:150-172](ZLua~/zlua-runtime/lvm/XLuaCompatLib.cpp#L150-L172) | `!ZLUA_FAST_METATABLE` 时强制关闭 `INLINE_VEC`/`NATIVE_JIT`；`IsInlineVec3CandidateType` 校验布局与偏移；Vector 封送支持 Lua 表回退；`XLuaCast` 同类型直接返回原值。 |
+| **R2-A-H12** | `zlua_ud_freelist` 使 `sweepstep` 中 `g->GCestimate` 失步触发 `luaC_fullgc` 断言；`g->zlua_vtypes[i].mt` 未入 `markmt()` | [lgc.cpp:293-297, 722-736, 1059-1066](ZLua~/zlua-vm/lgc.cpp#L1059-L1066) | `sweepstep` 改按 `gettotalbytes(g)` 增量更新 `GCestimate`；`markmt()` 标记全部 `zlua_vtypes[i].mt`。 |
+| **R2-A-H13** | Lua 5.1 兼容与集合遍历 4 项问题：有符号 `long` `2^53+1` 往返少 1；受保护元表 `pairs` 调 `rawget` 报错；非零下界 1D 数组 `pairs` 从 0 越界；含 `KeyValuePair` 混合 `ArrayList` 共享 `Object` 元表缓存误取 `.Key` 报错 | [PrimitiveMarshal.cs:217](Runtime/Mono/Marshaling/PrimitiveMarshal.cs#L217) · [PrimitiveMarshal.h:149](ZLua~/zlua-runtime/marshal/PrimitiveMarshal.h#L149) · [xluacompat.lua:24-32, 275-317](ZLua~/lualib/xluacompat.lua#L24-L32) | Lua 5.1/5.2/LuaJIT 下对 `|v| > 2^53` 的 `Int64` 装箱保真；`pairs` polyfill 检查 `type(mt) == 'table'`；1D 数组遍历尊重 `GetLowerBound(0)`；`classify_userdata` 按运行时 `u:GetType()` 分类而非共享 `mt`。 |
+
+#### R2-A-Medium（8 项）
+
+- **R2-A-M1**：`Proto::zlua_jit_state` 与 DirectC 共享致互相拉黑 + `CodePool` 无容量上限/Deopt 抖动黑名单 + 字节码/常量边界检查（[zlua_jit.cpp:633-688, 1343-1571](ZLua~/zlua-vm/jit/zlua_jit.cpp#L1343-L1571)、[zlua_fastmt.cpp:667-672](ZLua~/zlua-vm/zlua_fastmt.cpp#L667-L672)）。
+- **R2-A-M2**：ARM64 `Asm::addImm`/`subImm`/`resolveAddr`/`mov` 潜在将 `SP` 与 `XZR` 混淆编码（[zlua_jit_arm64.cpp:143-150, 180-197, 233-248](ZLua~/zlua-vm/jit/zlua_jit_arm64.cpp#L143-L150)）。
+- **R2-A-M3**：`OP_CALL` 向 `fasttm()` 传 `TM_CALL (23)` 触发断言；`zlua_fast_enter_frame`/`ZLUA_IC_CALL_CTOR_F3` 的 `ci->func` 非函数违背 `lua_getinfo` 断言（[lvm.cpp:188-193, 2156](ZLua~/zlua-vm/lvm.cpp#L2156)、[zlua_fastmt.cpp:242-257](ZLua~/zlua-vm/zlua_fastmt.cpp#L242-L257)）。
+- **R2-A-M4**：`luaV_finishget` 与 `zlua_vm_call_indexer_*` 在 C 栈持有未锚定 GC 对象跨回调/GC（[lvm.cpp:781-822](ZLua~/zlua-vm/lvm.cpp#L781-L822)、[zlua_fastmt.cpp:1045-1113](ZLua~/zlua-vm/zlua_fastmt.cpp#L1045-L1113)）。
+- **R2-A-M5**：内联 `ZVEC` 含 `NaN` 分量被接受为 Lua 表键，破坏 `pairs()`/`next()`（[ltable.cpp:494-510](ZLua~/zlua-vm/ltable.cpp#L494-L510)）。
+- **R2-A-M6**：`xluacompat.lua` `bor2` 负数 `[Flags]` 枚举结果错误；`xlua.util.state` 对内联 `ZVEC` 静默失效（[xluacompat.lua:447-528](ZLua~/lualib/xluacompat.lua#L447-L528)）。
+- **R2-A-M7**：HybridCLR 禁用后 `StrippedAotAssemblyDir.EnsurePopulated` 仍用旧缓存覆盖 ZLua 产物，且源 DLL 被占用拷贝失败仍返回 `true`（[StrippedAotAssemblyDir.cs:59-92](Editor/Utils/StrippedAotAssemblyDir.cs#L59-L92)）。
+- **R2-A-M8**：`luaH_new` 先调 `setnodevector` 读未初始化 `zlua_shape_ver`（[ltable.cpp:447-452](ZLua~/zlua-vm/ltable.cpp#L447-L452)）、`set*value` 补初始化 `TValue::z_`（[lobject.h:225-316](ZLua~/zlua-vm/lobject.h#L225-L316)）、`zlua_ic_try_get/set` 非对齐读写改 `memcpy`（[lvm.cpp:235-448](ZLua~/zlua-vm/lvm.cpp#L235-L448)）、`zlua_fast_pcall_prim` OOM 改推 `G(L)->memerrmsg`（[zlua_fastmt.cpp:710](ZLua~/zlua-vm/zlua_fastmt.cpp#L710)）、`ZLUA_IC_CALL_CTOR_F3` 限定表 `__call`（[FastMetatable.cpp:2135-2164](ZLua~/zlua-runtime/mt/FastMetatable.cpp#L2135-L2164)）、`loadlib.cpp` 加 `WIN32_LEAN_AND_MEAN`/`NOMINMAX` 并排除 Xbox/UWP 的桌面 API 与 JIT（[loadlib.cpp:150](ZLua~/zlua-vm/loadlib.cpp#L150)、[luaconf.h:50](ZLua~/zlua-vm/luaconf.h#L50)、[zlua_vm_config.h:14](ZLua~/zlua-vm/zlua_vm_config.h#L14)）。
+
+---
+
+### Part B：ZLua 原生核心问题清单（8 项 — 8 / 8 ✅ 已修复）
+
+| 编号 | 严重度 | 问题摘要 | 关键位置 | 修复方案 |
+| :--- | :---: | :--- | :--- | :--- |
+| **R2-B-C1** | Critical | Lua 5.3.1 补丁多个 hunk 行号与行数格式错误（含新文件 `@@ -0,2 +217,92 @@`），无法应用到 5.3.1 源码 | [5.3.1.patch:9-413](ZLua~/patches/lua/lua-5.3/5.3.1.patch#L9-L413) | 逐 hunk 修正精确旧/新行号与计数（新文件改为 `@@ -0,0 +1,N @@`）并校验标准 unified diff 格式。 |
+| **R2-B-H1** | High | IL2CPP `LuaMethod.Dispose` 非原子竞争致双 `luaL_unref` 破坏注册表空闲链表，且 `GetStateForInvoke` 未检 `disposed` | [LuaMethod.cs:34, 56-64](Runtime/Il2Cpp/LuaMethod.cs#L34) · [MarshalDefs.h:367](ZLua~/zlua-runtime/marshal/MarshalDefs.h#L367) · [LuaEnv.h:60-68](ZLua~/zlua-runtime/lvm/LuaEnv.h#L60-L68) | 改为 `int _disposed` + `Interlocked.Exchange`（同步 `MarshalDefs.h` `int32_t disposed`），在 `GetStateForInvoke` 拒绝已释放句柄。 |
+| **R2-B-H2** | High | `LuaMonoAppDomain.CreateEnv` 异常时缺回滚，将 `_luaEnv` 与 `ActiveDomainId` 锁死在半初始化态 | [LuaMonoAppDomain.cs:71-91](Runtime/Mono/Lvm/LuaMonoAppDomain.cs#L71-L91) | 包裹 `try/catch { ShutdownState(); throw; }`。 |
+| **R2-B-H3** | High | `TypeRegistry::GetClassFromTypeTable` 调 `lua_getfield` 触发 `__index` 且未验 `LUA_TLIGHTUSERDATA`，致 `xlua.type` 污染命名空间/崩溃 | [TypeRegistry.cpp:154-162](ZLua~/zlua-runtime/mt/TypeRegistry.cpp#L154-L162) | 改用 `lua_rawget` 并严格校验 `lua_type(L, -1) == LUA_TLIGHTUSERDATA`。 |
+| **R2-B-H4** | High | `CommonPaths`、`BuiltinScripts.cs`、`EmmyLuaDebugger.cs` 硬编码 `Packages/com.code-philosophy.zlua`，破坏 UPM Git/Registry/`file:` 安装 | [CommonPaths.cs:48-149](Editor/CommonPaths.cs#L48-L149) · [BuiltinScripts.cs:40-91](Runtime/Mono/Lvm/BuiltinScripts.cs#L40-L91) · [EmmyLuaDebugger.cs:61-65](Runtime/Mono/Lvm/EmmyLuaDebugger.cs#L61-L65) | 通过 `PackageInfo.FindForAssembly` 解析包根目录并保留回退路径。 |
+| **R2-B-M1** | Medium | `TypeRegistryCommon.cpp:953` 向 `Field::StaticSetValue` 传栈地址 `Il2CppObject**` 而非 `Il2CppObject*`（且 `MetaBinding.cpp:1309` 未判 `static_fields` 空指针） | [TypeRegistryCommon.cpp:944-958](ZLua~/zlua-runtime/mt/TypeRegistryCommon.cpp#L944-L958) · [MetaBinding.cpp:1304-1310](ZLua~/zlua-runtime/mt/MetaBinding.cpp#L1304-L1310) | 引用/指针字段解引用 `*(void**)buf` 再传 `StaticSetValue`；`MetaBinding.cpp` 判空 `static_fields`。 |
+| **R2-B-M2** | Medium | `MethodOverloadResolver` 与 `ArrayMarshal::LooksLikeArrayUserData` 对非 ZLua userdata 抛异常中断重载评分 | [MethodOverloadResolver.cpp:156-333](ZLua~/zlua-runtime/marshal/MethodOverloadResolver.cpp#L156-L333) · [ArrayMarshal.cpp:324-336](ZLua~/zlua-runtime/marshal/ArrayMarshal.cpp#L324-L336) · [InstanceTarget.cpp:49-72](ZLua~/zlua-runtime/mt/InstanceTarget.cpp#L49-L72) | 新增不抛异常的 `InstanceTarget::TryGetUserDataInfo` 供重载评分与数组探测调用。 |
+| **R2-B-M3** | Medium | `MetadataUtil::IsPublicProperty` 恒返 `true` 且 `MetaBinding::RegisterProperties` 暴露 `private set`/`get`/`init`（IL2CPP 与 Mono 分裂） | [MetadataUtil.h:186-196](ZLua~/zlua-runtime/utils/MetadataUtil.h#L186-L196) · [MetaBinding.cpp:1344-1392](ZLua~/zlua-runtime/mt/MetaBinding.cpp#L1344-L1392) | 修正 `IsPublicProperty` 并在 `RegisterProperties` 分别按 `includeNonPublic \|\| IsPublicMethod` 校验 `get`/`set`（并过滤 `init`）。 |
+
+---
+
+## 历史审核记录 · `bbac7fa`
+
 - **审查基线**：`main` 分支 `bbac7fa`（基于上游 `focus-creative-games/zlua` `53c47d0` + ZXLua 28 个提交）
 - **审查日期**：2026-12-10
 - **修复状态**：**109 / 109 全部修复并验证通过**（Part A `51/51` + Part B `58/58`，提交区间 `80a7920..411f84f`，共 35 个原子提交）
