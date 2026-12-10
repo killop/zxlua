@@ -207,10 +207,11 @@ namespace ZLua.CppCodeGen
                 _newMethods = temp;
                 _newMethods.Clear();
 
-                Task.WaitAll(_processingMethods.Select(method => Task.Run(() =>
+                // Walk sequentially: dnlib ModuleDef/TypeDef/MethodDef caches are not thread-safe.
+                foreach (var method in _processingMethods)
                 {
                     _methodReferenceAnalyzer.WalkMethod(method.Method, method.KlassInst, method.MethodInst);
-                })).ToArray());
+                }
                 Debug.Log($"iteration:[{i}] genericClass:{_genericTypes.Count} genericMethods:{_genericMethods.Count} newMethods:{_newMethods.Count}");
             }
         }

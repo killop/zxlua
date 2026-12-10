@@ -571,36 +571,39 @@ namespace ZLua.CppCodeGen
                 return "\"\"";
             }
 
-            var sb = new StringBuilder(value.Length + 2);
+            byte[] utf8 = Encoding.UTF8.GetBytes(value);
+            var sb = new StringBuilder(utf8.Length + 2);
             sb.Append('"');
-            foreach (char c in value)
+            for (int i = 0; i < utf8.Length; i++)
             {
-                switch (c)
+                byte b = utf8[i];
+                switch (b)
                 {
-                case '\\':
+                case (byte)'\\':
                     sb.Append("\\\\");
                     break;
-                case '"':
+                case (byte)'"':
                     sb.Append("\\\"");
                     break;
-                case '\n':
+                case (byte)'\n':
                     sb.Append("\\n");
                     break;
-                case '\r':
+                case (byte)'\r':
                     sb.Append("\\r");
                     break;
-                case '\t':
+                case (byte)'\t':
                     sb.Append("\\t");
                     break;
                 default:
-                    if (c < 32 || c > 126)
+                    if (b < 32 || b > 126)
                     {
-                        sb.Append("\\x");
-                        sb.Append(((int)c).ToString("x2"));
+                        // Fixed 3-digit octal escape avoids C++ greedy hex escape parsing (\x..) and char overflow.
+                        sb.Append('\\');
+                        sb.Append(Convert.ToString(b, 8).PadLeft(3, '0'));
                     }
                     else
                     {
-                        sb.Append(c);
+                        sb.Append((char)b);
                     }
 
                     break;

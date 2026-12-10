@@ -158,7 +158,7 @@ namespace ZLua.CppCodeGen
             }
             if (!MetaUtil.IsVoid(binding.invokeMethod.ReturnInfo.type))
             {
-                LuaMarshalAsInfo retMa = MarshalMetaUtil.GetLuaMarshalAsInfo(binding.invokeMethod.ReturnInfo.paramDef, ignoreMarshalAsFromParam: false);
+                LuaMarshalAsInfo retMa = MarshalMetaUtil.GetLuaMarshalAsInfo(binding.invokeMethod.ReturnInfo.type, binding.invokeMethod.ReturnInfo.paramDef, ignoreMarshalAsFromParam: false);
                 if (retMa != null && retMa.marshalType != LuaMarshalType.Default)
                 {
                     return true;
@@ -166,7 +166,7 @@ namespace ZLua.CppCodeGen
             }
             foreach (var p in binding.invokeMethod.ParamInfos)
             {
-                LuaMarshalAsInfo pMa = MarshalMetaUtil.GetLuaMarshalAsInfo(p.paramDef, ignoreMarshalAsFromParam: false);
+                LuaMarshalAsInfo pMa = MarshalMetaUtil.GetLuaMarshalAsInfo(p.type, p.paramDef, ignoreMarshalAsFromParam: false);
                 if (pMa != null && pMa.marshalType != LuaMarshalType.Default)
                 {
                     return true;
@@ -297,7 +297,7 @@ namespace ZLua.CppCodeGen
 
             foreach (var p in binding.invokeMethod.ParamInfos)
             {
-                LuaMarshalAsInfo pMa = MarshalMetaUtil.GetLuaMarshalAsInfo(p.paramDef, ignoreMarshalAsFromParam: false);
+                LuaMarshalAsInfo pMa = MarshalMetaUtil.GetLuaMarshalAsInfo(p.type, p.paramDef, ignoreMarshalAsFromParam: false);
                 if (!CodegenCommon.CanEmitDirectDefaultPrimitiveMarshal(p.type, pMa) || GetFastParamTag(NameUtil.GetTypeName(p.type)) == 0)
                 {
                     canFastPrimPcall = false;
@@ -397,7 +397,7 @@ namespace ZLua.CppCodeGen
             bool usedCtx = false;
             foreach (var param in binding.invokeMethod.ParamInfos)
             {
-                LuaMarshalAsInfo marshalAs = MarshalMetaUtil.GetLuaMarshalAsInfo(param.paramDef, ignoreMarshalAsFromParam: false);
+                LuaMarshalAsInfo marshalAs = MarshalMetaUtil.GetLuaMarshalAsInfo(param.type, param.paramDef, ignoreMarshalAsFromParam: false);
                 string metaExpr = $"ctx->paramsMeta[{param.indexExcludedThis}]";
                 if (param.type.IsByRef)
                 {
@@ -421,7 +421,7 @@ namespace ZLua.CppCodeGen
             if (!isVoidReturn)
             {
                 LuaMarshalAsInfo retMarshalAs =
-                    MarshalMetaUtil.GetLuaMarshalAsInfo(binding.invokeMethod.ReturnInfo.paramDef, ignoreMarshalAsFromParam: false);
+                    MarshalMetaUtil.GetLuaMarshalAsInfo(binding.invokeMethod.ReturnInfo.type, binding.invokeMethod.ReturnInfo.paramDef, ignoreMarshalAsFromParam: false);
                 bool canDirectRetPop = !binding.hasSharedNonDefaultMarshal && CodegenCommon.CanEmitDirectDefaultPrimitiveMarshal(returnType, retMarshalAs);
                 if (canDirectRetPop)
                 {

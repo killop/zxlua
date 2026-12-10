@@ -22,6 +22,7 @@
 
 #include "../generated/MethodBridgeStub.h"
 #include "../marshal/ArrayMarshal.h"
+#include "../marshal/MarshalAsXmlTable.h"
 #include "../marshal/TypedMarshal.h"
 #include "../utils/CsStringHash.h"
 #include "../utils/MetadataUtil.h"
@@ -245,6 +246,24 @@ static std::string s_methodNameCache;
 /// not on the method itself or the method's declaring type. because we have considered the
 //  LuaMarshalAsAttribute on the method itself and the method's declaring type in generating
 //  the method bridge code.
+static bool HasXmlNonDefaultMarshalForSlot(const MethodInfo* method, int argIndex, const Il2CppType* slotType)
+{
+    LuaMarshalAsResolvedData xmlData;
+    if (MarshalAsXmlTable::TryGetForMethodSlot(method, argIndex, xmlData) && xmlData.marshalType != LuaMarshalType::Default)
+    {
+        return true;
+    }
+    if (slotType != nullptr && !slotType->byref && slotType->type != IL2CPP_TYPE_VOID)
+    {
+        Il2CppClass* klass = il2cpp::vm::Class::FromIl2CppType(slotType, false);
+        if (klass != nullptr && MarshalAsXmlTable::TryGetForType(klass, xmlData) && xmlData.marshalType != LuaMarshalType::Default)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
 static bool DoesAnyParameterOrReturnTypeHaveNotDefaultMarshal(const MethodInfo* method)
 {
     const Il2CppImage* image = method->klass->image;
@@ -255,9 +274,17 @@ static bool DoesAnyParameterOrReturnTypeHaveNotDefaultMarshal(const MethodInfo* 
         {
             return true;
         }
+        if (HasXmlNonDefaultMarshalForSlot(method, i, method->parameters[i]))
+        {
+            return true;
+        }
     }
     uint32_t returnToken = MetadataUtil::GetParameterToken(method, -1);
     if (returnToken != 0 && MetadataUtil::HasParameterMarshalAsAttribute(image, returnToken))
+    {
+        return true;
+    }
+    if (HasXmlNonDefaultMarshalForSlot(method, -1, method->return_type))
     {
         return true;
     }

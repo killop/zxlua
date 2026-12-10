@@ -53,8 +53,6 @@ namespace ZLua.CppCodeGen
         }
 
 
-        private readonly List<GenericMethod> _genericMethods;
-
         private readonly AssemblyCache _assemblyCache;
 
         private readonly List<string> _assemblyNames;
@@ -120,6 +118,8 @@ namespace ZLua.CppCodeGen
         public void Generate()
         {
             BridgeIdentity.BeginGeneration();
+            NameUtil.ClearCache();
+            MarshalMetaUtil.ClearCache();
             Directory.CreateDirectory(_outputDir);
             //PrepareMethodBridges();
             //CollectTypesAndMethods();

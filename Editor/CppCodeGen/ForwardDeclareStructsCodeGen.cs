@@ -34,7 +34,7 @@ namespace ZLua.CppCodeGen
             public bool blittable;
         }
 
-        private readonly HashSet<TypeSig> _structTypes = new HashSet<TypeSig>();
+        private readonly HashSet<TypeSig> _structTypes = new HashSet<TypeSig>(TypeEqualityComparer.Instance);
 
         private readonly Dictionary<TypeSig, ReducedTypeInfo> _reducedTypeInfos = new Dictionary<TypeSig, ReducedTypeInfo>(TypeEqualityComparer.Instance);
 
@@ -158,6 +158,13 @@ namespace ZLua.CppCodeGen
             if (ci.layout == LayoutKind.Explicit)
             {
                 writer.WriteLine($"struct {typeName} {{");
+                if (ci.fields.Count == 0 && classSize == 0)
+                {
+                    // Match IL2CPP 1-byte empty struct layout; empty union {} is ill-formed C++.
+                    writer.WriteLine("\tuint8_t __emptyPadding;");
+                    writer.WriteLine("};");
+                    return;
+                }
                 writer.WriteLine("\tunion {");
                 if (classSize > 0)
                 {
@@ -166,7 +173,7 @@ namespace ZLua.CppCodeGen
                 int index = 0;
                 foreach (var field in ci.fields)
                 {
-                    uint offset = field.field.FieldOffset.Value;
+                    uint offset = field.field.FieldOffset ?? 0;
                     string fieldName = $"__{index}";
                     string fieldTypeName = NameUtil.GetTypeName(field.type);
                     string commentFieldName = $"{field.field.Name}";
@@ -177,7 +184,8 @@ namespace ZLua.CppCodeGen
                     {
                         writer.WriteLine($"\t#pragma pack(push, {packingSize})");
                     }
-                    writer.WriteLine($"\tstruct {{ {(offset > 0 ? $"char {fieldName}_offsetPadding_forAlignmentOnly[{offset}]; " : "")}{fieldTypeName} {fieldName}_forAlignmentOnly;}}; // {commentFieldName}");
+                    // Alignment-only member omits offsetPadding so explicit layout size never exceeds round_up(max(offset + sizeof), align).
+                    writer.WriteLine($"\tstruct {{ {fieldTypeName} {fieldName}_forAlignmentOnly;}}; // {commentFieldName}");
                     if (packingSize > 0)
                     {
                         writer.WriteLine($"\t#pragma pack(pop)");
@@ -198,6 +206,10 @@ namespace ZLua.CppCodeGen
                 {
                     writer.WriteLine($"\tstruct {{ char __fieldSize_offsetPadding[{classSize}];}};");
                     writer.WriteLine("\tstruct {");
+                }
+                if (ci.fields.Count == 0 && classSize == 0)
+                {
+                    writer.WriteLine("\tuint8_t __emptyPadding;");
                 }
                 int index = 0;
                 foreach (var field in ci.fields)

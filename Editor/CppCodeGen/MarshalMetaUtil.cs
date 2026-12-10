@@ -160,6 +160,11 @@ namespace ZLua.CppCodeGen
 
         private static readonly Dictionary<TypeDef, LuaMarshalAsInfo> _luaMarshalAsInfoCache = new Dictionary<TypeDef, LuaMarshalAsInfo>();
 
+        public static void ClearCache()
+        {
+            _luaMarshalAsInfoCache.Clear();
+        }
+
 
         private static LuaMarshalAsInfo GetLuaMarshalAsInfo(TypeDef typeDef)
         {
@@ -185,6 +190,37 @@ namespace ZLua.CppCodeGen
             return info;
         }
 
+        public static LuaMarshalAsInfo GetLuaMarshalAsInfo(TypeSig typeSig, ParamDef paramDef, bool ignoreMarshalAsFromParam)
+        {
+            if (!ignoreMarshalAsFromParam && paramDef != null)
+            {
+                LuaMarshalAsInfo info = GetLuaMarshalAsInfoImpl(paramDef);
+                if (info != null)
+                {
+                    return info;
+                }
+            }
+
+            if (typeSig == null)
+            {
+                return null;
+            }
+
+            TypeSig bare = typeSig.RemovePinnedAndModifiers();
+            if (bare == null || bare.IsByRef)
+            {
+                return null;
+            }
+
+            TypeDef typeDef = bare.TryGetTypeDefOrRef()?.ResolveTypeDef();
+            if (typeDef == null || typeDef.GenericParameters.Count > 0)
+            {
+                return null;
+            }
+
+            return GetLuaMarshalAsInfo(typeDef);
+        }
+
         public static LuaMarshalAsInfo GetLuaMarshalAsInfo(ParamDef paramDef, bool ignoreMarshalAsFromParam)
         {
             if (paramDef == null)
@@ -200,13 +236,21 @@ namespace ZLua.CppCodeGen
                 }
             }
 
-            TypeDef declaringType = paramDef.DeclaringMethod?.DeclaringType;
-            if (declaringType == null || declaringType.GenericParameters.Count > 0)
+            MethodDef declaringMethod = paramDef.DeclaringMethod;
+            if (declaringMethod != null)
             {
-                return null;
+                if (paramDef.Sequence == 0)
+                {
+                    return GetLuaMarshalAsInfo(declaringMethod.ReturnType, null, true);
+                }
+                int paramIndex = paramDef.Sequence - 1;
+                if (declaringMethod.MethodSig != null && paramIndex >= 0 && paramIndex < declaringMethod.MethodSig.Params.Count)
+                {
+                    return GetLuaMarshalAsInfo(declaringMethod.MethodSig.Params[paramIndex], null, true);
+                }
             }
 
-            return GetLuaMarshalAsInfo(declaringType);
+            return null;
         }
 
         public static LuaMarshalAsInfo GetLuaMarshalAsInfoForType(TypeDef typeDef)
@@ -229,7 +273,7 @@ namespace ZLua.CppCodeGen
             return new LuaMarshalMetaInfo
             {
                 typeSig = ToSharedGenericInstTypeSig(typeSig),
-                marshalAsInfo = GetLuaMarshalAsInfo(paramDef, ignoreMarshalAsFromParam),
+                marshalAsInfo = GetLuaMarshalAsInfo(typeSig, paramDef, ignoreMarshalAsFromParam),
             };
         }
 

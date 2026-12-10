@@ -123,9 +123,9 @@ public static class MetaUtil
         case ElementType.Sentinel:
             return typeSig;
         case ElementType.Ptr:
-            return corTypes.UIntPtr;
+            return corTypes.IntPtr;
         case ElementType.ByRef:
-            return corTypes.UIntPtr;
+            return corTypes.IntPtr;
         case ElementType.SZArray:
             return corTypes.Object;
         case ElementType.Array:
@@ -165,7 +165,7 @@ public static class MetaUtil
                                       gia.GenericArguments.Select(ga => ToShareTypeSig(corTypes, ga)).ToList());
         }
         case ElementType.FnPtr:
-            return corTypes.UIntPtr;
+            return corTypes.IntPtr;
         case ElementType.ValueArray:
             return typeSig;
         case ElementType.Module:

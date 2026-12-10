@@ -136,7 +136,12 @@ namespace ZLua.Utils
             return sb.ToString();
         }
 
-        private static Dictionary<TypeSig, string> _cachedCppStructTypeNames = new Dictionary<TypeSig, string>();
+        private static Dictionary<TypeSig, string> _cachedCppStructTypeNames = new Dictionary<TypeSig, string>(TypeEqualityComparer.Instance);
+
+        public static void ClearCache()
+        {
+            _cachedCppStructTypeNames.Clear();
+        }
 
         private static string GetCachedStructTypeName(TypeSig typeSig)
         {
