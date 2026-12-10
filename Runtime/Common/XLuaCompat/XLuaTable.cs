@@ -1,0 +1,566 @@
+// xLua LuaTable compatibility class backed by ZLua.
+
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Reflection;
+using ZLua;
+
+namespace XLua
+{
+    public partial class LuaTable : LuaBase
+    {
+        private delegate bool TryGetByStringDelegate<TValue>(IXLuaCompatRuntime runtime, int tableRef, string key, out TValue value);
+        private delegate bool TryGetByIntDelegate<TValue>(IXLuaCompatRuntime runtime, int tableRef, int key, out TValue value);
+
+        public LuaTable(int reference, LuaEnv luaenv)
+            : base(reference, luaenv)
+        {
+        }
+
+        public void Get<TKey, TValue>(TKey key, out TValue value)
+        {
+            EnsureNotDisposed();
+            if (key is string strKey)
+            {
+                DirectTryGetByStringFn<TValue> directGet = TypedAccess<TValue>.DirectTryGetByString;
+                if (directGet != null)
+                {
+                    if (directGet(luaReference, strKey, out value))
+                        return;
+                }
+                else
+                {
+                    TryGetByStringDelegate<TValue> fastGet = TypedAccess<TValue>.TryGetByString;
+                    if (fastGet != null && fastGet(Runtime, luaReference, strKey, out value))
+                        return;
+                }
+            }
+            else if (typeof(TKey) == typeof(int))
+            {
+                TryGetByIntDelegate<TValue> fastGet = TypedAccess<TValue>.TryGetByInt;
+                if (fastGet != null && fastGet(Runtime, luaReference, KeyHelper<TKey>.AsInt32(key), out value))
+                {
+                    return;
+                }
+            }
+
+            object raw = Runtime.TableGet(luaReference, key, typeof(TValue), out bool found);
+            value = ConvertOrThrow<TValue>(raw, found);
+        }
+
+        public TValue Get<TKey, TValue>(TKey key)
+        {
+            Get(key, out TValue ret);
+            return ret;
+        }
+
+        public TValue Get<TValue>(string key)
+        {
+            EnsureNotDisposed();
+            if (key != null)
+            {
+                DirectTryGetByStringFn<TValue> directGet = TypedAccess<TValue>.DirectTryGetByString;
+                if (directGet != null)
+                {
+                    if (directGet(luaReference, key, out TValue directVal))
+                        return directVal;
+                }
+                else
+                {
+                    TryGetByStringDelegate<TValue> fastGet = TypedAccess<TValue>.TryGetByString;
+                    if (fastGet != null && fastGet(Runtime, luaReference, key, out TValue fastVal))
+                        return fastVal;
+                }
+            }
+
+            object raw = Runtime.TableGet(luaReference, key, typeof(TValue), out bool found);
+            return ConvertOrThrow<TValue>(raw, found);
+        }
+
+        [Obsolete("use no boxing version: Get<TKey, TValue> !")]
+        public T Get<T>(object key)
+        {
+            Get(key, out T ret);
+            return ret;
+        }
+
+        public bool ContainsKey<TKey>(TKey key)
+        {
+            EnsureNotDisposed();
+            return Runtime.TableContainsKey(luaReference, key);
+        }
+
+        public void Set<TKey, TValue>(TKey key, TValue value)
+        {
+            EnsureNotDisposed();
+            if (key is string strKey)
+            {
+                Action<int, string, TValue> directSet = TypedAccess<TValue>.DirectSetByString;
+                if (directSet != null)
+                {
+                    directSet(luaReference, strKey, value);
+                    return;
+                }
+                Action<IXLuaCompatRuntime, int, string, TValue> fastSet = TypedAccess<TValue>.SetByString;
+                if (fastSet != null)
+                {
+                    fastSet(Runtime, luaReference, strKey, value);
+                    return;
+                }
+            }
+            else if (typeof(TKey) == typeof(int))
+            {
+                Action<IXLuaCompatRuntime, int, int, TValue> fastSet = TypedAccess<TValue>.SetByInt;
+                if (fastSet != null)
+                {
+                    fastSet(Runtime, luaReference, KeyHelper<TKey>.AsInt32(key), value);
+                    return;
+                }
+            }
+
+            Runtime.TableSet(luaReference, key, value);
+        }
+
+        public T GetInPath<T>(string path)
+        {
+            EnsureNotDisposed();
+            object raw = Runtime.TableGetInPath(luaReference, path, typeof(T), out bool found);
+            return ConvertOrThrow<T>(raw, found);
+        }
+
+        public void SetInPath<T>(string path, T val)
+        {
+            EnsureNotDisposed();
+            Runtime.TableSetInPath(luaReference, path, val);
+        }
+
+        [Obsolete("use no boxing version: GetInPath/SetInPath Get/Set instead!")]
+        public object this[string field]
+        {
+            get => GetInPath<object>(field);
+            set => SetInPath(field, value);
+        }
+
+        [Obsolete("use no boxing version: GetInPath/SetInPath Get/Set instead!")]
+        public object this[object field]
+        {
+            get => Get<object, object>(field);
+            set => Set(field, value);
+        }
+
+        public void ForEach<TKey, TValue>(Action<TKey, TValue> action)
+        {
+            EnsureNotDisposed();
+            if (action == null)
+            {
+                throw new ArgumentNullException(nameof(action));
+            }
+
+            Runtime.TableGetEntries(luaReference, typeof(TKey), typeof(TValue), out object[] keys, out object[] values);
+            if (keys == null || values == null)
+            {
+                return;
+            }
+
+            int count = Math.Min(keys.Length, values.Length);
+            for (int i = 0; i < count; i++)
+            {
+                TKey k = ConvertEntry<TKey>(keys[i]);
+                TValue v = ConvertEntry<TValue>(values[i]);
+                action(k, v);
+            }
+        }
+
+        public int Length
+        {
+            get
+            {
+                EnsureNotDisposed();
+                return Runtime.TableLength(luaReference);
+            }
+        }
+
+        public IEnumerable GetKeys()
+        {
+            EnsureNotDisposed();
+            object[] keys = Runtime.TableGetKeys(luaReference, typeof(object));
+            if (keys == null)
+            {
+                yield break;
+            }
+
+            for (int i = 0; i < keys.Length; i++)
+            {
+                yield return keys[i];
+            }
+        }
+
+        public IEnumerable<T> GetKeys<T>()
+        {
+            EnsureNotDisposed();
+            object[] keys = Runtime.TableGetKeys(luaReference, typeof(T));
+            if (keys == null)
+            {
+                yield break;
+            }
+
+            for (int i = 0; i < keys.Length; i++)
+            {
+                yield return ConvertEntry<T>(keys[i]);
+            }
+        }
+
+        public void SetMetaTable(LuaTable metaTable)
+        {
+            EnsureNotDisposed();
+            Runtime.TableSetMetaTable(luaReference, metaTable != null ? metaTable.luaReference : -1);
+        }
+
+        public T Cast<T>()
+        {
+            EnsureNotDisposed();
+            Type targetType = typeof(T);
+            if (targetType == typeof(LuaTable) || targetType == typeof(LuaBase) || targetType == typeof(object))
+            {
+                return (T)(object)this;
+            }
+
+            object result = CastToType(targetType);
+            return (T)result;
+        }
+
+        internal object CastToType(Type targetType)
+        {
+            if (targetType == typeof(LuaTable) || targetType == typeof(LuaBase) || targetType == typeof(object))
+            {
+                return this;
+            }
+
+            // Try backend native cast first (handles arrays / special types).
+            object nativeResult = Runtime.TableCast(luaReference, targetType);
+            if (nativeResult != null)
+            {
+                return nativeResult;
+            }
+
+            // Generic Dictionary<TKey, TValue>
+            if (targetType.IsGenericType && targetType.GetGenericTypeDefinition() == typeof(Dictionary<,>))
+            {
+                Type[] args = targetType.GetGenericArguments();
+                Type keyType = args[0];
+                Type valType = args[1];
+                IDictionary dict = (IDictionary)Activator.CreateInstance(targetType);
+                Runtime.TableGetEntries(luaReference, keyType, valType, out object[] keys, out object[] values);
+                if (keys != null && values != null)
+                {
+                    int count = Math.Min(keys.Length, values.Length);
+                    for (int i = 0; i < count; i++)
+                    {
+                        if (keys[i] != null)
+                        {
+                            dict[CoerceValue(keys[i], keyType)] = CoerceValue(values[i], valType);
+                        }
+                    }
+                }
+
+                return dict;
+            }
+
+            // Generic List<TElement>
+            if (targetType.IsGenericType && targetType.GetGenericTypeDefinition() == typeof(List<>))
+            {
+                Type elemType = targetType.GetGenericArguments()[0];
+                IList list = (IList)Activator.CreateInstance(targetType);
+                int len = Runtime.TableLength(luaReference);
+                for (int i = 1; i <= len; i++)
+                {
+                    object elem = Runtime.TableGet(luaReference, i, elemType, out _);
+                    list.Add(CoerceValue(elem, elemType));
+                }
+
+                return list;
+            }
+
+            // Plain class or struct with default constructor: copy matching public fields/properties.
+            if (targetType.IsValueType || targetType.GetConstructor(Type.EmptyTypes) != null)
+            {
+                object instance = Activator.CreateInstance(targetType);
+                FieldInfo[] fields = targetType.GetFields(BindingFlags.Public | BindingFlags.Instance);
+                for (int i = 0; i < fields.Length; i++)
+                {
+                    FieldInfo field = fields[i];
+                    if (field.IsInitOnly || field.IsLiteral)
+                    {
+                        continue;
+                    }
+
+                    object val = Runtime.TableGet(luaReference, field.Name, field.FieldType, out bool found);
+                    if (found)
+                    {
+                        field.SetValue(instance, CoerceValue(val, field.FieldType));
+                    }
+                }
+
+                PropertyInfo[] props = targetType.GetProperties(BindingFlags.Public | BindingFlags.Instance);
+                for (int i = 0; i < props.Length; i++)
+                {
+                    PropertyInfo prop = props[i];
+                    if (!prop.CanWrite || prop.GetIndexParameters().Length != 0)
+                    {
+                        continue;
+                    }
+
+                    object val = Runtime.TableGet(luaReference, prop.Name, prop.PropertyType, out bool found);
+                    if (found)
+                    {
+                        prop.SetValue(instance, CoerceValue(val, prop.PropertyType), null);
+                    }
+                }
+
+                return instance;
+            }
+
+            throw new InvalidCastException($"Cannot cast LuaTable to {targetType.FullName}");
+        }
+
+        private static TValue ConvertOrThrow<TValue>(object raw, bool found)
+        {
+            Type targetType = typeof(TValue);
+            if (!found || raw == null)
+            {
+                if (targetType.IsValueType && Nullable.GetUnderlyingType(targetType) == null)
+                {
+                    throw new InvalidCastException("can not assign nil to " + targetType.FullName);
+                }
+
+                return default;
+            }
+
+            if (raw is TValue typed)
+            {
+                return typed;
+            }
+
+            return (TValue)CoerceValue(raw, targetType);
+        }
+
+        private static T ConvertEntry<T>(object raw)
+        {
+            if (raw == null)
+            {
+                return default;
+            }
+
+            if (raw is T typed)
+            {
+                return typed;
+            }
+
+            return (T)CoerceValue(raw, typeof(T));
+        }
+
+        internal static object CoerceValue(object raw, Type targetType)
+        {
+            if (raw == null)
+            {
+                return targetType.IsValueType && Nullable.GetUnderlyingType(targetType) == null
+                    ? Activator.CreateInstance(targetType)
+                    : null;
+            }
+
+            if (targetType.IsInstanceOfType(raw))
+            {
+                return raw;
+            }
+
+            if (raw is LuaTable nestedTable && targetType != typeof(LuaTable))
+            {
+                return nestedTable.CastToType(targetType);
+            }
+
+            Type underlying = Nullable.GetUnderlyingType(targetType) ?? targetType;
+            if (underlying.IsEnum)
+            {
+                if (raw is string s)
+                {
+                    return Enum.Parse(underlying, s);
+                }
+
+                return Enum.ToObject(underlying, Convert.ChangeType(raw, Enum.GetUnderlyingType(underlying)));
+            }
+
+            if (underlying.IsPrimitive || underlying == typeof(decimal))
+            {
+                return Convert.ChangeType(raw, underlying);
+            }
+
+            return raw;
+        }
+
+        public override string ToString()
+        {
+            return "table :" + luaReference;
+        }
+
+        private static int IdentityInt32(int value) => value;
+
+        private static bool TryGetIntByString(IXLuaCompatRuntime rt, int tableRef, string key, out int value) =>
+            rt.TableTryGetIntByString(tableRef, key, out value);
+
+        private static bool TryGetLongByString(IXLuaCompatRuntime rt, int tableRef, string key, out long value) =>
+            rt.TableTryGetLongByString(tableRef, key, out value);
+
+        private static bool TryGetFloatByString(IXLuaCompatRuntime rt, int tableRef, string key, out float value) =>
+            rt.TableTryGetFloatByString(tableRef, key, out value);
+
+        private static bool TryGetDoubleByString(IXLuaCompatRuntime rt, int tableRef, string key, out double value) =>
+            rt.TableTryGetDoubleByString(tableRef, key, out value);
+
+        private static bool TryGetBoolByString(IXLuaCompatRuntime rt, int tableRef, string key, out bool value) =>
+            rt.TableTryGetBoolByString(tableRef, key, out value);
+
+        private static bool TryGetStringByString(IXLuaCompatRuntime rt, int tableRef, string key, out string value) =>
+            rt.TableTryGetStringByString(tableRef, key, out value);
+
+        private static void SetIntByString(IXLuaCompatRuntime rt, int tableRef, string key, int value) =>
+            rt.TableSetIntByString(tableRef, key, value);
+
+        private static void SetLongByString(IXLuaCompatRuntime rt, int tableRef, string key, long value) =>
+            rt.TableSetLongByString(tableRef, key, value);
+
+        private static void SetFloatByString(IXLuaCompatRuntime rt, int tableRef, string key, float value) =>
+            rt.TableSetFloatByString(tableRef, key, value);
+
+        private static void SetDoubleByString(IXLuaCompatRuntime rt, int tableRef, string key, double value) =>
+            rt.TableSetDoubleByString(tableRef, key, value);
+
+        private static void SetBoolByString(IXLuaCompatRuntime rt, int tableRef, string key, bool value) =>
+            rt.TableSetBoolByString(tableRef, key, value);
+
+        private static void SetStringByString(IXLuaCompatRuntime rt, int tableRef, string key, string value) =>
+            rt.TableSetStringByString(tableRef, key, value);
+
+        private static bool TryGetIntByInt(IXLuaCompatRuntime rt, int tableRef, int key, out int value) =>
+            rt.TableTryGetIntByInt(tableRef, key, out value);
+
+        private static bool TryGetDoubleByInt(IXLuaCompatRuntime rt, int tableRef, int key, out double value) =>
+            rt.TableTryGetDoubleByInt(tableRef, key, out value);
+
+        private static bool TryGetStringByInt(IXLuaCompatRuntime rt, int tableRef, int key, out string value) =>
+            rt.TableTryGetStringByInt(tableRef, key, out value);
+
+        private static void SetIntByInt(IXLuaCompatRuntime rt, int tableRef, int key, int value) =>
+            rt.TableSetIntByInt(tableRef, key, value);
+
+        private static void SetDoubleByInt(IXLuaCompatRuntime rt, int tableRef, int key, double value) =>
+            rt.TableSetDoubleByInt(tableRef, key, value);
+
+        private static void SetStringByInt(IXLuaCompatRuntime rt, int tableRef, int key, string value) =>
+            rt.TableSetStringByInt(tableRef, key, value);
+
+        private static class KeyHelper<TKey>
+        {
+            internal static readonly Func<TKey, int> AsInt32 =
+                typeof(TKey) == typeof(int)
+                    ? (Func<TKey, int>)(object)(Func<int, int>)IdentityInt32
+                    : null;
+        }
+
+        private static class TypedAccess<TValue>
+        {
+            internal static readonly DirectTryGetByStringFn<TValue> DirectTryGetByString;
+            internal static readonly Action<int, string, TValue> DirectSetByString;
+            internal static readonly TryGetByStringDelegate<TValue> TryGetByString;
+            internal static readonly Action<IXLuaCompatRuntime, int, string, TValue> SetByString;
+            internal static readonly TryGetByIntDelegate<TValue> TryGetByInt;
+            internal static readonly Action<IXLuaCompatRuntime, int, int, TValue> SetByInt;
+
+            static TypedAccess()
+            {
+                Type t = typeof(TValue);
+                if (t == typeof(int))
+                {
+                    if (XLuaCompatFastHooks.TableTryGetIntByString != null)
+                        DirectTryGetByString = (DirectTryGetByStringFn<TValue>)(object)XLuaCompatFastHooks.TableTryGetIntByString;
+                    if (XLuaCompatFastHooks.TableSetIntByString != null)
+                        DirectSetByString = (Action<int, string, TValue>)(object)XLuaCompatFastHooks.TableSetIntByString;
+                    TryGetByString = (TryGetByStringDelegate<TValue>)(object)(TryGetByStringDelegate<int>)TryGetIntByString;
+                    SetByString = (Action<IXLuaCompatRuntime, int, string, TValue>)(object)(Action<IXLuaCompatRuntime, int, string, int>)SetIntByString;
+                    TryGetByInt = (TryGetByIntDelegate<TValue>)(object)(TryGetByIntDelegate<int>)TryGetIntByInt;
+                    SetByInt = (Action<IXLuaCompatRuntime, int, int, TValue>)(object)(Action<IXLuaCompatRuntime, int, int, int>)SetIntByInt;
+                }
+                else if (t == typeof(long))
+                {
+                    if (XLuaCompatFastHooks.TableTryGetLongByString != null)
+                        DirectTryGetByString = (DirectTryGetByStringFn<TValue>)(object)XLuaCompatFastHooks.TableTryGetLongByString;
+                    if (XLuaCompatFastHooks.TableSetLongByString != null)
+                        DirectSetByString = (Action<int, string, TValue>)(object)XLuaCompatFastHooks.TableSetLongByString;
+                    TryGetByString = (TryGetByStringDelegate<TValue>)(object)(TryGetByStringDelegate<long>)TryGetLongByString;
+                    SetByString = (Action<IXLuaCompatRuntime, int, string, TValue>)(object)(Action<IXLuaCompatRuntime, int, string, long>)SetLongByString;
+                }
+                else if (t == typeof(float))
+                {
+                    if (XLuaCompatFastHooks.TableTryGetFloatByString != null)
+                        DirectTryGetByString = (DirectTryGetByStringFn<TValue>)(object)XLuaCompatFastHooks.TableTryGetFloatByString;
+                    if (XLuaCompatFastHooks.TableSetFloatByString != null)
+                        DirectSetByString = (Action<int, string, TValue>)(object)XLuaCompatFastHooks.TableSetFloatByString;
+                    TryGetByString = (TryGetByStringDelegate<TValue>)(object)(TryGetByStringDelegate<float>)TryGetFloatByString;
+                    SetByString = (Action<IXLuaCompatRuntime, int, string, TValue>)(object)(Action<IXLuaCompatRuntime, int, string, float>)SetFloatByString;
+                }
+                else if (t == typeof(double))
+                {
+                    if (XLuaCompatFastHooks.TableTryGetDoubleByString != null)
+                        DirectTryGetByString = (DirectTryGetByStringFn<TValue>)(object)XLuaCompatFastHooks.TableTryGetDoubleByString;
+                    if (XLuaCompatFastHooks.TableSetDoubleByString != null)
+                        DirectSetByString = (Action<int, string, TValue>)(object)XLuaCompatFastHooks.TableSetDoubleByString;
+                    TryGetByString = (TryGetByStringDelegate<TValue>)(object)(TryGetByStringDelegate<double>)TryGetDoubleByString;
+                    SetByString = (Action<IXLuaCompatRuntime, int, string, TValue>)(object)(Action<IXLuaCompatRuntime, int, string, double>)SetDoubleByString;
+                    TryGetByInt = (TryGetByIntDelegate<TValue>)(object)(TryGetByIntDelegate<double>)TryGetDoubleByInt;
+                    SetByInt = (Action<IXLuaCompatRuntime, int, int, TValue>)(object)(Action<IXLuaCompatRuntime, int, int, double>)SetDoubleByInt;
+                }
+                else if (t == typeof(bool))
+                {
+                    if (XLuaCompatFastHooks.TableTryGetBoolByString != null)
+                        DirectTryGetByString = (DirectTryGetByStringFn<TValue>)(object)XLuaCompatFastHooks.TableTryGetBoolByString;
+                    if (XLuaCompatFastHooks.TableSetBoolByString != null)
+                        DirectSetByString = (Action<int, string, TValue>)(object)XLuaCompatFastHooks.TableSetBoolByString;
+                    TryGetByString = (TryGetByStringDelegate<TValue>)(object)(TryGetByStringDelegate<bool>)TryGetBoolByString;
+                    SetByString = (Action<IXLuaCompatRuntime, int, string, TValue>)(object)(Action<IXLuaCompatRuntime, int, string, bool>)SetBoolByString;
+                }
+                else if (t == typeof(string))
+                {
+                    if (XLuaCompatFastHooks.TableTryGetStringByString != null)
+                        DirectTryGetByString = (DirectTryGetByStringFn<TValue>)(object)XLuaCompatFastHooks.TableTryGetStringByString;
+                    if (XLuaCompatFastHooks.TableSetStringByString != null)
+                        DirectSetByString = (Action<int, string, TValue>)(object)XLuaCompatFastHooks.TableSetStringByString;
+                    TryGetByString = (TryGetByStringDelegate<TValue>)(object)(TryGetByStringDelegate<string>)TryGetStringByString;
+                    SetByString = (Action<IXLuaCompatRuntime, int, string, TValue>)(object)(Action<IXLuaCompatRuntime, int, string, string>)SetStringByString;
+                    TryGetByInt = (TryGetByIntDelegate<TValue>)(object)(TryGetByIntDelegate<string>)TryGetStringByInt;
+                    SetByInt = (Action<IXLuaCompatRuntime, int, int, TValue>)(object)(Action<IXLuaCompatRuntime, int, int, string>)SetStringByInt;
+                }
+            }
+        }
+    }
+}
+
+namespace ZLua
+{
+    public delegate bool DirectTryGetByStringFn<TValue>(int tableRef, string key, out TValue value);
+
+    public static class XLuaCompatFastHooks
+    {
+        public static DirectTryGetByStringFn<int> TableTryGetIntByString;
+        public static DirectTryGetByStringFn<long> TableTryGetLongByString;
+        public static DirectTryGetByStringFn<float> TableTryGetFloatByString;
+        public static DirectTryGetByStringFn<double> TableTryGetDoubleByString;
+        public static DirectTryGetByStringFn<bool> TableTryGetBoolByString;
+        public static DirectTryGetByStringFn<string> TableTryGetStringByString;
+        public static Action<int, string, int> TableSetIntByString;
+        public static Action<int, string, long> TableSetLongByString;
+        public static Action<int, string, float> TableSetFloatByString;
+        public static Action<int, string, double> TableSetDoubleByString;
+        public static Action<int, string, bool> TableSetBoolByString;
+        public static Action<int, string, string> TableSetStringByString;
+    }
+}
