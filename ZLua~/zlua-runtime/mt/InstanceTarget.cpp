@@ -27,28 +27,39 @@ namespace zlua
 {
 UserDataKind InstanceTarget::GetUserDataKind(lua_State* L, int index)
 {
-    if (!lua_isuserdata(L, index))
+    if (lua_type(L, index) != LUA_TUSERDATA)
+        return UserDataKind::Unknown;
+    const size_t len = zlua_rawlen(L, index);
+    if (len < sizeof(UserDataHeader))
         return UserDataKind::Unknown;
     UserDataHeader* header = (UserDataHeader*)lua_touserdata(L, index);
-    return header->kind;
+    if (header == nullptr)
+        return UserDataKind::Unknown;
+    if (header->IsByVal() && len >= sizeof(ByValUserDataHeader))
+        return UserDataKind::ByVal;
+    if (header->IsByObj() && len >= sizeof(ZLuaObjectUserData))
+        return UserDataKind::ByObj;
+    return UserDataKind::Unknown;
 }
 
 UserDataInfo InstanceTarget::GetUserDataInfo(lua_State* L, int index)
 {
-    IL2CPP_ASSERT(lua_isuserdata(L, index));
+    if (lua_type(L, index) != LUA_TUSERDATA)
+        LuaException::Throw("zlua: full userdata expected");
+    const size_t len = zlua_rawlen(L, index);
     UserDataHeader* header = (UserDataHeader*)lua_touserdata(L, index);
-    if (header->kind == UserDataKind::ByVal)
+    if (header != nullptr && header->IsByVal() && len >= sizeof(ByValUserDataHeader))
     {
         ByValUserDataHeader* byValHeader = (ByValUserDataHeader*)header;
-        return UserDataInfo{header->kind, byValHeader->klass};
+        return UserDataInfo{UserDataKind::ByVal, byValHeader->klass};
     }
-    if (header->kind == UserDataKind::ByObj)
+    if (header != nullptr && header->IsByObj() && len >= sizeof(ZLuaObjectUserData))
     {
         // Overload / facade must use declared view, not runtime obj->klass (e.g. cast to object).
         ZLuaObjectUserData* ud = (ZLuaObjectUserData*)header;
-        return UserDataInfo{header->kind, ud->viewKlass};
+        return UserDataInfo{UserDataKind::ByObj, ud->viewKlass};
     }
-    LuaException::Throw("zlua: userdata must have a kind field");
+    LuaException::Throw("zlua: userdata must have a valid ZLua header");
 }
 
 FnResolveMethodThis InstanceTarget::GetResolveMethodThisFunc(Il2CppClass* klass, bool isStatic, bool isByVal)

@@ -154,54 +154,6 @@ static void PushManagedAny(lua_State* L, Il2CppObject* obj)
     ObjectMarshal::Push(L, obj);
 }
 
-static Il2CppObject* PopUntypedManaged(lua_State* L, int idx)
-{
-    switch (lua_type(L, idx))
-    {
-    case LUA_TNIL:
-    case LUA_TNONE:
-        return nullptr;
-    case LUA_TBOOLEAN:
-    {
-        bool v = lua_toboolean(L, idx) != 0;
-        return il2cpp::vm::Object::Box(il2cpp_defaults.boolean_class, &v);
-    }
-    case LUA_TNUMBER:
-    {
-        if (lua_isinteger(L, idx))
-        {
-            int64_t v = zlua_to_int64(L, idx);
-            return il2cpp::vm::Object::Box(il2cpp_defaults.int64_class, &v);
-        }
-        double d = lua_tonumber(L, idx);
-        return il2cpp::vm::Object::Box(il2cpp_defaults.double_class, &d);
-    }
-    case LUA_TSTRING:
-        return reinterpret_cast<Il2CppObject*>(StringMarshal::Pop(L, idx));
-    case LUA_TTABLE:
-        return MetadataUtil::CreateXLuaTable(LuaUtil::ToLuaRef(L, idx));
-    case LUA_TFUNCTION:
-        return MetadataUtil::CreateXLuaFunction(LuaUtil::ToLuaRef(L, idx));
-    case LUA_TUSERDATA:
-    {
-        ByValUserDataHeader* byVal = StructMarshal::GetByValHeader(L, idx);
-        if (byVal != nullptr && byVal->klass != nullptr)
-            return il2cpp::vm::Object::Box(byVal->klass, byVal->Payload());
-        ZLuaObjectUserData* ud = (ZLuaObjectUserData*)lua_touserdata(L, idx);
-        if (ud != nullptr && ud->header.kind == UserDataKind::ByObj)
-            return ud->obj;
-        return MetadataUtil::CreateXLuaUserData(LuaUtil::ToLuaRef(L, idx));
-    }
-    case LUA_TLIGHTUSERDATA:
-    {
-        intptr_t ptr = reinterpret_cast<intptr_t>(lua_touserdata(L, idx));
-        return il2cpp::vm::Object::Box(il2cpp_defaults.int_class, &ptr);
-    }
-    default:
-        return nullptr;
-    }
-}
-
 struct LuaSingleRefGuard
 {
     lua_State* L;
@@ -227,6 +179,54 @@ static Il2CppObject* CreateXLuaWrapperSafe(lua_State* L, int idx, Il2CppObject* 
     if (obj != nullptr)
         refGuard.Release();
     return obj;
+}
+
+static Il2CppObject* PopUntypedManaged(lua_State* L, int idx)
+{
+    switch (lua_type(L, idx))
+    {
+    case LUA_TNIL:
+    case LUA_TNONE:
+        return nullptr;
+    case LUA_TBOOLEAN:
+    {
+        bool v = lua_toboolean(L, idx) != 0;
+        return il2cpp::vm::Object::Box(il2cpp_defaults.boolean_class, &v);
+    }
+    case LUA_TNUMBER:
+    {
+        if (lua_isinteger(L, idx))
+        {
+            int64_t v = zlua_to_int64(L, idx);
+            return il2cpp::vm::Object::Box(il2cpp_defaults.int64_class, &v);
+        }
+        double d = lua_tonumber(L, idx);
+        return il2cpp::vm::Object::Box(il2cpp_defaults.double_class, &d);
+    }
+    case LUA_TSTRING:
+        return reinterpret_cast<Il2CppObject*>(StringMarshal::Pop(L, idx));
+    case LUA_TTABLE:
+        return CreateXLuaWrapperSafe(L, idx, MetadataUtil::CreateXLuaTable);
+    case LUA_TFUNCTION:
+        return CreateXLuaWrapperSafe(L, idx, MetadataUtil::CreateXLuaFunction);
+    case LUA_TUSERDATA:
+    {
+        ByValUserDataHeader* byVal = StructMarshal::GetByValHeader(L, idx);
+        if (byVal != nullptr && byVal->klass != nullptr)
+            return il2cpp::vm::Object::Box(byVal->klass, byVal->Payload());
+        ZLuaObjectUserData* ud = ObjectRegistry::TryGetUserData(L, idx);
+        if (ud != nullptr)
+            return ud->obj;
+        return CreateXLuaWrapperSafe(L, idx, MetadataUtil::CreateXLuaUserData);
+    }
+    case LUA_TLIGHTUSERDATA:
+    {
+        intptr_t ptr = reinterpret_cast<intptr_t>(lua_touserdata(L, idx));
+        return il2cpp::vm::Object::Box(il2cpp_defaults.int_class, &ptr);
+    }
+    default:
+        return nullptr;
+    }
 }
 
 static Il2CppObject* PopTypedManaged(lua_State* L, int idx, Il2CppClass* targetKlass)

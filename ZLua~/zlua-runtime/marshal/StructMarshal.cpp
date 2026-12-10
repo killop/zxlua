@@ -43,7 +43,7 @@ static ByValUserDataHeader* CreateByValUserDataHeader(lua_State* L, Il2CppClass*
 {
     const size_t totalSize = klass->has_references ? StructRegistry::GetPooledUserDataSize() : sizeof(ByValUserDataHeader) + payloadSize;
     ByValUserDataHeader* header = static_cast<ByValUserDataHeader*>(LuaNewUserData(L, totalSize));
-    header->header.kind = UserDataKind::ByVal;
+    header->header.Init(UserDataKind::ByVal);
     header->klass = klass;
     header->pooled = klass->has_references ? 1 : 0;
     // Initialize before installing a finalizer: later construction can fail.

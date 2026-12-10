@@ -264,6 +264,30 @@ struct UserDataInfo
 struct UserDataHeader
 {
     UserDataKind kind;
+    uint8_t magic0;
+    uint8_t magic1;
+
+    inline void Init(UserDataKind k)
+    {
+        kind = k;
+        magic0 = 'Z';
+        magic1 = 'L';
+    }
+
+    inline bool IsByObj() const
+    {
+        return kind == UserDataKind::ByObj && magic0 == 'Z' && magic1 == 'L';
+    }
+
+    inline bool IsByVal() const
+    {
+        return kind == UserDataKind::ByVal && magic0 == 'Z' && magic1 == 'L';
+    }
+
+    inline UserDataKind ValidatedKind() const
+    {
+        return (magic0 == 'Z' && magic1 == 'L') ? kind : UserDataKind::Unknown;
+    }
 };
 
 struct ByValUserDataHeader;

@@ -317,7 +317,7 @@ extern "C" LUA_API int zlua_fast_direct_get(lua_State* L, const void* rawCtx, vo
 #if defined(ZLUA_FASTMT_V3)
         static_assert(sizeof(ByValUserDataHeader) <= sizeof(outBlit->hdr), "ByValUserDataHeader exceeds ZLuaFastBlitInfo::hdr");
         ByValUserDataHeader* hdr = reinterpret_cast<ByValUserDataHeader*>(outBlit->hdr);
-        hdr->header.kind = UserDataKind::ByVal;
+        hdr->header.Init(UserDataKind::ByVal);
         hdr->pooled = 0;
         hdr->klass = ctx->directStructKlass;
         outBlit->hdrSize = sizeof(ByValUserDataHeader);
@@ -798,18 +798,24 @@ static inline Il2CppObject* ExtractRefSelf(const TValue& a)
 {
     if (ZLUA_UNLIKELY(!ttisfulluserdata(&a)))
         return nullptr;
-    const zlua::ZLuaObjectUserData* ud = reinterpret_cast<const zlua::ZLuaObjectUserData*>(getudatamem(uvalue(&a)));
-    if (ZLUA_UNLIKELY(ud->header.kind != zlua::UserDataKind::ByObj))
+    const Udata* u = uvalue(&a);
+    if (ZLUA_UNLIKELY(u->len < sizeof(zlua::ZLuaObjectUserData)))
+        return nullptr;
+    const zlua::ZLuaObjectUserData* ud = reinterpret_cast<const zlua::ZLuaObjectUserData*>(getudatamem(u));
+    if (ZLUA_UNLIKELY(!ud->header.IsByObj()))
         return nullptr;
     return ud->obj;
 }
 
-static inline const uint8_t* ExtractBlittablePayload(const TValue& a, Il2CppClass* expectedKlass)
+static inline const uint8_t* ExtractBlittablePayload(const TValue& a, Il2CppClass* expectedKlass, size_t expectedSize)
 {
     if (ZLUA_UNLIKELY(!ttisfulluserdata(&a)))
         return nullptr;
-    const zlua::ByValUserDataHeader* hdr = reinterpret_cast<const zlua::ByValUserDataHeader*>(getudatamem(uvalue(&a)));
-    if (ZLUA_UNLIKELY(hdr->header.kind != zlua::UserDataKind::ByVal || hdr->klass != expectedKlass))
+    const Udata* u = uvalue(&a);
+    if (ZLUA_UNLIKELY(u->len < sizeof(zlua::ByValUserDataHeader) + expectedSize))
+        return nullptr;
+    const zlua::ByValUserDataHeader* hdr = reinterpret_cast<const zlua::ByValUserDataHeader*>(getudatamem(u));
+    if (ZLUA_UNLIKELY(!hdr->header.IsByVal() || hdr->pooled != 0 || hdr->klass != expectedKlass))
         return nullptr;
     return hdr->InlinePayload();
 }
@@ -842,7 +848,7 @@ static inline void PackBlittableResult(ZLuaFastCallResult* outRes, Il2CppClass* 
 {
     static_assert(sizeof(zlua::ByValUserDataHeader) + 64 <= sizeof(outRes->u.blit.buf), "Blit buf too small");
     zlua::ByValUserDataHeader* hdr = reinterpret_cast<zlua::ByValUserDataHeader*>(outRes->u.blit.buf);
-    hdr->header.kind = zlua::UserDataKind::ByVal;
+    hdr->header.Init(zlua::UserDataKind::ByVal);
     hdr->pooled = 0;
     hdr->klass = klass;
     std::memcpy(outRes->u.blit.buf + sizeof(zlua::ByValUserDataHeader), payload, payloadSize);
@@ -957,8 +963,10 @@ static void InvokeFastMethodCtx(lua_State* L, const zlua::MethodMarshalCtx* ctx,
     case FastCallSig::Static_F4S_F4S_RetF4S:
     {
         if (ZLUA_UNLIKELY(nargs != 2)) return;
-        const uint8_t* p0 = ExtractBlittablePayload(args[0], ctx->fastArg0Klass);
-        const uint8_t* p1 = ExtractBlittablePayload(args[1], ctx->fastArg1Klass);
+        const size_t expectedSize = (sig == FastCallSig::Static_F3_F3_RetF3) ? sizeof(BlitF3)
+            : (sig == FastCallSig::Static_F2_F2_RetF2 ? sizeof(BlitF2) : sizeof(BlitF4));
+        const uint8_t* p0 = ExtractBlittablePayload(args[0], ctx->fastArg0Klass, expectedSize);
+        const uint8_t* p1 = ExtractBlittablePayload(args[1], ctx->fastArg1Klass, expectedSize);
         if (ZLUA_UNLIKELY(p0 == nullptr || p1 == nullptr)) return;
         const int mtRef = MarshalMeta::TryGetCachedByValMetatableRef(ctx->retMeta);
         if (ZLUA_UNLIKELY(mtRef <= 0)) return;
@@ -1114,9 +1122,12 @@ static void InvokeFastMethodCtx(lua_State* L, const zlua::MethodMarshalCtx* ctx,
         Il2CppObject* argObj = nullptr;
         if (ttisfulluserdata(&args[1]))
         {
-            const ZLuaObjectUserData* aud = reinterpret_cast<const ZLuaObjectUserData*>(getudatamem(uvalue(&args[1])));
-            if (ZLUA_UNLIKELY(aud->header.kind != UserDataKind::ByObj)) return;
+            const Udata* au = uvalue(&args[1]);
+            if (ZLUA_UNLIKELY(au->len < sizeof(ZLuaObjectUserData))) return;
+            const ZLuaObjectUserData* aud = reinterpret_cast<const ZLuaObjectUserData*>(getudatamem(au));
+            if (ZLUA_UNLIKELY(!aud->header.IsByObj())) return;
             argObj = aud->obj;
+            if (ZLUA_UNLIKELY(argObj != nullptr && MetadataUtil::IsXLuaRawObject(argObj))) return;
             if (ZLUA_UNLIKELY(argObj != nullptr && argObj->klass != ctx->fastArg0Klass && !il2cpp::vm::Class::IsAssignableFrom(ctx->fastArg0Klass, argObj->klass)))
                 return;
         }
@@ -1203,7 +1214,9 @@ static void InvokeFastMethodCtx(lua_State* L, const zlua::MethodMarshalCtx* ctx,
         if (ZLUA_UNLIKELY(nargs != 2)) return;
         Il2CppObject* self = ExtractRefSelf(args[0]);
         if (ZLUA_UNLIKELY(self == nullptr)) return;
-        const uint8_t* p0 = ExtractBlittablePayload(args[1], ctx->fastArg0Klass);
+        const size_t expectedSize = (sig == FastCallSig::InstRef_F3_RetF3) ? sizeof(BlitF3)
+            : (sig == FastCallSig::InstRef_F2_RetF2 ? sizeof(BlitF2) : sizeof(BlitF4));
+        const uint8_t* p0 = ExtractBlittablePayload(args[1], ctx->fastArg0Klass, expectedSize);
         if (ZLUA_UNLIKELY(p0 == nullptr)) return;
         const int mtRef = MarshalMeta::TryGetCachedByValMetatableRef(ctx->retMeta);
         if (ZLUA_UNLIKELY(mtRef <= 0)) return;
@@ -1292,7 +1305,7 @@ extern "C" LUA_API void zlua_fast_invoke_method(lua_State* L, int callKind, cons
 
         static_assert(sizeof(ByValUserDataHeader) + 64 <= sizeof(outRes->u.blit.buf), "Blit buf too small");
         ByValUserDataHeader* hdr = reinterpret_cast<ByValUserDataHeader*>(outRes->u.blit.buf);
-        hdr->header.kind = UserDataKind::ByVal;
+        hdr->header.Init(UserDataKind::ByVal);
         hdr->pooled = 0;
         hdr->klass = binding->klass;
         uint8_t* payload = outRes->u.blit.buf + sizeof(ByValUserDataHeader);

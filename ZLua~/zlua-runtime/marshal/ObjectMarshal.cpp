@@ -34,6 +34,7 @@
 
 #include "vm/Class.h"
 #include "vm/Object.h"
+#include "vm/Reflection.h"
 #include "vm/Runtime.h"
 
 namespace zlua
@@ -51,28 +52,7 @@ static bool TryPushXLuaCompatObject(lua_State* L, Il2CppObject* obj)
         return true;
     }
 
-    if (MetadataUtil::IsXLuaRawObject(obj))
-    {
-        Il2CppObject* target = MetadataUtil::UnwrapXLuaRawObject(obj);
-        if (target == nullptr)
-        {
-            lua_pushnil(L);
-            return true;
-        }
-        if (MetadataUtil::IsValueTypeClass(target->klass))
-        {
-            TypedMarshal::PushByType(L, ZLuaObjectUnbox(target), &target->klass->byval_arg);
-            return true;
-        }
-        if (target->klass == il2cpp_defaults.string_class)
-        {
-            StringMarshal::Push(L, reinterpret_cast<Il2CppString*>(target));
-            return true;
-        }
-        ObjectMarshal::Push(L, target);
-        return true;
-    }
-
+    // XLua.RawObject (XLua.Cast.*) stays as a ByObj userdata in Lua and unwraps on Lua->C# Pop.
     return false;
 }
 
@@ -125,26 +105,99 @@ void ObjectMarshal::Push(lua_State* L, Il2CppObject* obj)
     ObjectRegistry::Push(L, obj, obj->klass, LUA_NOREF);
 }
 
+static bool IsGenericListOrDictionaryClass(Il2CppClass* klass)
+{
+    if (klass == nullptr || klass->generic_class == nullptr || klass->namespaze == nullptr || klass->name == nullptr)
+        return false;
+    if (std::strcmp(klass->namespaze, "System.Collections.Generic") != 0)
+        return false;
+    return std::strcmp(klass->name, "List`1") == 0 || std::strcmp(klass->name, "Dictionary`2") == 0;
+}
+
+static Il2CppObject* CastLuaTableManaged(lua_State* L, int objIndex, Il2CppClass* targetKlass)
+{
+    const int luaRef = LuaUtil::ToLuaRef(L, objIndex);
+    Il2CppObject* tblObj = nullptr;
+    try
+    {
+        tblObj = MetadataUtil::CreateXLuaTable(luaRef);
+    }
+    catch (...)
+    {
+        if (luaRef > 0)
+            luaL_unref(L, LUA_REGISTRYINDEX, luaRef);
+        throw;
+    }
+    if (tblObj == nullptr)
+    {
+        if (luaRef > 0)
+            luaL_unref(L, LUA_REGISTRYINDEX, luaRef);
+        return nullptr;
+    }
+
+    static const MethodInfo* s_castToTypeMethod = nullptr;
+    static const MethodInfo* s_disposeMethod = nullptr;
+    if (s_castToTypeMethod == nullptr)
+        s_castToTypeMethod = MetadataUtil::FindMethod(MetadataUtil::GetXLuaTableClass(), "CastToType", 1, false);
+    if (s_disposeMethod == nullptr)
+        s_disposeMethod = MetadataUtil::FindMethod(MetadataUtil::GetXLuaBaseClass(), "Dispose", 0, false);
+
+    Il2CppObject* castRes = nullptr;
+    Il2CppException* exc = nullptr;
+    if (s_castToTypeMethod != nullptr)
+    {
+        Il2CppReflectionType* rt = il2cpp::vm::Reflection::GetTypeObject(&targetKlass->byval_arg);
+        void* params[1] = { rt };
+        castRes = il2cpp::vm::Runtime::Invoke(s_castToTypeMethod, tblObj, params, &exc);
+    }
+    if (s_disposeMethod != nullptr)
+    {
+        Il2CppException* dispExc = nullptr;
+        il2cpp::vm::Runtime::Invoke(s_disposeMethod, tblObj, nullptr, &dispExc);
+    }
+    if (exc != nullptr)
+        LuaException::Throw(exc);
+    return castRes;
+}
+
+static Il2CppObject* UnwrapRawObjectIfNeeded(Il2CppObject* obj, Il2CppClass* klass)
+{
+    if (obj == nullptr || !MetadataUtil::IsXLuaRawObject(obj))
+        return obj;
+    // Keep RawObject wrapper only if caller explicitly asked for XLua.RawObject (or subclass),
+    // otherwise unwrap its Target (including when declared type is System.Object or boxed primitive/type).
+    if (klass != il2cpp_defaults.object_class && MetadataUtil::GetXLuaRawObjectClass() != nullptr
+        && il2cpp::vm::Class::IsAssignableFrom(MetadataUtil::GetXLuaRawObjectClass(), klass))
+    {
+        return obj;
+    }
+    return MetadataUtil::UnwrapXLuaRawObject(obj);
+}
+
 Il2CppObject* ObjectMarshal::Pop(lua_State* L, int objIndex, Il2CppClass* klass)
 {
-    // Ultra-fast path for the 99% case: ByObj userdata matching declared class.
-    UserDataHeader* fastHdr = static_cast<UserDataHeader*>(lua_touserdata(L, objIndex));
-    if (ZLUA_LIKELY(fastHdr != nullptr && fastHdr->kind == UserDataKind::ByObj))
+    const int type = lua_type(L, objIndex);
+    // Ultra-fast path for the 99% case: validated ByObj full userdata matching declared class.
+    if (ZLUA_LIKELY(type == LUA_TUSERDATA))
     {
-        Il2CppObject* obj = reinterpret_cast<ZLuaObjectUserData*>(fastHdr)->obj;
-        if (ZLUA_LIKELY(obj != nullptr && obj->klass == klass))
+        ZLuaObjectUserData* fastUd = ObjectRegistry::TryGetUserData(L, objIndex);
+        if (ZLUA_LIKELY(fastUd != nullptr))
         {
-            return obj;
-        }
-        if (ZLUA_LIKELY(klass != MetadataUtil::GetXLuaUserDataClass() && klass != MetadataUtil::GetXLuaBaseClass()))
-        {
-            if (obj == nullptr || il2cpp::vm::Class::IsAssignableFrom(klass, obj->klass))
+            Il2CppObject* obj = fastUd->obj;
+            if (ZLUA_LIKELY(obj != nullptr && obj->klass == klass && !MetadataUtil::IsXLuaRawObject(obj)))
+            {
                 return obj;
-            LuaException::ThrowFormat("zlua argument mismatch: object is not of type: %s.%s", klass->namespaze, klass->name);
+            }
+            if (ZLUA_LIKELY(klass != MetadataUtil::GetXLuaUserDataClass() && klass != MetadataUtil::GetXLuaBaseClass()))
+            {
+                obj = UnwrapRawObjectIfNeeded(obj, klass);
+                if (obj == nullptr || il2cpp::vm::Class::IsAssignableFrom(klass, obj->klass))
+                    return obj;
+                LuaException::ThrowFormat("zlua argument mismatch: object is not of type: %s.%s", klass->namespaze, klass->name);
+            }
         }
     }
 
-    int type = lua_type(L, objIndex);
     switch (type)
     {
     case LUA_TNIL:
@@ -170,7 +223,7 @@ Il2CppObject* ObjectMarshal::Pop(lua_State* L, int objIndex, Il2CppClass* klass)
             return il2cpp::vm::Object::Box(byVal->klass, byVal->Payload());
         }
 
-        Il2CppObject* obj = ObjectRegistry::Pop(L, objIndex);
+        Il2CppObject* obj = UnwrapRawObjectIfNeeded(ObjectRegistry::Pop(L, objIndex), klass);
         if (obj != nullptr && !il2cpp::vm::Class::IsAssignableFrom(klass, obj->klass))
         {
             LuaException::ThrowFormat("zlua argument mismatch: object is not of type: %s.%s", klass->namespaze, klass->name);
@@ -257,6 +310,10 @@ Il2CppObject* ObjectMarshal::Pop(lua_State* L, int objIndex, Il2CppClass* klass)
         if (klass->rank != 0)
         {
             return (Il2CppObject*)ArrayMarshal::PopFromTable(L, objIndex, klass);
+        }
+        if (IsGenericListOrDictionaryClass(klass))
+        {
+            return CastLuaTableManaged(L, objIndex, klass);
         }
         if (!il2cpp::vm::Class::IsAbstract(klass) && !il2cpp::vm::Class::IsInterface(klass) && !MetadataUtil::IsValueTypeClass(klass))
         {

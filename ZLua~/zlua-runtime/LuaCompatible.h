@@ -121,6 +121,15 @@ inline int zlua_lua_absindex(lua_State* L, int idx)
 #endif
 #endif
 
+inline size_t zlua_rawlen(lua_State* L, int idx)
+{
+#if ZLUA_USE_LUAJIT || (ZLUA_LUA_API_FAMILY < 502)
+    return lua_objlen(L, idx);
+#else
+    return lua_rawlen(L, idx);
+#endif
+}
+
 /*
  * Lua 5.3+: lua_getfield / lua_getglobal return the type of the pushed value.
  * 5.1/5.2/JIT: void (5.1 getglobal is a macro). Wrap so callers can compare to LUA_T*.

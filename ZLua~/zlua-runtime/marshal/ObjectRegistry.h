@@ -21,6 +21,7 @@
 #pragma once
 
 #include "../ZLuaCommon.h"
+#include "../utils/LuaException.h"
 #include "MarshalDefs.h"
 
 namespace zlua
@@ -35,11 +36,25 @@ class ObjectRegistry
     static void Push(lua_State* L, Il2CppObject* obj, Il2CppClass* viewKlass, int metatableRefIndex);
     static Il2CppObject* Pop(lua_State* L, int idx);
 
+    static inline ZLuaObjectUserData* TryGetUserData(lua_State* L, int idx)
+    {
+        if (ZLUA_UNLIKELY(lua_type(L, idx) != LUA_TUSERDATA))
+            return nullptr;
+        if (ZLUA_UNLIKELY(zlua_rawlen(L, idx) < sizeof(ZLuaObjectUserData)))
+            return nullptr;
+        ZLuaObjectUserData* ud = static_cast<ZLuaObjectUserData*>(lua_touserdata(L, idx));
+        if (ZLUA_UNLIKELY(ud == nullptr || !ud->header.IsByObj()))
+            return nullptr;
+        return ud;
+    }
+
     static inline Il2CppObject* PopThis(lua_State* L, int idx)
     {
-        ZLuaObjectUserData* ud = (ZLuaObjectUserData*)lua_touserdata(L, idx);
-        IL2CPP_ASSERT(ud != nullptr);
-        IL2CPP_ASSERT(ud->header.kind == UserDataKind::ByObj);
+        ZLuaObjectUserData* ud = TryGetUserData(L, idx);
+        if (ZLUA_UNLIKELY(ud == nullptr))
+            LuaException::Throw("zlua argument mismatch: expected C# object instance as self");
+        if (ZLUA_UNLIKELY(ud->obj == nullptr))
+            LuaException::Throw("zlua: object userdata has been released");
         return ud->obj;
     }
 

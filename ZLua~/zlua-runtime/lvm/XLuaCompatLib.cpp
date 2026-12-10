@@ -628,8 +628,8 @@ static int XLuaType(lua_State* L)
             lua_pushlstring(L, name.c_str(), name.size());
             return 1;
         }
-        ZLuaObjectUserData* ud = (ZLuaObjectUserData*)lua_touserdata(L, 1);
-        if (ud != nullptr && ud->header.kind == UserDataKind::ByObj && ud->obj != nullptr)
+        ZLuaObjectUserData* ud = ObjectRegistry::TryGetUserData(L, 1);
+        if (ud != nullptr && ud->obj != nullptr)
         {
             std::string name = MetadataUtil::GetLuaFullName(ud->obj->klass);
             lua_pushlstring(L, name.c_str(), name.size());

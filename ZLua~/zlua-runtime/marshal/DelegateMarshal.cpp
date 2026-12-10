@@ -107,7 +107,7 @@ static Il2CppDelegate* TryGetCachedDelegate(lua_State* L, int funcAbsIdx, Il2Cpp
     if (udMem == nullptr)
         return nullptr;
     ZLuaObjectUserData* objUd = static_cast<ZLuaObjectUserData*>(udMem);
-    if (ZLUA_UNLIKELY(objUd->header.kind != UserDataKind::ByObj || objUd->obj == nullptr))
+    if (ZLUA_UNLIKELY(!objUd->header.IsByObj() || objUd->obj == nullptr))
         return nullptr;
     weakRefObj = objUd->obj;
 #else

@@ -21,6 +21,7 @@
 #pragma once
 
 #include "MarshalDefs.h"
+#include "../utils/LuaException.h"
 
 #if ZLUA_FAST_METATABLE
 extern "C"
@@ -41,13 +42,13 @@ class StructMarshal
         IL2CPP_ASSERT(!klass->has_references && metatableRefIndex != LUA_NOREF);
 #if defined(ZLUA_FASTMT_V3)
         ByValUserDataHeader* header = static_cast<ByValUserDataHeader*>(zlua_fast_alloc_blittable(L, metatableRefIndex, sizeof(ByValUserDataHeader) + payloadSize));
-        header->header.kind = UserDataKind::ByVal;
+        header->header.Init(UserDataKind::ByVal);
         header->pooled = 0;
         header->klass = klass;
         std::memcpy(header->InlinePayload(), dataAddr, payloadSize);
 #else
         ByValUserDataHeader* header = static_cast<ByValUserDataHeader*>(LuaNewUserData(L, sizeof(ByValUserDataHeader) + payloadSize));
-        header->header.kind = UserDataKind::ByVal;
+        header->header.Init(UserDataKind::ByVal);
         header->pooled = 0;
         header->klass = klass;
         std::memcpy(header->InlinePayload(), dataAddr, payloadSize);
@@ -68,16 +69,21 @@ class StructMarshal
 
     static inline ByValUserDataHeader* GetByValHeader(lua_State* L, int index)
     {
+        if (ZLUA_UNLIKELY(lua_type(L, index) != LUA_TUSERDATA))
+            return nullptr;
+        if (ZLUA_UNLIKELY(zlua_rawlen(L, index) < sizeof(ByValUserDataHeader)))
+            return nullptr;
         UserDataHeader* header = (UserDataHeader*)lua_touserdata(L, index);
-        if (header == nullptr || header->kind != UserDataKind::ByVal)
+        if (header == nullptr || !header->IsByVal())
             return nullptr;
         return (ByValUserDataHeader*)header;
     }
 
     static inline ByValUserDataHeader* GetByValHeaderUnchecked(lua_State* L, int index)
     {
-        ByValUserDataHeader* header = (ByValUserDataHeader*)lua_touserdata(L, index);
-        IL2CPP_ASSERT(header->header.kind == UserDataKind::ByVal);
+        ByValUserDataHeader* header = GetByValHeader(L, index);
+        if (ZLUA_UNLIKELY(header == nullptr))
+            LuaException::Throw("zlua argument mismatch: expected C# struct value as self");
         return header;
     }
 };

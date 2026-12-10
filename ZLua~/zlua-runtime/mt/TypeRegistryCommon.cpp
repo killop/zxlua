@@ -125,9 +125,9 @@ static int ObjectInstanceEquals(lua_State* L)
         return 1;
     }
 
-    ZLuaObjectUserData* ud1 = (ZLuaObjectUserData*)lua_touserdata(L, 1);
-    ZLuaObjectUserData* ud2 = (ZLuaObjectUserData*)lua_touserdata(L, 2);
-    if (ud1 == nullptr || ud2 == nullptr || ud1->header.kind != UserDataKind::ByObj || ud2->header.kind != UserDataKind::ByObj)
+    ZLuaObjectUserData* ud1 = ObjectRegistry::TryGetUserData(L, 1);
+    ZLuaObjectUserData* ud2 = ObjectRegistry::TryGetUserData(L, 2);
+    if (ud1 == nullptr || ud2 == nullptr)
     {
         lua_pushboolean(L, 0);
         return 1;
@@ -152,9 +152,10 @@ static int ObjectInstanceEquals(lua_State* L)
     if (s_objectEqualsMethod != nullptr)
     {
         const MethodInfo* eqMethod = il2cpp::vm::Object::GetVirtualMethod(ud1->obj, s_objectEqualsMethod);
+        void* eqThis = MetadataUtil::IsValueTypeClass(eqMethod->klass) ? ZLuaObjectUnbox(ud1->obj) : (void*)ud1->obj;
         void* params[1] = { ud2->obj };
         Il2CppException* ex = nullptr;
-        Il2CppObject* res = il2cpp::vm::Runtime::Invoke(eqMethod, ud1->obj, params, &ex);
+        Il2CppObject* res = il2cpp::vm::Runtime::Invoke(eqMethod, eqThis, params, &ex);
         if (ex != nullptr)
             LuaException::Throw(ex);
         bool eq = res != nullptr && *reinterpret_cast<bool*>(ZLuaObjectUnbox(res));
@@ -178,8 +179,9 @@ Il2CppClass* TypeRegistryCommon::ResolveTypeArg(lua_State* L, int index)
 
     if (t == LUA_TTABLE)
     {
+        const int absIdx = lua_absindex(L, index);
         lua_pushstring(L, LuaConsts::Klass);
-        lua_rawget(L, index);
+        lua_rawget(L, absIdx);
         Il2CppClass* klass = (Il2CppClass*)lua_touserdata(L, -1);
         lua_pop(L, 1);
         return klass;
@@ -187,8 +189,8 @@ Il2CppClass* TypeRegistryCommon::ResolveTypeArg(lua_State* L, int index)
 
     if (t == LUA_TUSERDATA)
     {
-        ZLuaObjectUserData* ud = (ZLuaObjectUserData*)lua_touserdata(L, index);
-        if (ud != nullptr && ud->header.kind == UserDataKind::ByObj && ud->obj != nullptr &&
+        ZLuaObjectUserData* ud = ObjectRegistry::TryGetUserData(L, index);
+        if (ud != nullptr && ud->obj != nullptr &&
             il2cpp::vm::Object::IsInst(ud->obj, il2cpp_defaults.systemtype_class) != nullptr)
         {
             return il2cpp::vm::Class::FromSystemType(reinterpret_cast<Il2CppReflectionType*>(ud->obj));

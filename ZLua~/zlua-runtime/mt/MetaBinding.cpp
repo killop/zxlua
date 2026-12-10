@@ -756,10 +756,8 @@ struct GtapMethodCtx
 
 static bool TryPeekSystemTypeUserData(lua_State* L, int index, Il2CppClass** outKlass)
 {
-    if (lua_type(L, index) != LUA_TUSERDATA)
-        return false;
-    ZLuaObjectUserData* ud = (ZLuaObjectUserData*)lua_touserdata(L, index);
-    if (ud == nullptr || ud->header.kind != UserDataKind::ByObj || ud->obj == nullptr)
+    ZLuaObjectUserData* ud = ObjectRegistry::TryGetUserData(L, index);
+    if (ud == nullptr || ud->obj == nullptr)
         return false;
     if (il2cpp::vm::Object::IsInst(ud->obj, il2cpp_defaults.systemtype_class) == nullptr)
         return false;

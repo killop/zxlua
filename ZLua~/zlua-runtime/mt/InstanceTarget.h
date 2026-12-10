@@ -80,8 +80,7 @@ class InstanceTarget
 
     static inline void* ResolveByValFieldAddress(lua_State* L, int index, int32_t payloadRelativeOffset)
     {
-        ByValUserDataHeader* header = static_cast<ByValUserDataHeader*>(lua_touserdata(L, index));
-        IL2CPP_ASSERT(header != nullptr);
+        ByValUserDataHeader* header = StructMarshal::GetByValHeaderUnchecked(L, index);
         return header->Payload() + payloadRelativeOffset;
     }
 
