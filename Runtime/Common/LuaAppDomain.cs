@@ -84,6 +84,23 @@ namespace ZLua
             s_runtime?.ProcessPendingRefReleases();
         }
 
+        internal static IXLuaCompatRuntime GetXLuaCompatRuntime()
+        {
+            EnsureRuntime();
+            if (s_runtime is IXLuaCompatRuntime compat)
+            {
+                return compat;
+            }
+
+            throw new InvalidOperationException(
+                $"ZLua backend '{s_runtime.GetType().FullName}' does not implement IXLuaCompatRuntime.");
+        }
+
+        internal static void EnsureFramePump()
+        {
+            LuaFramePump.EnsureRegistered();
+        }
+
         /// <summary>
         /// Apply a scheduled <see cref="Reset"/> if any. Called from <see cref="LuaFramePump"/> at EndOfFrame.
         /// </summary>
@@ -109,7 +126,7 @@ namespace ZLua
                 return;
             }
 
-#if UNITY_EDITOR
+#if UNITY_EDITOR || ZLUA_FORCE_MONO
             const string hostTypeName = "ZLua.LuaMonoAppDomain, ZLua.Mono";
 #else
             const string hostTypeName = "ZLua.LuaIl2CppAppDomain, ZLua.Il2Cpp";

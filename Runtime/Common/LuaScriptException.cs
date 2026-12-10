@@ -22,7 +22,7 @@ using System;
 
 namespace ZLua
 {
-    public sealed class LuaScriptException : Exception
+    public class LuaScriptException : Exception
     {
         public LuaScriptException(string message)
             : base(message)
