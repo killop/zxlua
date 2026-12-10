@@ -117,21 +117,6 @@ namespace XLua
         public void Set<TKey, TValue>(TKey key, TValue value)
         {
             EnsureNotDisposed();
-            if (key == null)
-            {
-                throw new ArgumentNullException(nameof(key), "Lua table key cannot be null.");
-            }
-
-            if (key is double dk && double.IsNaN(dk))
-            {
-                throw new ArgumentException("Lua table key cannot be NaN.", nameof(key));
-            }
-
-            if (key is float fk && float.IsNaN(fk))
-            {
-                throw new ArgumentException("Lua table key cannot be NaN.", nameof(key));
-            }
-
             try
             {
                 if (key is string strKey)
@@ -149,13 +134,31 @@ namespace XLua
                         return;
                     }
                 }
-                else if (typeof(TKey) == typeof(int))
+                else
                 {
-                    Action<IXLuaCompatRuntime, int, int, TValue> fastSet = TypedAccess<TValue>.SetByInt;
-                    if (fastSet != null)
+                    if (key == null)
                     {
-                        fastSet(Runtime, luaReference, KeyHelper<TKey>.AsInt32(key), value);
-                        return;
+                        throw new ArgumentNullException(nameof(key), "Lua table key cannot be null.");
+                    }
+
+                    if (key is double dk && double.IsNaN(dk))
+                    {
+                        throw new ArgumentException("Lua table key cannot be NaN.", nameof(key));
+                    }
+
+                    if (key is float fk && float.IsNaN(fk))
+                    {
+                        throw new ArgumentException("Lua table key cannot be NaN.", nameof(key));
+                    }
+
+                    if (typeof(TKey) == typeof(int))
+                    {
+                        Action<IXLuaCompatRuntime, int, int, TValue> fastSet = TypedAccess<TValue>.SetByInt;
+                        if (fastSet != null)
+                        {
+                            fastSet(Runtime, luaReference, KeyHelper<TKey>.AsInt32(key), value);
+                            return;
+                        }
                     }
                 }
 

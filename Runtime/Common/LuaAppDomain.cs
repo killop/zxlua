@@ -47,11 +47,16 @@ namespace ZLua
     {
         private static ILuaRuntime s_runtime;
         private static Func<string, object> s_pendingResetLoader;
+        internal static long ActiveDomainId;
 
         public static void Initialize(Func<string, object> moduleLoader)
         {
             EnsureRuntime();
             s_runtime.Initialize(moduleLoader);
+            if (s_runtime is IXLuaCompatRuntime compat)
+            {
+                ActiveDomainId = compat.GetDomainId();
+            }
             LuaFramePump.EnsureRegistered();
         }
 
@@ -131,6 +136,10 @@ namespace ZLua
             Func<string, object> loader = s_pendingResetLoader;
             s_pendingResetLoader = null;
             s_runtime.Reset(loader);
+            if (s_runtime is IXLuaCompatRuntime compat)
+            {
+                ActiveDomainId = compat.GetDomainId();
+            }
             XLua.LuaEnv.OnDomainReset();
             LuaFramePump.EnsureRegistered();
         }

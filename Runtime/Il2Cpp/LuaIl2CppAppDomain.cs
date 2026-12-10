@@ -185,11 +185,13 @@ namespace ZLua
         public static void Initialize(Func<string, object> moduleLoader)
         {
             InitializeInternal(moduleLoader);
+            LuaAppDomain.ActiveDomainId = GetDomainIdInternal();
         }
 
         public static void Reset(Func<string, object> moduleLoader)
         {
             ResetInternal(moduleLoader);
+            LuaAppDomain.ActiveDomainId = GetDomainIdInternal();
         }
 
         private static Delegate GetFunction(Type delegateType, string luaModule, string luaMethodName)
@@ -249,13 +251,21 @@ namespace ZLua
 
             public long GetDomainId() => GetDomainIdInternal();
 
-            public void EnsureInitialized(Func<string, object> moduleLoader) => EnsureInitializedInternal(moduleLoader);
+            public void EnsureInitialized(Func<string, object> moduleLoader)
+            {
+                EnsureInitializedInternal(moduleLoader);
+                LuaAppDomain.ActiveDomainId = GetDomainIdInternal();
+            }
 
             public Func<string, object> GetModuleLoader() => GetModuleLoaderInternal();
 
             public void SetModuleLoader(Func<string, object> moduleLoader) => SetModuleLoaderInternal(moduleLoader);
 
-            public void ShutdownForXLua() => ShutdownForXLuaInternal();
+            public void ShutdownForXLua()
+            {
+                LuaAppDomain.ActiveDomainId = 0;
+                ShutdownForXLuaInternal();
+            }
 
             public object[] DoString(byte[] chunk, string chunkName, int envTableRef) => DoStringInternal(chunk, chunkName, envTableRef);
 

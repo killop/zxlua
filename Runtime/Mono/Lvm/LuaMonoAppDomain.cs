@@ -71,6 +71,7 @@ namespace ZLua
         private static void CreateEnv(Func<string, object> moduleLoader)
         {
             _luaEnv = new LuaEnv();
+            LuaAppDomain.ActiveDomainId = _luaEnv.DomainId;
             _luaEnv.SetModuleLoader(moduleLoader);
             _luaEnv.LoadBuiltinGlobals();
 #if UNITY_EDITOR
@@ -91,6 +92,7 @@ namespace ZLua
 
         private static void ShutdownState()
         {
+            LuaAppDomain.ActiveDomainId = 0;
             if (_luaEnv == null)
             {
                 return;

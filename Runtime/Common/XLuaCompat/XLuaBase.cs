@@ -1,6 +1,7 @@
 // xLua LuaBase & LuaUserData compatibility classes backed by ZLua.
 
 using System;
+using System.Runtime.CompilerServices;
 using ZLua;
 
 namespace XLua
@@ -26,6 +27,10 @@ namespace XLua
             luaEnv = luaenv;
             _runtime = luaenv != null ? luaenv.Runtime : LuaAppDomain.GetXLuaCompatRuntime();
             _domainId = luaenv != null ? luaenv.DomainId : (_runtime != null ? _runtime.GetDomainId() : 0);
+            if (_domainId != 0 && LuaAppDomain.ActiveDomainId != _domainId)
+            {
+                LuaAppDomain.ActiveDomainId = _domainId;
+            }
             _cachedHashCode = (luaReference > 0 && _runtime != null && _runtime.IsInitialized)
                 ? _runtime.RefHashCode(luaReference)
                 : luaReference;
@@ -56,17 +61,35 @@ namespace XLua
             }
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         protected void EnsureNotDisposed()
+        {
+            if (disposed || (_domainId != 0 && _domainId != LuaAppDomain.ActiveDomainId))
+            {
+                ThrowDisposed();
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private void ThrowDisposed()
         {
             if (disposed)
             {
                 throw new ObjectDisposedException(GetType().Name);
             }
 
-            if (_domainId != 0 && _runtime != null && _runtime.GetDomainId() != _domainId)
+            // Confirm against runtime in case domain was initialized/reset outside LuaAppDomain facade.
+            if (_runtime != null)
             {
-                throw new ObjectDisposedException(GetType().Name, "Associated LuaEnv has been disposed or reset.");
+                long current = _runtime.GetDomainId();
+                LuaAppDomain.ActiveDomainId = current;
+                if (current == _domainId)
+                {
+                    return;
+                }
             }
+
+            throw new ObjectDisposedException(GetType().Name, "Associated LuaEnv has been disposed or reset.");
         }
 
         internal int GetValidatedLuaReference()

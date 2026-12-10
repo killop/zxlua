@@ -12,7 +12,13 @@ namespace XLua
     {
         private static readonly Delegate s_unavailableDelegate = new Action(() => { });
 
+        private static class ExactTypeCache<T>
+        {
+            public static readonly Type Type = typeof(T);
+        }
+
         private Delegate _cachedDelegate;
+        private Type _cachedDelegateType;
         private Dictionary<Type, Delegate> _extraDelegates;
 
         public LuaFunction(int reference, LuaEnv luaenv)
@@ -23,6 +29,7 @@ namespace XLua
         public override void Dispose(bool disposeManagedResources)
         {
             _cachedDelegate = null;
+            _cachedDelegateType = null;
             _extraDelegates = null;
             base.Dispose(disposeManagedResources);
         }
@@ -49,12 +56,11 @@ namespace XLua
         public void Action<T>(T a)
         {
             EnsureNotDisposed();
-            Delegate cachedDel = _cachedDelegate;
-            if (cachedDel != null && cachedDel.GetType() == typeof(Action<T>))
+            if (ReferenceEquals(_cachedDelegateType, ExactTypeCache<Action<T>>.Type))
             {
                 try
                 {
-                    ((Action<T>)cachedDel)(a);
+                    ((Action<T>)_cachedDelegate)(a);
                     return;
                 }
                 catch (LuaScriptException ex)
@@ -81,12 +87,11 @@ namespace XLua
         public void Action<T1, T2>(T1 a1, T2 a2)
         {
             EnsureNotDisposed();
-            Delegate cachedDel = _cachedDelegate;
-            if (cachedDel != null && cachedDel.GetType() == typeof(Action<T1, T2>))
+            if (ReferenceEquals(_cachedDelegateType, ExactTypeCache<Action<T1, T2>>.Type))
             {
                 try
                 {
-                    ((Action<T1, T2>)cachedDel)(a1, a2);
+                    ((Action<T1, T2>)_cachedDelegate)(a1, a2);
                     return;
                 }
                 catch (LuaScriptException ex)
@@ -115,12 +120,11 @@ namespace XLua
         public void Action<T1, T2, T3>(T1 a1, T2 a2, T3 a3)
         {
             EnsureNotDisposed();
-            Delegate cachedDel = _cachedDelegate;
-            if (cachedDel != null && cachedDel.GetType() == typeof(Action<T1, T2, T3>))
+            if (ReferenceEquals(_cachedDelegateType, ExactTypeCache<Action<T1, T2, T3>>.Type))
             {
                 try
                 {
-                    ((Action<T1, T2, T3>)cachedDel)(a1, a2, a3);
+                    ((Action<T1, T2, T3>)_cachedDelegate)(a1, a2, a3);
                     return;
                 }
                 catch (LuaScriptException ex)
@@ -150,12 +154,11 @@ namespace XLua
         public void Action<T1, T2, T3, T4>(T1 a1, T2 a2, T3 a3, T4 a4)
         {
             EnsureNotDisposed();
-            Delegate cachedDel = _cachedDelegate;
-            if (cachedDel != null && cachedDel.GetType() == typeof(Action<T1, T2, T3, T4>))
+            if (ReferenceEquals(_cachedDelegateType, ExactTypeCache<Action<T1, T2, T3, T4>>.Type))
             {
                 try
                 {
-                    ((Action<T1, T2, T3, T4>)cachedDel)(a1, a2, a3, a4);
+                    ((Action<T1, T2, T3, T4>)_cachedDelegate)(a1, a2, a3, a4);
                     return;
                 }
                 catch (LuaScriptException ex)
@@ -186,12 +189,11 @@ namespace XLua
         public TResult Func<TResult>()
         {
             EnsureNotDisposed();
-            Delegate cachedDel = _cachedDelegate;
-            if (cachedDel != null && cachedDel.GetType() == typeof(Func<TResult>))
+            if (ReferenceEquals(_cachedDelegateType, ExactTypeCache<Func<TResult>>.Type))
             {
                 try
                 {
-                    return ((Func<TResult>)cachedDel)();
+                    return ((Func<TResult>)_cachedDelegate)();
                 }
                 catch (LuaScriptException ex)
                 {
@@ -218,12 +220,11 @@ namespace XLua
         public TResult Func<T, TResult>(T a)
         {
             EnsureNotDisposed();
-            Delegate cachedDel = _cachedDelegate;
-            if (cachedDel != null && cachedDel.GetType() == typeof(Func<T, TResult>))
+            if (ReferenceEquals(_cachedDelegateType, ExactTypeCache<Func<T, TResult>>.Type))
             {
                 try
                 {
-                    return ((Func<T, TResult>)cachedDel)(a);
+                    return ((Func<T, TResult>)_cachedDelegate)(a);
                 }
                 catch (LuaScriptException ex)
                 {
@@ -251,12 +252,11 @@ namespace XLua
         public TResult Func<T1, T2, TResult>(T1 a1, T2 a2)
         {
             EnsureNotDisposed();
-            Delegate cachedDel = _cachedDelegate;
-            if (cachedDel != null && cachedDel.GetType() == typeof(Func<T1, T2, TResult>))
+            if (ReferenceEquals(_cachedDelegateType, ExactTypeCache<Func<T1, T2, TResult>>.Type))
             {
                 try
                 {
-                    return ((Func<T1, T2, TResult>)cachedDel)(a1, a2);
+                    return ((Func<T1, T2, TResult>)_cachedDelegate)(a1, a2);
                 }
                 catch (LuaScriptException ex)
                 {
@@ -285,12 +285,11 @@ namespace XLua
         public TResult Func<T1, T2, T3, TResult>(T1 a1, T2 a2, T3 a3)
         {
             EnsureNotDisposed();
-            Delegate cachedDel = _cachedDelegate;
-            if (cachedDel != null && cachedDel.GetType() == typeof(Func<T1, T2, T3, TResult>))
+            if (ReferenceEquals(_cachedDelegateType, ExactTypeCache<Func<T1, T2, T3, TResult>>.Type))
             {
                 try
                 {
-                    return ((Func<T1, T2, T3, TResult>)cachedDel)(a1, a2, a3);
+                    return ((Func<T1, T2, T3, TResult>)_cachedDelegate)(a1, a2, a3);
                 }
                 catch (LuaScriptException ex)
                 {
@@ -356,6 +355,7 @@ namespace XLua
             }
 
             _cachedDelegate = null;
+            _cachedDelegateType = null;
             _extraDelegates = null;
             try
             {
@@ -383,10 +383,9 @@ namespace XLua
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private bool TryGetOrCreateDelegate<TDelegate>(out TDelegate del) where TDelegate : Delegate
         {
-            Delegate cached = _cachedDelegate;
-            if (cached != null && cached.GetType() == typeof(TDelegate))
+            if (ReferenceEquals(_cachedDelegateType, ExactTypeCache<TDelegate>.Type))
             {
-                del = (TDelegate)cached;
+                del = (TDelegate)_cachedDelegate;
                 return true;
             }
 
@@ -433,6 +432,7 @@ namespace XLua
             if (_cachedDelegate == null)
             {
                 _cachedDelegate = created;
+                _cachedDelegateType = ExactTypeCache<TDelegate>.Type;
             }
             else
             {
