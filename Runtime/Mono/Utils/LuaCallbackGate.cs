@@ -68,7 +68,7 @@ namespace ZLua.Utils
         {
             get
             {
-#if ZLUA_USE_LUAJIT || ZLUA_LUA_5_1
+#if ZLUA_USE_LUAJIT || ZLUA_LUAJIT_2_0 || ZLUA_LUAJIT_2_1 || ZLUA_LUA_5_1
                 return LuaConsts.LuaGlobalsIndex;
 #else
                 return LuaConsts.LuaRegistryIndex;

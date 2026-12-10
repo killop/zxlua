@@ -18,11 +18,17 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
 
-#if ZLUA_USE_LUAJIT || ZLUA_LUA_5_1
+#if ZLUA_USE_LUAJIT || ZLUA_LUAJIT_2_0 || ZLUA_LUAJIT_2_1 || ZLUA_LUA_5_1
 #define ZLUA_MONO_LUA51_API
 #endif
-#if ZLUA_USE_LUAJIT || ZLUA_LUA_5_1 || ZLUA_LUA_5_2
+#if ZLUA_USE_LUAJIT || ZLUA_LUAJIT_2_0 || ZLUA_LUAJIT_2_1 || ZLUA_LUA_5_1 || ZLUA_LUA_5_2
 #define ZLUA_MONO_LUA_PRE53
+#endif
+#if ZLUA_LUA_5_5 || (!ZLUA_USE_LUAJIT && !ZLUA_LUAJIT_2_0 && !ZLUA_LUAJIT_2_1 && !ZLUA_LUA_5_4 && !ZLUA_LUA_5_3 && !ZLUA_LUA_5_2 && !ZLUA_LUA_5_1)
+#define ZLUA_MONO_LUA55
+#endif
+#if ZLUA_LUA_5_4 || ZLUA_MONO_LUA55
+#define ZLUA_MONO_LUA54_OR_NEWER
 #endif
 
 using System;
@@ -55,7 +61,7 @@ namespace ZLua
         [DllImport(LUA_DLL, CallingConvention = CALLING_CONVENTION)]
         public static extern IntPtr luaL_newstate();
 
-#if ZLUA_LUA_5_5
+#if ZLUA_MONO_LUA55
         // Lua 5.5: luaL_openlibs is a C macro → luaL_openselectedlibs(L, ~0, 0); no DLL export.
         [DllImport(LUA_DLL, CallingConvention = CALLING_CONVENTION)]
         public static extern void luaL_openselectedlibs(IntPtr luaState, int load, int preload);
@@ -322,7 +328,7 @@ namespace ZLua
         public static extern void lua_createtable(IntPtr luaState, int nArray, int nRecord);
 
         // Lua 5.4+: lua_newuserdatauv. 5.3 / 5.1 / LuaJIT: lua_newuserdata (nUv ignored).
-#if ZLUA_LUA_5_4 || ZLUA_LUA_5_5
+#if ZLUA_MONO_LUA54_OR_NEWER
         [DllImport(LUA_DLL, CallingConvention = CALLING_CONVENTION)]
         public static extern IntPtr lua_newuserdatauv(IntPtr luaState, UIntPtr size, int nUv);
 #else

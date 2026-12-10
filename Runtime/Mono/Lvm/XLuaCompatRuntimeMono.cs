@@ -1063,7 +1063,7 @@ namespace ZLua.Lvm
         {
             int absFunc = LuaDll.lua_absindex(L, funcIdx);
             LuaDll.lua_rawgeti(L, LuaConsts.LuaRegistryIndex, envTableRef);
-#if ZLUA_LUA_5_1 || ZLUA_USE_LUAJIT
+#if ZLUA_LUA_5_1 || ZLUA_USE_LUAJIT || ZLUA_LUAJIT_2_0 || ZLUA_LUAJIT_2_1
             LuaDll.lua_setfenv(L, absFunc);
 #else
             // Lua 5.2+: first upvalue of a loaded chunk is _ENV; for general closures find _ENV.

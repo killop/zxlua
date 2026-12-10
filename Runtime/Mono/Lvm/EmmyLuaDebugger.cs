@@ -53,7 +53,7 @@ namespace ZLua.Lvm
 #elif ZLUA_LUA_5_1
                 return "lua51";
 #else
-                return "lua53";
+                return "lua55";
 #endif
             }
         }
