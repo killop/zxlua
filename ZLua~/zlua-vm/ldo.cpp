@@ -142,6 +142,17 @@ int luaD_rawrunprotected (lua_State *L, Pfunc f, void *ud) {
   lj.status = LUA_OK;
   lj.previous = L->errorJmp;  /* chain new error handler */
   L->errorJmp = &lj;
+#if defined(__cplusplus) && !defined(LUA_USE_LONGJMP) && !defined(__EMSCRIPTEN__)
+  /* RAII unwind guard: restore L->errorJmp and L->nCcalls even when a foreign
+  ** C++ exception (Il2CppExceptionWrapper / std::bad_alloc) propagates out. */
+  struct RawRunGuard {
+    lua_State *L_;
+    struct lua_longjmp *prev_;
+    unsigned short oldC_;
+    ~RawRunGuard () { L_->errorJmp = prev_; L_->nCcalls = oldC_; }
+  } guard = { L, lj.previous, oldnCcalls };
+  (void)guard;
+#endif
   LUAI_TRY(L, &lj,
     (*f)(L, ud);
   );
@@ -504,10 +515,27 @@ static void stackerror (lua_State *L) {
 ** function position.
 */
 void luaD_call (lua_State *L, StkId func, int nResults) {
+#if defined(ZLUA_VM) && ZLUA_FAST_METATABLE && ZLUA_VM_NATIVE_JIT
+  /* Any C#->Lua re-entry during an active JIT loop bumps zlua_ic_epoch so the
+  ** JIT post-call check immediately deopts with freshly reloaded state. */
+  if (G(L)->zlua_in_jit_loop > 0) {
+    if (++G(L)->zlua_ic_epoch == 0) G(L)->zlua_ic_epoch = 1;
+  }
+#endif
   if (++L->nCcalls >= LUAI_MAXCCALLS)
     stackerror(L);
+#if defined(__cplusplus) && !defined(LUA_USE_LONGJMP) && !defined(__EMSCRIPTEN__)
+  struct CallDepthGuard {
+    lua_State *L_;
+    bool active_;
+    ~CallDepthGuard () { if (active_) L_->nCcalls--; }
+  } depthGuard = { L, true };
+#endif
   if (!luaD_precall(L, func, nResults))  /* is a Lua function? */
     luaV_execute(L);  /* call it */
+#if defined(__cplusplus) && !defined(LUA_USE_LONGJMP) && !defined(__EMSCRIPTEN__)
+  depthGuard.active_ = false;
+#endif
   L->nCcalls--;
 }
 
@@ -517,7 +545,17 @@ void luaD_call (lua_State *L, StkId func, int nResults) {
 */
 void luaD_callnoyield (lua_State *L, StkId func, int nResults) {
   L->nny++;
+#if defined(__cplusplus) && !defined(LUA_USE_LONGJMP) && !defined(__EMSCRIPTEN__)
+  struct NnyGuard {
+    lua_State *L_;
+    bool active_;
+    ~NnyGuard () { if (active_) L_->nny--; }
+  } nnyGuard = { L, true };
+#endif
   luaD_call(L, func, nResults);
+#if defined(__cplusplus) && !defined(LUA_USE_LONGJMP) && !defined(__EMSCRIPTEN__)
+  nnyGuard.active_ = false;
+#endif
   L->nny--;
 }
 
@@ -671,6 +709,14 @@ LUA_API int lua_resume (lua_State *L, lua_State *from, int nargs) {
     return resume_error(L, "C stack overflow", nargs);
   luai_userstateresume(L, nargs);
   L->nny = 0;  /* allow yields */
+#if defined(__cplusplus) && !defined(LUA_USE_LONGJMP) && !defined(__EMSCRIPTEN__)
+  struct ResumeGuard {
+    lua_State *L_;
+    unsigned short oldnny_;
+    bool active_;
+    ~ResumeGuard () { if (active_) { L_->nny = oldnny_; L_->nCcalls--; } }
+  } resumeGuard = { L, oldnny, true };
+#endif
   api_checknelems(L, (L->status == LUA_OK) ? nargs + 1 : nargs);
   status = luaD_rawrunprotected(L, resume, &nargs);
   if (status == -1)  /* error calling 'lua_resume'? */
@@ -687,6 +733,9 @@ LUA_API int lua_resume (lua_State *L, lua_State *from, int nargs) {
     }
     else lua_assert(status == L->status);  /* normal end or yield */
   }
+#if defined(__cplusplus) && !defined(LUA_USE_LONGJMP) && !defined(__EMSCRIPTEN__)
+  resumeGuard.active_ = false;
+#endif
   L->nny = oldnny;  /* restore 'nny' */
   L->nCcalls--;
   lua_assert(L->nCcalls == ((from) ? from->nCcalls : 0));
@@ -737,7 +786,32 @@ int luaD_pcall (lua_State *L, Pfunc func, void *u,
   unsigned short old_nny = L->nny;
   ptrdiff_t old_errfunc = L->errfunc;
   L->errfunc = ef;
+#if defined(__cplusplus) && !defined(LUA_USE_LONGJMP) && !defined(__EMSCRIPTEN__)
+  struct PCallGuard {
+    lua_State *L_;
+    CallInfo *old_ci_;
+    lu_byte old_allowhooks_;
+    unsigned short old_nny_;
+    ptrdiff_t old_errfunc_;
+    ptrdiff_t old_top_;
+    bool active_;
+    ~PCallGuard () {
+      if (active_) {
+        StkId ot = restorestack(L_, old_top_);
+        luaF_close(L_, ot);
+        L_->top = ot;
+        L_->ci = old_ci_;
+        L_->allowhook = old_allowhooks_;
+        L_->nny = old_nny_;
+        L_->errfunc = old_errfunc_;
+      }
+    }
+  } pcallGuard = { L, old_ci, old_allowhooks, old_nny, old_errfunc, old_top, true };
+#endif
   status = luaD_rawrunprotected(L, func, u);
+#if defined(__cplusplus) && !defined(LUA_USE_LONGJMP) && !defined(__EMSCRIPTEN__)
+  pcallGuard.active_ = false;
+#endif
   if (status != LUA_OK) {  /* an error occurred? */
     StkId oldtop = restorestack(L, old_top);
     luaF_close(L, oldtop);  /* close possible pending closures */
@@ -801,7 +875,26 @@ int luaD_protectedparser (lua_State *L, ZIO *z, const char *name,
   p.dyd.gt.arr = NULL; p.dyd.gt.size = 0;
   p.dyd.label.arr = NULL; p.dyd.label.size = 0;
   luaZ_initbuffer(L, &p.buff);
+#if defined(__cplusplus) && !defined(LUA_USE_LONGJMP) && !defined(__EMSCRIPTEN__)
+  struct ParserGuard {
+    lua_State *L_;
+    struct SParser *p_;
+    bool active_;
+    ~ParserGuard () {
+      if (active_) {
+        luaZ_freebuffer(L_, &p_->buff);
+        luaM_freearray(L_, p_->dyd.actvar.arr, p_->dyd.actvar.size);
+        luaM_freearray(L_, p_->dyd.gt.arr, p_->dyd.gt.size);
+        luaM_freearray(L_, p_->dyd.label.arr, p_->dyd.label.size);
+        L_->nny--;
+      }
+    }
+  } parserGuard = { L, &p, true };
+#endif
   status = luaD_pcall(L, f_parser, &p, savestack(L, L->top), L->errfunc);
+#if defined(__cplusplus) && !defined(LUA_USE_LONGJMP) && !defined(__EMSCRIPTEN__)
+  parserGuard.active_ = false;
+#endif
   luaZ_freebuffer(L, &p.buff);
   luaM_freearray(L, p.dyd.actvar.arr, p.dyd.actvar.size);
   luaM_freearray(L, p.dyd.gt.arr, p.dyd.gt.size);

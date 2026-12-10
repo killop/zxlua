@@ -140,7 +140,11 @@ static time_t l_checktime (lua_State *L, int arg) {
 
 static int os_execute (lua_State *L) {
   const char *cmd = luaL_optstring(L, 1, NULL);
+#if defined(LUA_USE_IOS) || defined(__SWITCH__) || defined(__ORBIS__) || defined(__PROSPERO__) || defined(_GAMING_XBOX) || defined(_XBOX_ONE)
+  int stat = (cmd == NULL) ? 0 : -1;
+#else
   int stat = system(cmd);
+#endif
   if (cmd != NULL)
     return luaL_execresult(L, stat);
   else {

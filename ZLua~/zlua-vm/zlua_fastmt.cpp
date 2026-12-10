@@ -93,6 +93,21 @@ LUA_API unsigned int zlua_vtype_get_flags (lua_State *L, int fullTt) {
   return G(L)->zlua_vtypes[id].flags;
 }
 
+LUA_API void zlua_vtype_clear_flags_for_mt (lua_State *L, int mtIndex, unsigned int clearMask) {
+  TValue *o = zlua_index2value(L, mtIndex);
+  if (!ttistable(o))
+    return;
+  Table *targetMt = hvalue(o);
+  global_State *g = G(L);
+  uint16_t i;
+  for (i = 1; i < g->zlua_vtype_count; ++i) {
+    if (g->zlua_vtypes[i].mt == targetMt) {
+      g->zlua_vtypes[i].flags &= (uint8_t)(~clearMask);
+    }
+  }
+  zlua_ic_invalidate_all(L);
+}
+
 LUA_API void zlua_push_zvec3 (lua_State *L, int fullTt, float x, float y, float z) {
   lua_lock(L);
   luaD_checkstack(L, 1);
@@ -239,6 +254,11 @@ LUA_API void zlua_mt_unseal (lua_State *L, int mtIndex) {
 
 #define zlua_next_ci(L) ((L)->ci = ((L)->ci->next ? (L)->ci->next : luaE_extendCI(L)))
 
+static int zlua_fast_frame_sentinel (lua_State *L) {
+  (void)L;
+  return 0;
+}
+
 LUA_API void zlua_fast_enter_frame (lua_State *L, ZLuaFastFrame *frame) {
   CallInfo *ci;
   StkId frameFunc;
@@ -246,7 +266,7 @@ LUA_API void zlua_fast_enter_frame (lua_State *L, ZLuaFastFrame *frame) {
   frame->origTopOff = savestack(L, L->top);
   luaD_checkstack(L, LUA_MINSTACK + 2);
   frameFunc = L->top;
-  setnilvalue(frameFunc);
+  setfvalue(frameFunc, zlua_fast_frame_sentinel);
   L->top = frameFunc + 1;
   ci = zlua_next_ci(L);
   ci->nresults = 0;
@@ -498,13 +518,18 @@ LUA_API void *zlua_fast_intern_shortstr (lua_State *L, const char *key, size_t l
   const TValue *rtv = luaH_getint(reg, rootTblRef);
   if (!ttistable(rtv))
     return NULL;
-  TString *ts = luaS_newlstr(L, key, len);
   Table *rootTbl = hvalue(rtv);
-  TValue v;
-  setsvalue(L, &v, ts);
-  luaH_setint(L, rootTbl, slotIdx, &v);
-  luaC_barrierback(L, rootTbl, &v);
-  luaC_checkGC(L);
+  /* Anchor ts on Lua stack across luaH_setint so emergency GC cannot sweep it,
+  ** and do NOT run luaC_checkGC here (re-entrant __gc could evict rootTbl[slotIdx]
+  ** before caller commits s_tblKeyLuaStrs[slot]). */
+  luaD_checkstack(L, 1);
+  TString *ts = luaS_newlstr(L, key, len);
+  StkId anchor = L->top;
+  setsvalue2s(L, anchor, ts);
+  L->top = anchor + 1;
+  luaH_setint(L, rootTbl, slotIdx, anchor);
+  luaC_barrierback(L, rootTbl, anchor);
+  L->top--;
   return ts;
 }
 
@@ -664,7 +689,7 @@ LUA_API int zlua_fast_pcall_prim (lua_State *L, int errRef, int funcRef,
     if (ttisLclosure(fnv)) {
       Proto *p = clLvalue(fnv)->p;
       uint8_t csig = p->zlua_jit_c_sig;
-      if (csig == ZLUA_JIT_CSIG_NONE && p->zlua_jit_state == ZLUA_JIT_STATE_NONE) {
+      if (csig == ZLUA_JIT_CSIG_NONE) {
         if (++p->zlua_hot_count >= ZLUA_JIT_HOT_THRESHOLD) {
           zlua_jit_try_compile_direct_c(L, p);
           csig = p->zlua_jit_c_sig;
@@ -705,9 +730,10 @@ LUA_API int zlua_fast_pcall_prim (lua_State *L, int errRef, int funcRef,
 #endif
   if (L->stack_last - base <= needed) {
     if (!lua_checkstack(L, needed)) {
-      /* EXTRA_STACK guarantees >= 2 slots for ThrowPCallErrorAndPop(L, 2). */
+      /* EXTRA_STACK guarantees >= 2 slots for ThrowPCallErrorAndPop(L, 2);
+      ** reuse pre-allocated memerrmsg to avoid unprotected allocation on OOM. */
       setnilvalue(L->top);
-      setsvalue2s(L, L->top + 1, luaS_newliteral(L, "zlua: Lua stack overflow"));
+      setsvalue2s(L, L->top + 1, G(L)->memerrmsg);
       L->top += 2;
       return LUA_ERRMEM;
     }
@@ -1009,6 +1035,12 @@ LUA_API void zlua_vm_call_setter (lua_State *L, const TValue *f,
   TValue fCopy = *f;
   TValue objCopy = *obj;
   TValue valCopy = *val;
+#if defined(ZLUA_VM) && ZLUA_VM_INLINE_VEC
+  int objIsZvec = ttis_zvec(&objCopy);
+  int objOnStack = (obj >= L->stack && obj < L->stack_last);
+  ptrdiff_t objOff = objOnStack ? savestack(L, cast(StkId, obj)) : 0;
+  int origZvecTt = objIsZvec ? rttype(&objCopy) : 0;
+#endif
   const CClosure *cl = clCvalue(&fCopy);
   const void *ctx = (cl->nupvalues >= 1 && ttislightuserdata(&cl->upvalue[0]))
                         ? pvalue(&cl->upvalue[0]) : NULL;
@@ -1028,6 +1060,7 @@ LUA_API void zlua_vm_call_setter (lua_State *L, const TValue *f,
   }
   {
     StkId func = L->top;
+    ptrdiff_t funcOff = savestack(L, func);
     setobj2s(L, func, &fCopy);
     setobj2s(L, func + 1, &objCopy);
     setobj2s(L, func + 2, &valCopy);
@@ -1036,23 +1069,54 @@ LUA_API void zlua_vm_call_setter (lua_State *L, const TValue *f,
       luaD_call(L, func, 0);
     else
       luaD_callnoyield(L, func, 0);
+#if defined(ZLUA_VM) && ZLUA_VM_INLINE_VEC
+    if (objIsZvec && objOnStack && g_zlua_rt_layout.initialized) {
+      StkId boxedSlot = restorestack(L, funcOff) + 1;
+      uint16_t vid = (uint16_t)(((unsigned int)origZvecTt) >> 8);
+      if (vid > 0 && vid < G(L)->zlua_vtype_count &&
+          ttisfulluserdata(boxedSlot) &&
+          uvalue(boxedSlot)->metatable == G(L)->zlua_vtypes[vid].mt) {
+        int dims = G(L)->zlua_vtypes[vid].dims;
+        if (uvalue(boxedSlot)->len >= g_zlua_rt_layout.byValPayloadOffset + (size_t)dims * sizeof(float)) {
+          const char *pay = (const char *)getudatamem(uvalue(boxedSlot)) + g_zlua_rt_layout.byValPayloadOffset;
+          float fv[3] = { 0.0f, 0.0f, 0.0f };
+          memcpy(fv, pay, (size_t)dims * sizeof(float));
+          StkId origSlot = restorestack(L, objOff);
+          if (dims == 3) { setzvec3value(origSlot, origZvecTt, fv[0], fv[1], fv[2]); }
+          else { setzvec2value(origSlot, origZvecTt, fv[0], fv[1]); }
+        }
+      }
+    }
+#else
+    (void)funcOff;
+#endif
   }
 }
 
 LUA_API void zlua_vm_call_indexer_get (lua_State *L, const TValue *f,
                                        const TValue *obj, const TValue *key, StkId res) {
   ptrdiff_t result = savestack(L, res);
-  TValue fCopy = *f;
-  TValue objCopy = *obj;
-  TValue keyCopy = *key;
-  if (ttisCclosure(&fCopy)) {
-    const CClosure *cl = clCvalue(&fCopy);
+  if (ttisCclosure(f)) {
+    const CClosure *cl = clCvalue(f);
     if (cl->f == zlua_fast_call_instance && cl->nupvalues >= 3 && ttislightuserdata(&cl->upvalue[2])) {
       ZLuaFastCallResult callRes;
       ZLuaFastFrame frame;
+      const void *mctx = pvalue(&cl->upvalue[2]);
+      /* Root f, obj, key on Lua stack across C# execution & possible GC. */
+      TValue fTmp = *f, objTmp = *obj, keyTmp = *key;
       zlua_fast_enter_frame(L, &frame);
+      StkId pinned = L->top;
+      ptrdiff_t pinnedOff = savestack(L, pinned);
+      setobj2s(L, pinned + 0, &fTmp);
+      setobj2s(L, pinned + 1, &objTmp);
+      setobj2s(L, pinned + 2, &keyTmp);
+      L->top = pinned + 3;
       callRes.status = 0;
-      zlua_fast_invoke_indexer_get(L, pvalue(&cl->upvalue[2]), &objCopy, &keyCopy, &callRes);
+      zlua_fast_invoke_indexer_get(L, mctx, pinned + 1, pinned + 2, &callRes);
+      pinned = restorestack(L, pinnedOff);
+      fTmp = *(pinned + 0);
+      objTmp = *(pinned + 1);
+      keyTmp = *(pinned + 2);
       zlua_fast_leave_frame(L, &frame);
       if (callRes.status != 0) {
         if (callRes.retTag == 1) { res = restorestack(L, result); setivalue(res, callRes.u.i); return; }
@@ -1069,9 +1133,26 @@ LUA_API void zlua_vm_call_indexer_get (lua_State *L, const TValue *f,
           return;
         }
       }
+      {
+        StkId func = L->top;
+        setobj2s(L, func, &fTmp);
+        setobj2s(L, func + 1, &objTmp);
+        setobj2s(L, func + 2, &keyTmp);
+        L->top += 3;
+        if (isLua(L->ci))
+          luaD_call(L, func, 1);
+        else
+          luaD_callnoyield(L, func, 1);
+        res = restorestack(L, result);
+        setobjs2s(L, res, --L->top);
+        return;
+      }
     }
   }
   {
+    TValue fCopy = *f;
+    TValue objCopy = *obj;
+    TValue keyCopy = *key;
     StkId func = L->top;
     setobj2s(L, func, &fCopy);
     setobj2s(L, func + 1, &objCopy);
@@ -1088,6 +1169,12 @@ LUA_API void zlua_vm_call_indexer_get (lua_State *L, const TValue *f,
 
 LUA_API void zlua_vm_call_indexer_set (lua_State *L, const TValue *f,
                                        const TValue *obj, const TValue *key, StkId val) {
+#if defined(ZLUA_VM) && ZLUA_VM_INLINE_VEC
+  int objIsZvec = ttis_zvec(obj);
+  int objOnStack = (obj >= L->stack && obj < L->stack_last);
+  ptrdiff_t objOff = objOnStack ? savestack(L, cast(StkId, obj)) : 0;
+  int origZvecTt = objIsZvec ? rttype(obj) : 0;
+#endif
   TValue fCopy = *f;
   TValue objCopy = *obj;
   TValue keyCopy = *key;
@@ -1097,8 +1184,22 @@ LUA_API void zlua_vm_call_indexer_set (lua_State *L, const TValue *f,
     if (cl->f == zlua_fast_call_instance && cl->nupvalues >= 3 && ttislightuserdata(&cl->upvalue[2])) {
       ZLuaFastFrame frame;
       int handled;
+      const void *mctx = pvalue(&cl->upvalue[2]);
+      /* Root f, obj, key, val on Lua stack across C# execution & possible GC. */
       zlua_fast_enter_frame(L, &frame);
-      handled = zlua_fast_invoke_indexer_set(L, pvalue(&cl->upvalue[2]), &objCopy, &keyCopy, &valCopy);
+      StkId pinned = L->top;
+      ptrdiff_t pinnedOff = savestack(L, pinned);
+      setobj2s(L, pinned + 0, &fCopy);
+      setobj2s(L, pinned + 1, &objCopy);
+      setobj2s(L, pinned + 2, &keyCopy);
+      setobj2s(L, pinned + 3, &valCopy);
+      L->top = pinned + 4;
+      handled = zlua_fast_invoke_indexer_set(L, mctx, pinned + 1, pinned + 2, pinned + 3);
+      pinned = restorestack(L, pinnedOff);
+      fCopy = *(pinned + 0);
+      objCopy = *(pinned + 1);
+      keyCopy = *(pinned + 2);
+      valCopy = *(pinned + 3);
       zlua_fast_leave_frame(L, &frame);
       if (handled)
         return;
@@ -1106,6 +1207,7 @@ LUA_API void zlua_vm_call_indexer_set (lua_State *L, const TValue *f,
   }
   {
     StkId func = L->top;
+    ptrdiff_t funcOff = savestack(L, func);
     setobj2s(L, func, &fCopy);
     setobj2s(L, func + 1, &objCopy);
     setobj2s(L, func + 2, &keyCopy);
@@ -1115,6 +1217,27 @@ LUA_API void zlua_vm_call_indexer_set (lua_State *L, const TValue *f,
       luaD_call(L, func, 0);
     else
       luaD_callnoyield(L, func, 0);
+#if defined(ZLUA_VM) && ZLUA_VM_INLINE_VEC
+    if (objIsZvec && objOnStack && g_zlua_rt_layout.initialized) {
+      StkId boxedSlot = restorestack(L, funcOff) + 1;
+      uint16_t vid = (uint16_t)(((unsigned int)origZvecTt) >> 8);
+      if (vid > 0 && vid < G(L)->zlua_vtype_count &&
+          ttisfulluserdata(boxedSlot) &&
+          uvalue(boxedSlot)->metatable == G(L)->zlua_vtypes[vid].mt) {
+        int dims = G(L)->zlua_vtypes[vid].dims;
+        if (uvalue(boxedSlot)->len >= g_zlua_rt_layout.byValPayloadOffset + (size_t)dims * sizeof(float)) {
+          const char *pay = (const char *)getudatamem(uvalue(boxedSlot)) + g_zlua_rt_layout.byValPayloadOffset;
+          float fv[3] = { 0.0f, 0.0f, 0.0f };
+          memcpy(fv, pay, (size_t)dims * sizeof(float));
+          StkId origSlot = restorestack(L, objOff);
+          if (dims == 3) { setzvec3value(origSlot, origZvecTt, fv[0], fv[1], fv[2]); }
+          else { setzvec2value(origSlot, origZvecTt, fv[0], fv[1]); }
+        }
+      }
+    }
+#else
+    (void)funcOff;
+#endif
   }
 }
 

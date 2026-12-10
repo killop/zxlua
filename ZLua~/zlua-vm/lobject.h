@@ -180,9 +180,9 @@ typedef struct lua_TValue {
 #define ttis_zvec2(o)		((rttype(o) & 0xFF) == LUA_TZVEC2_TAG)
 #define ttis_zvec(o)		(ttis_zvec3(o) || ttis_zvec2(o))
 #define setzvec3value(obj, fulltt, vx, vy, vz) \
-  { TValue *io_v=(obj); io_v->value_.v2.x=(vx); io_v->value_.v2.y=(vy); io_v->tt_=(fulltt); io_v->z_=(vz); }
+  do { TValue *io_v=(obj); io_v->value_.v2.x=(vx); io_v->value_.v2.y=(vy); io_v->tt_=(fulltt); io_v->z_=(vz); } while (0)
 #define setzvec2value(obj, fulltt, vx, vy) \
-  { TValue *io_v=(obj); io_v->value_.v2.x=(vx); io_v->value_.v2.y=(vy); io_v->tt_=(fulltt); io_v->z_=0.0f; }
+  do { TValue *io_v=(obj); io_v->value_.v2.x=(vx); io_v->value_.v2.y=(vy); io_v->tt_=(fulltt); io_v->z_=0.0f; } while (0)
 #endif
 
 
@@ -286,7 +286,8 @@ typedef struct lua_TValue {
 #if defined(ZLUA_VM) && ZLUA_VM_INLINE_VEC
 #define setobj(L,obj1,obj2) \
 	{ TValue *io1=(obj1); const TValue *io2=(obj2); \
-	  io1->value_ = io2->value_; io1->tt_ = io2->tt_; io1->z_ = io2->z_; \
+	  io1->value_ = io2->value_; io1->tt_ = io2->tt_; \
+	  if (ttis_zvec(io2)) io1->z_ = io2->z_; \
 	  (void)L; checkliveness(L,io1); }
 #else
 #define setobj(L,obj1,obj2) \
@@ -313,7 +314,13 @@ typedef struct lua_TValue {
 #define setsvalue2n	setsvalue
 
 /* to table (define it as an expression to be used in macros) */
+#if defined(ZLUA_VM) && ZLUA_VM_INLINE_VEC
+#define setobj2t(L,o1,o2) \
+  ((void)L, (o1)->value_ = (o2)->value_, (o1)->tt_ = (o2)->tt_, \
+   (ttis_zvec(o2) ? ((o1)->z_ = (o2)->z_) : 0.0f), checkliveness(L,(o1)))
+#else
 #define setobj2t(L,o1,o2)  ((void)L, *(o1)=*(o2), checkliveness(L,(o1)))
+#endif
 
 
 
@@ -379,10 +386,17 @@ typedef union UTString {
 */
 typedef struct Udata {
   CommonHeader;
+#if defined(ZLUA_VM) && ZLUA_VM_INLINE_VEC
+  int ttuv_;  /* full user value tag (preserves inline zvec_id in bits 8..23) */
+#else
   lu_byte ttuv_;  /* user value's tag */
+#endif
   struct Table *metatable;
   size_t len;  /* number of bytes */
   union Value user_;  /* user value */
+#if defined(ZLUA_VM) && ZLUA_VM_INLINE_VEC
+  float user_z_;  /* inline zvec3 z component */
+#endif
 } Udata;
 
 
@@ -402,6 +416,20 @@ typedef union UUdata {
 #define getudatamem(u)  \
   check_exp(sizeof((u)->ttuv_), (cast(char*, (u)) + sizeof(UUdata)))
 
+#if defined(ZLUA_VM) && ZLUA_VM_INLINE_VEC
+#define setuservalue(L,u,o) \
+	{ const TValue *io=(o); Udata *iu = (u); \
+	  iu->user_ = io->value_; iu->ttuv_ = rttype(io); \
+	  iu->user_z_ = ttis_zvec(io) ? io->z_ : 0.0f; \
+	  checkliveness(L,io); }
+
+
+#define getuservalue(L,u,o) \
+	{ TValue *io=(o); const Udata *iu = (u); \
+	  io->value_ = iu->user_; settt_(io, iu->ttuv_); \
+	  if (ttis_zvec(io)) io->z_ = iu->user_z_; \
+	  checkliveness(L,io); }
+#else
 #define setuservalue(L,u,o) \
 	{ const TValue *io=(o); Udata *iu = (u); \
 	  iu->user_ = io->value_; iu->ttuv_ = rttype(io); \
@@ -412,6 +440,7 @@ typedef union UUdata {
 	{ TValue *io=(o); const Udata *iu = (u); \
 	  io->value_ = iu->user_; settt_(io, iu->ttuv_); \
 	  checkliveness(L,io); }
+#endif
 
 
 /*
@@ -489,6 +518,9 @@ typedef struct UpVal UpVal;
 
 typedef struct CClosure {
   ClosureHeader;
+#if defined(ZLUA_VM) && ZLUA_FAST_METATABLE
+  lu_byte zlua_ic_cached;  /* 1 if cached in OP_CALL IC (bumps epoch on GC free) */
+#endif
   lua_CFunction f;
   TValue upvalue[1];  /* list of upvalues */
 } CClosure;
@@ -529,7 +561,8 @@ typedef union TKey {
 #if defined(ZLUA_VM) && ZLUA_VM_INLINE_VEC
 #define setnodekey(L,key,obj) \
 	{ TKey *k_=(key); const TValue *io_=(obj); \
-	  k_->nk.value_ = io_->value_; k_->nk.tt_ = io_->tt_; k_->nk.z_ = io_->z_; \
+	  k_->nk.value_ = io_->value_; k_->nk.tt_ = io_->tt_; \
+	  if (ttis_zvec(io_)) k_->nk.z_ = io_->z_; \
 	  (void)L; checkliveness(L,io_); }
 #else
 #define setnodekey(L,key,obj) \

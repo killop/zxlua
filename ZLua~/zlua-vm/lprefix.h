@@ -13,10 +13,21 @@
 */
 #if !defined(LUA_USE_C89)	/* { */
 
+/* Keep Apple Darwin extensions (MAP_ANONYMOUS, MAP_JIT, pthread_jit_write_protect_np)
+** and Linux/glibc BSD/misc extensions (MAP_ANONYMOUS) visible when POSIX/XSI is enabled. */
+#if defined(__APPLE__)
+#if !defined(_DARWIN_C_SOURCE)
+#define _DARWIN_C_SOURCE        1
+#endif
+#else
+#if !defined(_DEFAULT_SOURCE)
+#define _DEFAULT_SOURCE         1
+#endif
 #if !defined(_XOPEN_SOURCE)
 #define _XOPEN_SOURCE           600
 #elif _XOPEN_SOURCE == 0
 #undef _XOPEN_SOURCE  /* use -D_XOPEN_SOURCE=0 to undefine it */
+#endif
 #endif
 
 /*

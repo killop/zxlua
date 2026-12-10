@@ -78,21 +78,22 @@ typedef enum ZLuaICKind {
 } ZLuaICKind;
 
 /*
-** Compact 48-byte per-PC inline cache + JIT type feedback entry.
-** Guarded by epoch == G(L)->zlua_ic_epoch (invalidated on metatable mutation or cached table GC).
+** Compact 64-byte (1 cache line) per-PC inline cache + JIT type feedback entry.
+** Guarded by epoch == G(L)->zlua_ic_epoch (invalidated on metatable mutation or cached table/closure GC).
 */
 typedef struct ZLuaICSlot {
   uint32_t epoch;       /* must match G(L)->zlua_ic_epoch */
   uint8_t  kind;        /* ZLuaICKind */
-  uint8_t  flags;       /* bit0: isLeaf (no Lua re-entry), bit1: isReadOnly */
-  uint16_t aux16;       /* extra metadata (e.g. payloadSize / itemsOffset) */
-  uint32_t u32A;        /* field offset / table shape_ver / list itemsOffset */
-  uint32_t u32B;        /* extra offset (e.g. list sizeOffset) / mtRef */
+  uint8_t  flags;       /* bit0: isLeaf, bit1: isReadOnly, bit2: tableCallOnly (CTOR_F3) */
+  uint16_t aux16;       /* extra metadata (e.g. payloadSize / list versionOffset / event opChar) */
+  uint32_t u32A;        /* field offset / table shape_ver / list itemsOffset / mt->__index shape_ver */
+  uint32_t u32B;        /* extra offset (e.g. list sizeOffset) / mtRef / vtype fullTt */
   const void *ptrA;     /* guard pointer: Table* (mt or Lua table) or CClosure* */
-  const void *ptrB;     /* target: TValue* slot / staticAddr / fnPtr / FastMemberCtx* */
+  const void *ptrB;     /* target: TValue* slot / staticAddr / fnPtr / expected List klass */
   const void *ptrC;     /* secondary: MethodInfo* / klass */
   const void *ptrD;     /* receiver Table* mt */
-  const void *ptrE;     /* arg0 Table* mt (for OBJ param methods) */
+  const void *ptrE;     /* arg0 Table* mt (for OBJ param methods) / key TString* / handlerKlass */
+  const void *ptrF;     /* exact receiver Il2CppClass* (virtual/interface/List/supertype-facade guard) */
 } ZLuaICSlot;
 
 /* Runtime IL2CPP layout offsets registered once by zlua-runtime at initialization. */

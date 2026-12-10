@@ -353,6 +353,7 @@ LUA_API lua_State *lua_newstate (lua_Alloc f, void *ud) {
 #endif
 #if ZLUA_VM_NATIVE_JIT
   g->zlua_jit_pool = NULL;
+  g->zlua_in_jit_loop = 0;
 #endif
 #endif
 #endif

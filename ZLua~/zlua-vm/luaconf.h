@@ -47,8 +47,14 @@
 /*
 ** By default, Lua on Windows use (some) specific Windows features
 */
-#if !defined(LUA_USE_C89) && defined(_WIN32) && !defined(_WIN32_WCE)
-#define LUA_USE_WINDOWS  /* enable goodies for regular Windows */
+#if defined(_WIN32) && defined(WINAPI_FAMILY)
+#include <winapifamily.h>
+#if !WINAPI_FAMILY_PARTITION(WINAPI_PARTITION_DESKTOP)
+#define ZLUA_WIN_NON_DESKTOP 1
+#endif
+#endif
+#if !defined(LUA_USE_C89) && defined(_WIN32) && !defined(_WIN32_WCE) && !defined(_GAMING_XBOX) && !defined(_XBOX_ONE) && !defined(ZLUA_WIN_NON_DESKTOP)
+#define LUA_USE_WINDOWS  /* enable goodies for regular desktop Windows */
 #endif
 
 
@@ -801,18 +807,13 @@
 
 
 
-/* ZLua: Apple mobile - system(3) is unavailable on iOS/tvOS/watchOS. */
+/* ZLua: Apple mobile - system(3) is unavailable on iOS/tvOS/watchOS/visionOS.
+** loslib.cpp checks LUA_USE_IOS directly (lump-build safe, unlike #ifdef loslib_c). */
 #if defined(__APPLE__)
 #include <TargetConditionals.h>
 #if TARGET_OS_IPHONE
 #if !defined(LUA_USE_IOS)
 #define LUA_USE_IOS
-#endif
-/* Fallback for older Lua that call system() directly (pre-LUA_USE_IOS). */
-#if defined(loslib_c)
-#include <stdlib.h>
-#undef system
-#define system(s) ((s) == NULL ? 1 : -1)
 #endif
 #endif
 #endif

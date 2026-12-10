@@ -163,6 +163,7 @@ LUA_API const TValue *zlua_tbl_getshortstr (const Table *t, const TString *key);
 LUA_API int zlua_vtype_register (lua_State *L, void *klass, int mtRef, int dims,
                                  unsigned int flags, char c0, char c1, char c2);
 LUA_API unsigned int zlua_vtype_get_flags (lua_State *L, int fullTt);
+LUA_API void zlua_vtype_clear_flags_for_mt (lua_State *L, int mtIndex, unsigned int clearMask);
 LUA_API void zlua_push_zvec3 (lua_State *L, int fullTt, float x, float y, float z);
 LUA_API void zlua_push_zvec2 (lua_State *L, int fullTt, float x, float y);
 LUA_API int zlua_try_read_zvec (lua_State *L, int idx, const void *expectedKlass, float *outFloats, int *outDims);

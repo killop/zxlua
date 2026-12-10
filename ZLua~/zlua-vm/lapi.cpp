@@ -785,6 +785,11 @@ static void auxsetstr (lua_State *L, const TValue *t, const char *k) {
     luaV_finishset(L, t, L->top - 1, L->top - 2, slot);
     L->top -= 2;  /* pop value and key */
   }
+#if defined(ZLUA_VM) && ZLUA_FAST_METATABLE && ZLUA_VM_NATIVE_JIT
+  if (G(L)->zlua_in_jit_loop > 0) {
+    if (++G(L)->zlua_ic_epoch == 0) G(L)->zlua_ic_epoch = 1;
+  }
+#endif
   lua_unlock(L);  /* lock done by caller */
 }
 
@@ -803,6 +808,11 @@ LUA_API void lua_settable (lua_State *L, int idx) {
   t = index2addr(L, idx);
   luaV_settable(L, t, L->top - 2, L->top - 1);
   L->top -= 2;  /* pop index and value */
+#if defined(ZLUA_VM) && ZLUA_FAST_METATABLE && ZLUA_VM_NATIVE_JIT
+  if (G(L)->zlua_in_jit_loop > 0) {
+    if (++G(L)->zlua_ic_epoch == 0) G(L)->zlua_ic_epoch = 1;
+  }
+#endif
   lua_unlock(L);
 }
 
@@ -827,6 +837,11 @@ LUA_API void lua_seti (lua_State *L, int idx, lua_Integer n) {
     luaV_finishset(L, t, L->top - 1, L->top - 2, slot);
     L->top -= 2;  /* pop value and key */
   }
+#if defined(ZLUA_VM) && ZLUA_FAST_METATABLE && ZLUA_VM_NATIVE_JIT
+  if (G(L)->zlua_in_jit_loop > 0) {
+    if (++G(L)->zlua_ic_epoch == 0) G(L)->zlua_ic_epoch = 1;
+  }
+#endif
   lua_unlock(L);
 }
 
@@ -843,6 +858,11 @@ LUA_API void lua_rawset (lua_State *L, int idx) {
   invalidateTMcache(hvalue(o));
   luaC_barrierback(L, hvalue(o), L->top-1);
   L->top -= 2;
+#if defined(ZLUA_VM) && ZLUA_FAST_METATABLE && ZLUA_VM_NATIVE_JIT
+  if (G(L)->zlua_in_jit_loop > 0) {
+    if (++G(L)->zlua_ic_epoch == 0) G(L)->zlua_ic_epoch = 1;
+  }
+#endif
   lua_unlock(L);
 }
 
@@ -856,6 +876,11 @@ LUA_API void lua_rawseti (lua_State *L, int idx, lua_Integer n) {
   luaH_setint(L, hvalue(o), n, L->top - 1);
   luaC_barrierback(L, hvalue(o), L->top-1);
   L->top--;
+#if defined(ZLUA_VM) && ZLUA_FAST_METATABLE && ZLUA_VM_NATIVE_JIT
+  if (G(L)->zlua_in_jit_loop > 0) {
+    if (++G(L)->zlua_ic_epoch == 0) G(L)->zlua_ic_epoch = 1;
+  }
+#endif
   lua_unlock(L);
 }
 
@@ -872,6 +897,11 @@ LUA_API void lua_rawsetp (lua_State *L, int idx, const void *p) {
   setobj2t(L, slot, L->top - 1);
   luaC_barrierback(L, hvalue(o), L->top - 1);
   L->top--;
+#if defined(ZLUA_VM) && ZLUA_FAST_METATABLE && ZLUA_VM_NATIVE_JIT
+  if (G(L)->zlua_in_jit_loop > 0) {
+    if (++G(L)->zlua_ic_epoch == 0) G(L)->zlua_ic_epoch = 1;
+  }
+#endif
   lua_unlock(L);
 }
 
@@ -909,6 +939,11 @@ LUA_API int lua_setmetatable (lua_State *L, int objindex) {
         break;
 #endif
       uvalue(obj)->metatable = mt;
+#if defined(ZLUA_VM) && ZLUA_FAST_METATABLE && ZLUA_VM_NATIVE_JIT
+      if (G(L)->zlua_in_jit_loop > 0) {
+        if (++G(L)->zlua_ic_epoch == 0) G(L)->zlua_ic_epoch = 1;
+      }
+#endif
       if (mt) {
         luaC_objbarrier(L, uvalue(obj), mt);
         luaC_checkfinalizer(L, gcvalue(obj), mt);
@@ -1298,6 +1333,11 @@ LUA_API const char *lua_setupvalue (lua_State *L, int funcindex, int n) {
     setobj(L, val, L->top);
     if (owner) { luaC_barrier(L, owner, L->top); }
     else if (uv) { luaC_upvalbarrier(L, uv); }
+#if defined(ZLUA_VM) && ZLUA_FAST_METATABLE && ZLUA_VM_NATIVE_JIT
+    if (G(L)->zlua_in_jit_loop > 0) {
+      if (++G(L)->zlua_ic_epoch == 0) G(L)->zlua_ic_epoch = 1;
+    }
+#endif
   }
   lua_unlock(L);
   return name;
@@ -1344,6 +1384,11 @@ LUA_API void lua_upvaluejoin (lua_State *L, int fidx1, int n1,
   (*up1)->refcount++;
   if (upisopen(*up1)) (*up1)->u.open.touched = 1;
   luaC_upvalbarrier(L, *up1);
+#if defined(ZLUA_VM) && ZLUA_FAST_METATABLE && ZLUA_VM_NATIVE_JIT
+  if (G(L)->zlua_in_jit_loop > 0) {
+    if (++G(L)->zlua_ic_epoch == 0) G(L)->zlua_ic_epoch = 1;
+  }
+#endif
 }
 
 

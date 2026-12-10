@@ -444,16 +444,16 @@ Table *luaH_new (lua_State *L) {
   t->flags = cast_byte(~0);
   t->array = NULL;
   t->sizearray = 0;
-  setnodevector(L, t, 0);
 #if ZLUA_FAST_METATABLE
   t->zlua_mt_kind = 0;
 #if defined(ZLUA_VM)
   t->zlua_ic_cached = 0;
-  t->zlua_shape_ver = 1;
+  t->zlua_shape_ver = 0;
 #endif
   setnilvalue(&t->zlua_index);
   setnilvalue(&t->zlua_newindex);
 #endif
+  setnodevector(L, t, 0);
   return t;
 }
 
@@ -508,6 +508,13 @@ TValue *luaH_newkey (lua_State *L, Table *t, const TValue *key) {
     else if (luai_numisnan(fltvalue(key)))
       luaG_runerror(L, "table index is NaN");
   }
+#if defined(ZLUA_VM) && ZLUA_VM_INLINE_VEC
+  else if (ttis_zvec(key)) {
+    if (luai_numisnan(key->value_.v2.x) || luai_numisnan(key->value_.v2.y) ||
+        (ttis_zvec3(key) && luai_numisnan(key->z_)))
+      luaG_runerror(L, "table index is NaN");
+  }
+#endif
   mp = mainposition(t, key);
   if (!ttisnil(gval(mp)) || isdummy(t)) {  /* main position is taken? */
     Node *othern;

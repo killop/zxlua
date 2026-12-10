@@ -294,6 +294,10 @@ static void markmt (global_State *g) {
   int i;
   for (i=0; i < LUA_NUMTAGS; i++)
     markobjectN(g, g->mt[i]);
+#if defined(ZLUA_VM) && ZLUA_FAST_METATABLE && ZLUA_VM_INLINE_VEC
+  for (i = 1; i < (int)g->zlua_vtype_count; i++)
+    markobjectN(g, g->zlua_vtypes[i].mt);
+#endif
 }
 
 
@@ -712,6 +716,11 @@ static void freeobj (lua_State *L, GCObject *o) {
       break;
     }
     case LUA_TCCL: {
+#if defined(ZLUA_VM) && ZLUA_FAST_METATABLE
+      if (gco2ccl(o)->zlua_ic_cached) {
+        if (++G(L)->zlua_ic_epoch == 0) G(L)->zlua_ic_epoch = 1;
+      }
+#endif
       luaM_freemem(L, o, sizeCclosure(gco2ccl(o)->nupvalues));
       break;
     }
@@ -1059,9 +1068,9 @@ static l_mem atomic (lua_State *L) {
 static lu_mem sweepstep (lua_State *L, global_State *g,
                          int nextstate, GCObject **nextlist) {
   if (g->sweepgc) {
-    l_mem olddebt = g->GCdebt;
+    lu_mem oldtotal = gettotalbytes(g);
     g->sweepgc = sweeplist(L, g->sweepgc, GCSWEEPMAX);
-    g->GCestimate += g->GCdebt - olddebt;  /* update estimate */
+    g->GCestimate = (g->GCestimate + gettotalbytes(g)) - oldtotal;  /* update estimate */
     if (g->sweepgc)  /* is there still something to sweep? */
       return (GCSWEEPMAX * GCSWEEPCOST);
   }

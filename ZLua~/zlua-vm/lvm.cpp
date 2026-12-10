@@ -63,12 +63,14 @@ static inline int zlua_ic_try_call (lua_State *L, CallInfo *ci, const ZLuaICSlot
   int32_t r = 0;
   if (kind == ZLUA_IC_CALL_INST_I4_I4_R4) {
     if (ZLUA_VM_UNLIKELY(b != 4 || !ttisfulluserdata(ra + 1) || uvalue(ra + 1)->metatable != (const Table *)ic->ptrD ||
+                         uvalue(ra + 1)->len < (size_t)g_zlua_rt_layout.objPtrOffsetInUd + sizeof(void *) ||
                          !ttisinteger(ra + 2) || !ttisinteger(ra + 3)))
       return 0;
     void *self = *(void **)((const uint8_t *)getudatamem(uvalue(ra + 1)) + g_zlua_rt_layout.objPtrOffsetInUd);
     lua_Integer a0 = ivalue(ra + 2);
     lua_Integer a1 = ivalue(ra + 3);
-    if (ZLUA_VM_UNLIKELY(self == NULL || a0 < INT32_MIN || a0 > INT32_MAX || a1 < INT32_MIN || a1 > INT32_MAX))
+    if (ZLUA_VM_UNLIKELY(self == NULL || (ic->ptrF != NULL && *(const void * const *)self != ic->ptrF) ||
+                         a0 < INT32_MIN || a0 > INT32_MAX || a1 < INT32_MIN || a1 > INT32_MAX))
       return 0;
     if (!isLeaf) {
       CallInfo *sub = ci->next ? ci->next : luaE_extendCI(L);
@@ -80,11 +82,14 @@ static inline int zlua_ic_try_call (lua_State *L, CallInfo *ci, const ZLuaICSlot
   }
   else if (kind == ZLUA_IC_CALL_INST_OBJ_R4) {
     if (ZLUA_VM_UNLIKELY(b != 3 || !ttisfulluserdata(ra + 1) || uvalue(ra + 1)->metatable != (const Table *)ic->ptrD ||
-                         !ttisfulluserdata(ra + 2) || uvalue(ra + 2)->metatable != (const Table *)ic->ptrE))
+                         uvalue(ra + 1)->len < (size_t)g_zlua_rt_layout.objPtrOffsetInUd + sizeof(void *) ||
+                         !ttisfulluserdata(ra + 2) || uvalue(ra + 2)->metatable != (const Table *)ic->ptrE ||
+                         uvalue(ra + 2)->len < (size_t)g_zlua_rt_layout.objPtrOffsetInUd + sizeof(void *)))
       return 0;
     void *self = *(void **)((const uint8_t *)getudatamem(uvalue(ra + 1)) + g_zlua_rt_layout.objPtrOffsetInUd);
     void *arg0 = *(void **)((const uint8_t *)getudatamem(uvalue(ra + 2)) + g_zlua_rt_layout.objPtrOffsetInUd);
-    if (ZLUA_VM_UNLIKELY(self == NULL || arg0 == NULL))
+    if (ZLUA_VM_UNLIKELY(self == NULL || arg0 == NULL ||
+                         (ic->ptrF != NULL && *(const void * const *)self != ic->ptrF)))
       return 0;
     if (!isLeaf) {
       CallInfo *sub = ci->next ? ci->next : luaE_extendCI(L);
@@ -96,11 +101,13 @@ static inline int zlua_ic_try_call (lua_State *L, CallInfo *ci, const ZLuaICSlot
   }
   else if (kind == ZLUA_IC_CALL_INST_I4_R4) {
     if (ZLUA_VM_UNLIKELY(b != 3 || !ttisfulluserdata(ra + 1) || uvalue(ra + 1)->metatable != (const Table *)ic->ptrD ||
+                         uvalue(ra + 1)->len < (size_t)g_zlua_rt_layout.objPtrOffsetInUd + sizeof(void *) ||
                          !ttisinteger(ra + 2)))
       return 0;
     void *self = *(void **)((const uint8_t *)getudatamem(uvalue(ra + 1)) + g_zlua_rt_layout.objPtrOffsetInUd);
     lua_Integer a0 = ivalue(ra + 2);
-    if (ZLUA_VM_UNLIKELY(self == NULL || a0 < INT32_MIN || a0 > INT32_MAX))
+    if (ZLUA_VM_UNLIKELY(self == NULL || (ic->ptrF != NULL && *(const void * const *)self != ic->ptrF) ||
+                         a0 < INT32_MIN || a0 > INT32_MAX))
       return 0;
     if (!isLeaf) {
       CallInfo *sub = ci->next ? ci->next : luaE_extendCI(L);
@@ -127,10 +134,11 @@ static inline int zlua_ic_try_call (lua_State *L, CallInfo *ci, const ZLuaICSlot
   }
   else if (kind == ZLUA_IC_CALL_INST_STR_R4) {
     if (ZLUA_VM_UNLIKELY(b != 3 || !ttisfulluserdata(ra + 1) || uvalue(ra + 1)->metatable != (const Table *)ic->ptrD ||
+                         uvalue(ra + 1)->len < (size_t)g_zlua_rt_layout.objPtrOffsetInUd + sizeof(void *) ||
                          !ttisshrstring(ra + 2)))
       return 0;
     void *self = *(void **)((const uint8_t *)getudatamem(uvalue(ra + 1)) + g_zlua_rt_layout.objPtrOffsetInUd);
-    if (ZLUA_VM_UNLIKELY(self == NULL))
+    if (ZLUA_VM_UNLIKELY(self == NULL || (ic->ptrF != NULL && *(const void * const *)self != ic->ptrF)))
       return 0;
     if (!isLeaf) {
       CallInfo *sub = ci->next ? ci->next : luaE_extendCI(L);
@@ -143,10 +151,11 @@ static inline int zlua_ic_try_call (lua_State *L, CallInfo *ci, const ZLuaICSlot
 #if ZLUA_VM_INLINE_VEC
   else if (kind == ZLUA_IC_CALL_INST_V3_RV3) {
     if (ZLUA_VM_UNLIKELY(b != 3 || !ttisfulluserdata(ra + 1) || uvalue(ra + 1)->metatable != (const Table *)ic->ptrD ||
+                         uvalue(ra + 1)->len < (size_t)g_zlua_rt_layout.objPtrOffsetInUd + sizeof(void *) ||
                          rttype(ra + 2) != (int)ic->u32A))
       return 0;
     void *self = *(void **)((const uint8_t *)getudatamem(uvalue(ra + 1)) + g_zlua_rt_layout.objPtrOffsetInUd);
-    if (ZLUA_VM_UNLIKELY(self == NULL))
+    if (ZLUA_VM_UNLIKELY(self == NULL || (ic->ptrF != NULL && *(const void * const *)self != ic->ptrF)))
       return 0;
     float ix = (ra + 2)->value_.v2.x;
     float iy = (ra + 2)->value_.v2.y;
@@ -168,7 +177,7 @@ static inline int zlua_ic_try_call (lua_State *L, CallInfo *ci, const ZLuaICSlot
     return 1;
   }
   else if (kind == ZLUA_IC_CALL_CTOR_F3) {
-    if (ZLUA_VM_UNLIKELY(b != 4))
+    if (ZLUA_VM_UNLIKELY(b != 4 || (ic->flags & 4) == 0))
       return 0;
     const TValue *a0 = ra + 1, *a1 = ra + 2, *a2 = ra + 3;
     if (ZLUA_VM_UNLIKELY(!ttisnumber(a0) || !ttisnumber(a1) || !ttisnumber(a2)))
@@ -185,13 +194,12 @@ static inline int zlua_ic_try_call (lua_State *L, CallInfo *ci, const ZLuaICSlot
       return 1;
     }
     float ox = 0.0f, oy = 0.0f, oz = 0.0f;
-    if (!isLeaf) {
-      CallInfo *sub = ci->next ? ci->next : luaE_extendCI(L);
-      sub->nresults = nresults; sub->func = ra; sub->top = L->top + LUA_MINSTACK; sub->callstatus = 0;
-      L->ci = sub;
-    }
+    ZLuaFastFrame frame;
+    if (!isLeaf)
+      zlua_fast_enter_frame(L, &frame);
     zlua_rt_call_ctor_f3(L, ic->ptrB, ic->ptrC, f0, f1, f2, &ox, &oy, &oz);
-    L->ci = ci;
+    if (!isLeaf)
+      zlua_fast_leave_frame(L, &frame);
     ra = ci->u.l.base + GETARG_A(*(ci->u.l.savedpc - 1));
     if (nresults != 0) {
       setzvec3value(ra, (int)ic->u32B, ox, oy, oz);
@@ -228,44 +236,52 @@ ZLUA_VM_FORCEINLINE int zlua_ic_try_get (lua_State *L, const ZLuaICSlot *ic,
       }
       return 0;
     }
-    if (ZLUA_VM_LIKELY(ttisfulluserdata(tbl) && uvalue(tbl)->metatable == (const Table *)ic->ptrA)) {
+    if (ZLUA_VM_LIKELY(ttisfulluserdata(tbl) && uvalue(tbl)->metatable == (const Table *)ic->ptrA &&
+                       uvalue(tbl)->len >= (size_t)g_zlua_rt_layout.objPtrOffsetInUd + sizeof(void *))) {
       const uint8_t *ud = (const uint8_t *)getudatamem(uvalue(tbl));
       const uint8_t *obj = *(const uint8_t * const *)(ud + g_zlua_rt_layout.objPtrOffsetInUd);
-      if (ZLUA_VM_LIKELY(obj != NULL)) {
-        if (ZLUA_VM_LIKELY(kind == ZLUA_IC_OBJ_FIELD_I32)) { setivalue(out, *(const int32_t *)(obj + ic->u32A)); return 1; }
-        if (kind == ZLUA_IC_OBJ_FIELD_F32) { setfltvalue(out, (lua_Number)*(const float *)(obj + ic->u32A)); return 1; }
-        if (kind == ZLUA_IC_OBJ_FIELD_I64) { setivalue(out, *(const int64_t *)(obj + ic->u32A)); return 1; }
-        if (kind == ZLUA_IC_OBJ_FIELD_F64) { setfltvalue(out, *(const double *)(obj + ic->u32A)); return 1; }
-        if (kind == ZLUA_IC_OBJ_FIELD_BOOL) { setbvalue(out, *(const uint8_t *)(obj + ic->u32A) != 0); return 1; }
+      if (ZLUA_VM_LIKELY(obj != NULL && (ic->ptrF == NULL || *(const void * const *)obj == ic->ptrF))) {
+        const uint8_t *p = obj + ic->u32A;
+        if (ZLUA_VM_LIKELY(kind == ZLUA_IC_OBJ_FIELD_I32)) { int32_t v; memcpy(&v, p, sizeof(v)); setivalue(out, v); return 1; }
+        if (kind == ZLUA_IC_OBJ_FIELD_F32) { float v; memcpy(&v, p, sizeof(v)); setfltvalue(out, (lua_Number)v); return 1; }
+        if (kind == ZLUA_IC_OBJ_FIELD_I64) { int64_t v; memcpy(&v, p, sizeof(v)); setivalue(out, v); return 1; }
+        if (kind == ZLUA_IC_OBJ_FIELD_F64) { double v; memcpy(&v, p, sizeof(v)); setfltvalue(out, (lua_Number)v); return 1; }
+        if (kind == ZLUA_IC_OBJ_FIELD_BOOL) { setbvalue(out, *p != 0); return 1; }
       }
     }
     return 0;
   }
   if (kind <= ZLUA_IC_STATIC_FIELD_BOOL) {
-    if (ZLUA_VM_LIKELY(ttistable(tbl) && hvalue(tbl) == (const Table *)ic->ptrA)) {
+    if (ZLUA_VM_LIKELY(ttistable(tbl) && hvalue(tbl) == (const Table *)ic->ptrA &&
+                       hvalue(tbl)->zlua_shape_ver == ic->u32A)) {
       const uint8_t *addr = (const uint8_t *)ic->ptrB;
-      if (ZLUA_VM_LIKELY(kind == ZLUA_IC_STATIC_FIELD_I32)) { setivalue(out, *(const int32_t *)addr); return 1; }
-      if (kind == ZLUA_IC_STATIC_FIELD_F32) { setfltvalue(out, (lua_Number)*(const float *)addr); return 1; }
-      if (kind == ZLUA_IC_STATIC_FIELD_I64) { setivalue(out, *(const int64_t *)addr); return 1; }
-      if (kind == ZLUA_IC_STATIC_FIELD_F64) { setfltvalue(out, *(const double *)addr); return 1; }
-      if (kind == ZLUA_IC_STATIC_FIELD_BOOL) { setbvalue(out, *(const uint8_t *)addr != 0); return 1; }
+      if (ZLUA_VM_LIKELY(kind == ZLUA_IC_STATIC_FIELD_I32)) { int32_t v; memcpy(&v, addr, sizeof(v)); setivalue(out, v); return 1; }
+      if (kind == ZLUA_IC_STATIC_FIELD_F32) { float v; memcpy(&v, addr, sizeof(v)); setfltvalue(out, (lua_Number)v); return 1; }
+      if (kind == ZLUA_IC_STATIC_FIELD_I64) { int64_t v; memcpy(&v, addr, sizeof(v)); setivalue(out, v); return 1; }
+      if (kind == ZLUA_IC_STATIC_FIELD_F64) { double v; memcpy(&v, addr, sizeof(v)); setfltvalue(out, (lua_Number)v); return 1; }
+      if (kind == ZLUA_IC_STATIC_FIELD_BOOL) { setbvalue(out, *addr != 0); return 1; }
     }
     return 0;
   }
   if (kind <= ZLUA_IC_BYVAL_FIELD_F64) {
-    if (ZLUA_VM_LIKELY(ttisfulluserdata(tbl) && uvalue(tbl)->metatable == (const Table *)ic->ptrA)) {
+    const size_t minLen = (size_t)g_zlua_rt_layout.byValPayloadOffset + (size_t)ic->u32A +
+                          ((kind == ZLUA_IC_BYVAL_FIELD_F64) ? sizeof(double) : sizeof(int32_t));
+    if (ZLUA_VM_LIKELY(ttisfulluserdata(tbl) && uvalue(tbl)->metatable == (const Table *)ic->ptrA &&
+                       uvalue(tbl)->len >= minLen && uvalue(tbl)->len > (size_t)g_zlua_rt_layout.byValPooledOffset)) {
       const uint8_t *ud = (const uint8_t *)getudatamem(uvalue(tbl));
       if (ZLUA_VM_LIKELY(ud[g_zlua_rt_layout.byValPooledOffset] == 0)) {
         const uint8_t *p = ud + g_zlua_rt_layout.byValPayloadOffset + ic->u32A;
-        if (ZLUA_VM_LIKELY(kind == ZLUA_IC_BYVAL_FIELD_F32)) { setfltvalue(out, (lua_Number)*(const float *)p); return 1; }
-        if (kind == ZLUA_IC_BYVAL_FIELD_I32) { setivalue(out, *(const int32_t *)p); return 1; }
-        if (kind == ZLUA_IC_BYVAL_FIELD_F64) { setfltvalue(out, *(const double *)p); return 1; }
+        if (ZLUA_VM_LIKELY(kind == ZLUA_IC_BYVAL_FIELD_F32)) { float v; memcpy(&v, p, sizeof(v)); setfltvalue(out, (lua_Number)v); return 1; }
+        if (kind == ZLUA_IC_BYVAL_FIELD_I32) { int32_t v; memcpy(&v, p, sizeof(v)); setivalue(out, v); return 1; }
+        if (kind == ZLUA_IC_BYVAL_FIELD_F64) { double v; memcpy(&v, p, sizeof(v)); setfltvalue(out, (lua_Number)v); return 1; }
       }
     }
     return 0;
   }
   if (kind <= ZLUA_IC_SZARRAY_F64) {
-    if (ZLUA_VM_LIKELY(ttisfulluserdata(tbl) && uvalue(tbl)->metatable == (const Table *)ic->ptrA && ttisinteger(key))) {
+    if (ZLUA_VM_LIKELY(ttisfulluserdata(tbl) && uvalue(tbl)->metatable == (const Table *)ic->ptrA &&
+                       uvalue(tbl)->len >= (size_t)g_zlua_rt_layout.objPtrOffsetInUd + sizeof(void *) &&
+                       ttisinteger(key))) {
       const uint8_t *ud = (const uint8_t *)getudatamem(uvalue(tbl));
       const uint8_t *arr = *(const uint8_t * const *)(ud + g_zlua_rt_layout.objPtrOffsetInUd);
       lua_Integer idx = ivalue(key);
@@ -282,15 +298,18 @@ ZLUA_VM_FORCEINLINE int zlua_ic_try_get (lua_State *L, const ZLuaICSlot *ic,
     return 0;
   }
   if (kind <= ZLUA_IC_LIST_F64) {
-    if (ZLUA_VM_LIKELY(ttisfulluserdata(tbl) && uvalue(tbl)->metatable == (const Table *)ic->ptrA && ttisinteger(key))) {
+    if (ZLUA_VM_LIKELY(ttisfulluserdata(tbl) && uvalue(tbl)->metatable == (const Table *)ic->ptrA &&
+                       uvalue(tbl)->len >= (size_t)g_zlua_rt_layout.objPtrOffsetInUd + sizeof(void *) &&
+                       ttisinteger(key))) {
       const uint8_t *ud = (const uint8_t *)getudatamem(uvalue(tbl));
       const uint8_t *listObj = *(const uint8_t * const *)(ud + g_zlua_rt_layout.objPtrOffsetInUd);
       lua_Integer idx = ivalue(key);
-      if (ZLUA_VM_LIKELY(listObj != NULL)) {
+      if (ZLUA_VM_LIKELY(listObj != NULL && (ic->ptrF == NULL || *(const void * const *)listObj == ic->ptrF))) {
         uint32_t sz = *(const uint32_t *)(listObj + ic->u32B);
         if (ZLUA_VM_LIKELY((lua_Unsigned)idx < (lua_Unsigned)sz)) {
           const uint8_t *items = *(const uint8_t * const *)(listObj + ic->u32A);
-          if (ZLUA_VM_LIKELY(items != NULL)) {
+          if (ZLUA_VM_LIKELY(items != NULL &&
+                             (lua_Unsigned)idx < (lua_Unsigned)(*(const uintptr_t *)(items + g_zlua_rt_layout.arrayLenOffset)))) {
             const uint8_t *data = items + g_zlua_rt_layout.arrayDataOffset;
             if (ZLUA_VM_LIKELY(kind == ZLUA_IC_LIST_I32)) { setivalue(out, ((const int32_t *)data)[idx]); return 1; }
             if (kind == ZLUA_IC_LIST_F32) { setfltvalue(out, (lua_Number)((const float *)data)[idx]); return 1; }
@@ -302,9 +321,14 @@ ZLUA_VM_FORCEINLINE int zlua_ic_try_get (lua_State *L, const ZLuaICSlot *ic,
     return 0;
   }
   if (kind == ZLUA_IC_STATIC_METHOD) {
-    if (ZLUA_VM_LIKELY(ttistable(tbl) && hvalue(tbl) == (const Table *)ic->ptrA)) {
-      setobj2s(L, out, (const TValue *)ic->ptrB);
-      return 1;
+    if (ZLUA_VM_LIKELY(ttistable(tbl))) {
+      Table *h = hvalue(tbl);
+      if (ZLUA_VM_LIKELY(h == (const Table *)ic->ptrA && h->zlua_shape_ver == ic->u32A &&
+                         h->metatable != NULL && h->metatable->zlua_mt_kind != 0 &&
+                         hvalue(&h->metatable->zlua_index)->zlua_shape_ver == ic->u32B)) {
+        setobj2s(L, out, (const TValue *)ic->ptrB);
+        return 1;
+      }
     }
   }
 #if ZLUA_VM_INLINE_VEC
@@ -317,14 +341,17 @@ ZLUA_VM_FORCEINLINE int zlua_ic_try_get (lua_State *L, const ZLuaICSlot *ic,
     return 0;
   }
   if (kind == ZLUA_IC_OBJ_FIELD_ZVEC3 || kind == ZLUA_IC_OBJ_FIELD_ZVEC2) {
-    if (ZLUA_VM_LIKELY(ttisfulluserdata(tbl) && uvalue(tbl)->metatable == (const Table *)ic->ptrA)) {
+    if (ZLUA_VM_LIKELY(ttisfulluserdata(tbl) && uvalue(tbl)->metatable == (const Table *)ic->ptrA &&
+                       uvalue(tbl)->len >= (size_t)g_zlua_rt_layout.objPtrOffsetInUd + sizeof(void *))) {
       const uint8_t *ud = (const uint8_t *)getudatamem(uvalue(tbl));
       const uint8_t *obj = *(const uint8_t * const *)(ud + g_zlua_rt_layout.objPtrOffsetInUd);
-      if (ZLUA_VM_LIKELY(obj != NULL)) {
-        const float *fp = (const float *)(obj + ic->u32A);
+      if (ZLUA_VM_LIKELY(obj != NULL && (ic->ptrF == NULL || *(const void * const *)obj == ic->ptrF))) {
+        float fp[3];
         if (kind == ZLUA_IC_OBJ_FIELD_ZVEC3) {
+          memcpy(fp, obj + ic->u32A, 3 * sizeof(float));
           setzvec3value(out, (int)ic->u32B, fp[0], fp[1], fp[2]);
         } else {
+          memcpy(fp, obj + ic->u32A, 2 * sizeof(float));
           setzvec2value(out, (int)ic->u32B, fp[0], fp[1]);
         }
         return 1;
@@ -340,32 +367,36 @@ ZLUA_VM_FORCEINLINE int zlua_ic_try_set (const ZLuaICSlot *ic, const TValue *tbl
                                          const TValue *key, const TValue *val) {
   const uint8_t kind = ic->kind;
   if (ZLUA_VM_LIKELY(kind >= ZLUA_IC_OBJ_FIELD_I32 && kind <= ZLUA_IC_OBJ_FIELD_BOOL)) {
-    if (ZLUA_VM_LIKELY(ttisfulluserdata(tbl) && uvalue(tbl)->metatable == (const Table *)ic->ptrA)) {
+    if (ZLUA_VM_LIKELY(ttisfulluserdata(tbl) && uvalue(tbl)->metatable == (const Table *)ic->ptrA &&
+                       uvalue(tbl)->len >= (size_t)g_zlua_rt_layout.objPtrOffsetInUd + sizeof(void *))) {
       const uint8_t *ud = (const uint8_t *)getudatamem(uvalue(tbl));
       uint8_t *obj = *(uint8_t **)(ud + g_zlua_rt_layout.objPtrOffsetInUd);
-      if (ZLUA_VM_LIKELY(obj != NULL)) {
+      if (ZLUA_VM_LIKELY(obj != NULL && (ic->ptrF == NULL || *(const void * const *)obj == ic->ptrF))) {
+        uint8_t *p = obj + ic->u32A;
         if (ZLUA_VM_LIKELY(kind == ZLUA_IC_OBJ_FIELD_I32 && ttisinteger(val))) {
           lua_Integer v = ivalue(val);
-          if (ZLUA_VM_LIKELY(v >= INT32_MIN && v <= INT32_MAX)) { *(int32_t *)(obj + ic->u32A) = (int32_t)v; return 1; }
+          if (ZLUA_VM_LIKELY(v >= INT32_MIN && v <= INT32_MAX)) { int32_t iv = (int32_t)v; memcpy(p, &iv, sizeof(iv)); return 1; }
         }
         else if (kind == ZLUA_IC_OBJ_FIELD_F32 && ttisnumber(val)) {
-          *(float *)(obj + ic->u32A) = ttisfloat(val) ? (float)fltvalue(val) : (float)ivalue(val); return 1;
+          float fv = ttisfloat(val) ? (float)fltvalue(val) : (float)ivalue(val); memcpy(p, &fv, sizeof(fv)); return 1;
         }
         else if (kind == ZLUA_IC_OBJ_FIELD_I64 && ttisinteger(val)) {
-          *(int64_t *)(obj + ic->u32A) = (int64_t)ivalue(val); return 1;
+          int64_t iv = (int64_t)ivalue(val); memcpy(p, &iv, sizeof(iv)); return 1;
         }
         else if (kind == ZLUA_IC_OBJ_FIELD_F64 && ttisnumber(val)) {
-          *(double *)(obj + ic->u32A) = ttisfloat(val) ? (double)fltvalue(val) : (double)ivalue(val); return 1;
+          double dv = ttisfloat(val) ? (double)fltvalue(val) : (double)ivalue(val); memcpy(p, &dv, sizeof(dv)); return 1;
         }
         else if (kind == ZLUA_IC_OBJ_FIELD_BOOL && ttisboolean(val)) {
-          *(uint8_t *)(obj + ic->u32A) = bvalue(val) ? 1 : 0; return 1;
+          *p = bvalue(val) ? 1 : 0; return 1;
         }
       }
     }
     return 0;
   }
   if (kind >= ZLUA_IC_SZARRAY_I32 && kind <= ZLUA_IC_SZARRAY_F64) {
-    if (ZLUA_VM_LIKELY(ttisfulluserdata(tbl) && uvalue(tbl)->metatable == (const Table *)ic->ptrA && ttisinteger(key))) {
+    if (ZLUA_VM_LIKELY(ttisfulluserdata(tbl) && uvalue(tbl)->metatable == (const Table *)ic->ptrA &&
+                       uvalue(tbl)->len >= (size_t)g_zlua_rt_layout.objPtrOffsetInUd + sizeof(void *) &&
+                       ttisinteger(key))) {
       const uint8_t *ud = (const uint8_t *)getudatamem(uvalue(tbl));
       uint8_t *arr = *(uint8_t **)(ud + g_zlua_rt_layout.objPtrOffsetInUd);
       lua_Integer idx = ivalue(key);
@@ -389,15 +420,18 @@ ZLUA_VM_FORCEINLINE int zlua_ic_try_set (const ZLuaICSlot *ic, const TValue *tbl
     return 0;
   }
   if (kind >= ZLUA_IC_LIST_I32 && kind <= ZLUA_IC_LIST_F64) {
-    if (ZLUA_VM_LIKELY(ttisfulluserdata(tbl) && uvalue(tbl)->metatable == (const Table *)ic->ptrA && ttisinteger(key))) {
+    if (ZLUA_VM_LIKELY(ttisfulluserdata(tbl) && uvalue(tbl)->metatable == (const Table *)ic->ptrA &&
+                       uvalue(tbl)->len >= (size_t)g_zlua_rt_layout.objPtrOffsetInUd + sizeof(void *) &&
+                       ttisinteger(key))) {
       const uint8_t *ud = (const uint8_t *)getudatamem(uvalue(tbl));
       uint8_t *listObj = *(uint8_t **)(ud + g_zlua_rt_layout.objPtrOffsetInUd);
       lua_Integer idx = ivalue(key);
-      if (ZLUA_VM_LIKELY(listObj != NULL)) {
+      if (ZLUA_VM_LIKELY(listObj != NULL && (ic->ptrF == NULL || *(const void * const *)listObj == ic->ptrF))) {
         uint32_t sz = *(const uint32_t *)(listObj + ic->u32B);
         if (ZLUA_VM_LIKELY((lua_Unsigned)idx < (lua_Unsigned)sz)) {
           uint8_t *items = *(uint8_t **)(listObj + ic->u32A);
-          if (ZLUA_VM_LIKELY(items != NULL)) {
+          if (ZLUA_VM_LIKELY(items != NULL &&
+                             (lua_Unsigned)idx < (lua_Unsigned)(*(const uintptr_t *)(items + g_zlua_rt_layout.arrayLenOffset)))) {
             uint8_t *data = items + g_zlua_rt_layout.arrayDataOffset;
             if (ZLUA_VM_LIKELY(kind == ZLUA_IC_LIST_I32 && ttisinteger(val))) {
               lua_Integer v = ivalue(val);
@@ -437,15 +471,13 @@ ZLUA_VM_FORCEINLINE int zlua_ic_try_set (const ZLuaICSlot *ic, const TValue *tbl
   }
   if (kind == ZLUA_IC_OBJ_FIELD_ZVEC3 || kind == ZLUA_IC_OBJ_FIELD_ZVEC2) {
     if (ZLUA_VM_LIKELY(ttisfulluserdata(tbl) && uvalue(tbl)->metatable == (const Table *)ic->ptrA &&
+                       uvalue(tbl)->len >= (size_t)g_zlua_rt_layout.objPtrOffsetInUd + sizeof(void *) &&
                        rttype(val) == (int)ic->u32B)) {
       const uint8_t *ud = (const uint8_t *)getudatamem(uvalue(tbl));
       uint8_t *obj = *(uint8_t **)(ud + g_zlua_rt_layout.objPtrOffsetInUd);
-      if (ZLUA_VM_LIKELY(obj != NULL)) {
-        float *fp = (float *)(obj + ic->u32A);
-        fp[0] = val->value_.v2.x;
-        fp[1] = val->value_.v2.y;
-        if (kind == ZLUA_IC_OBJ_FIELD_ZVEC3)
-          fp[2] = val->z_;
+      if (ZLUA_VM_LIKELY(obj != NULL && (ic->ptrF == NULL || *(const void * const *)obj == ic->ptrF))) {
+        float fp[3] = { val->value_.v2.x, val->value_.v2.y, val->z_ };
+        memcpy(obj + ic->u32A, fp, (kind == ZLUA_IC_OBJ_FIELD_ZVEC3 ? 3 : 2) * sizeof(float));
         return 1;
       }
     }
@@ -463,7 +495,8 @@ ZLUA_VM_NOINLINE static void zlua_ic_populate_get_cold (lua_State *L, ZLuaICSlot
   if (ttis_zvec(tbl)) {
     if (isConstKey && ttisshrstring(key) && tsvalue(key)->shrlen == 1) {
       uint16_t vid = zvec_id(tbl);
-      if (vid > 0 && vid < G(L)->zlua_vtype_count) {
+      if (vid > 0 && vid < G(L)->zlua_vtype_count &&
+          G(L)->zlua_vtypes[vid].mt != NULL && G(L)->zlua_vtypes[vid].mt->zlua_mt_kind != 0) {
         const uint8_t ch = (uint8_t)getstr(tsvalue(key))[0];
         const int dims = G(L)->zlua_vtypes[vid].dims;
         for (int ci = 0; ci < dims; ++ci) {
@@ -482,14 +515,22 @@ ZLUA_VM_NOINLINE static void zlua_ic_populate_get_cold (lua_State *L, ZLuaICSlot
   }
 #endif
   if (ttisfulluserdata(tbl)) {
-    Table *mt = uvalue(tbl)->metatable;
-    if (mt != NULL && mt->zlua_mt_kind != 0) {
+    Udata *u = uvalue(tbl);
+    Table *mt = u->metatable;
+    if (mt != NULL && mt->zlua_mt_kind != 0 &&
+        u->len >= (size_t)g_zlua_rt_layout.objPtrOffsetInUd + sizeof(void *)) {
       if (isConstKey && ttisshrstring(key)) {
-        if (zlua_rt_populate_get_ic(L, mt, getudatamem(uvalue(tbl)), tsvalue(key), 0, 0, ic))
+        if (zlua_rt_populate_get_ic(L, mt, getudatamem(u), tsvalue(key), 0, 0, ic)) {
+          if (ic->kind == ZLUA_IC_OBJ_METHOD) {
+            Table *idx = hvalue(&mt->zlua_index);
+            ic->u32A = idx->zlua_shape_ver;
+            idx->zlua_ic_cached = 1;
+          }
           ic->epoch = G(L)->zlua_ic_epoch;
+        }
       }
       else if (ttisinteger(key)) {
-        if (zlua_rt_populate_get_ic(L, mt, getudatamem(uvalue(tbl)), NULL, 0, 1, ic))
+        if (zlua_rt_populate_get_ic(L, mt, getudatamem(u), NULL, 0, 1, ic))
           ic->epoch = G(L)->zlua_ic_epoch;
       }
     }
@@ -497,8 +538,16 @@ ZLUA_VM_NOINLINE static void zlua_ic_populate_get_cold (lua_State *L, ZLuaICSlot
   else if (ttistable(tbl) && isConstKey && ttisshrstring(key)) {
     Table *h = hvalue(tbl);
     if (h->metatable != NULL && h->metatable->zlua_mt_kind != 0) {
-      if (zlua_rt_populate_get_ic(L, h, NULL, tsvalue(key), 1, 0, ic))
+      if (zlua_rt_populate_get_ic(L, h, NULL, tsvalue(key), 1, 0, ic)) {
+        h->zlua_ic_cached = 1;
+        ic->u32A = h->zlua_shape_ver;
+        if (ic->kind == ZLUA_IC_STATIC_METHOD) {
+          Table *idx = hvalue(&h->metatable->zlua_index);
+          ic->u32B = idx->zlua_shape_ver;
+          idx->zlua_ic_cached = 1;
+        }
         ic->epoch = G(L)->zlua_ic_epoch;
+      }
     }
   }
 }
@@ -511,7 +560,8 @@ ZLUA_VM_NOINLINE static void zlua_ic_populate_set_cold (lua_State *L, ZLuaICSlot
   if (ttis_zvec(tbl)) {
     if (isConstKey && ttisshrstring(key) && tsvalue(key)->shrlen == 1) {
       uint16_t vid = zvec_id(tbl);
-      if (vid > 0 && vid < G(L)->zlua_vtype_count) {
+      if (vid > 0 && vid < G(L)->zlua_vtype_count &&
+          G(L)->zlua_vtypes[vid].mt != NULL && G(L)->zlua_vtypes[vid].mt->zlua_mt_kind != 0) {
         const uint8_t ch = (uint8_t)getstr(tsvalue(key))[0];
         const int dims = G(L)->zlua_vtypes[vid].dims;
         for (int ci = 0; ci < dims; ++ci) {
@@ -531,14 +581,16 @@ ZLUA_VM_NOINLINE static void zlua_ic_populate_set_cold (lua_State *L, ZLuaICSlot
 #endif
   if (!ttisfulluserdata(tbl))
     return;
-  Table *mt = uvalue(tbl)->metatable;
-  if (mt != NULL && mt->zlua_mt_kind != 0) {
+  Udata *u = uvalue(tbl);
+  Table *mt = u->metatable;
+  if (mt != NULL && mt->zlua_mt_kind != 0 &&
+      u->len >= (size_t)g_zlua_rt_layout.objPtrOffsetInUd + sizeof(void *)) {
     if (isConstKey && ttisshrstring(key)) {
-      if (zlua_rt_populate_set_ic(L, mt, getudatamem(uvalue(tbl)), tsvalue(key), 0, 0, ic))
+      if (zlua_rt_populate_set_ic(L, mt, getudatamem(u), tsvalue(key), 0, 0, ic))
         ic->epoch = G(L)->zlua_ic_epoch;
     }
     else if (ttisinteger(key)) {
-      if (zlua_rt_populate_set_ic(L, mt, getudatamem(uvalue(tbl)), NULL, 0, 1, ic))
+      if (zlua_rt_populate_set_ic(L, mt, getudatamem(u), NULL, 0, 1, ic))
         ic->epoch = G(L)->zlua_ic_epoch;
     }
   }
@@ -676,76 +728,73 @@ void luaV_finishget (lua_State *L, const TValue *t, TValue *key, StkId val,
                       const TValue *slot) {
   int loop;  /* counter to avoid infinite loops */
   const TValue *tm;  /* metamethod */
+  for (loop = 0; loop < MAXTAGLOOP; loop++) {
 #if ZLUA_FAST_METATABLE
-  {
-    Table *mt = NULL;
-    if (ttisfulluserdata(t))
-      mt = uvalue(t)->metatable;
-    else if (ttistable(t))
-      mt = hvalue(t)->metatable;
+    {
+      Table *mt = NULL;
+      if (ttisfulluserdata(t))
+        mt = uvalue(t)->metatable;
+      else if (ttistable(t))
+        mt = hvalue(t)->metatable;
 #if defined(ZLUA_VM) && ZLUA_VM_INLINE_VEC
-    else if (ttis_zvec(t)) {
-      uint16_t vid = zvec_id(t);
-      if (vid > 0 && vid < G(L)->zlua_vtype_count) {
-        if (ttisshrstring(key) && tsvalue(key)->shrlen == 1) {
-          const uint8_t ch = (uint8_t)getstr(tsvalue(key))[0];
-          const int dims = G(L)->zlua_vtypes[vid].dims;
-          if (ch == G(L)->zlua_vtypes[vid].fieldChar[0]) { setfltvalue(val, (lua_Number)t->value_.v2.x); return; }
-          if (ch == G(L)->zlua_vtypes[vid].fieldChar[1]) { setfltvalue(val, (lua_Number)t->value_.v2.y); return; }
-          if (dims == 3 && ch == G(L)->zlua_vtypes[vid].fieldChar[2]) { setfltvalue(val, (lua_Number)t->z_); return; }
+      else if (ttis_zvec(t)) {
+        uint16_t vid = zvec_id(t);
+        if (vid > 0 && vid < G(L)->zlua_vtype_count) {
+          mt = G(L)->zlua_vtypes[vid].mt;
+          if (mt != NULL && mt->zlua_mt_kind != 0 && ttisshrstring(key) && tsvalue(key)->shrlen == 1) {
+            const uint8_t ch = (uint8_t)getstr(tsvalue(key))[0];
+            const int dims = G(L)->zlua_vtypes[vid].dims;
+            if (ch == G(L)->zlua_vtypes[vid].fieldChar[0]) { setfltvalue(val, (lua_Number)t->value_.v2.x); return; }
+            if (ch == G(L)->zlua_vtypes[vid].fieldChar[1]) { setfltvalue(val, (lua_Number)t->value_.v2.y); return; }
+            if (dims == 3 && ch == G(L)->zlua_vtypes[vid].fieldChar[2]) { setfltvalue(val, (lua_Number)t->z_); return; }
+          }
         }
-        mt = G(L)->zlua_vtypes[vid].mt;
       }
-    }
 #endif
-    if (mt != NULL && mt->zlua_mt_kind != 0) {
-      if (mt->zlua_mt_kind == 3 && ttisinteger(key) && ttisfulluserdata(t)) {
-        zlua_vm_array_get(L, mt, t, key, val);
-        return;
-      }
-      if (mt->zlua_mt_kind == 2 && !ttisstring(key)) {
-        const TValue *indexerGet = luaH_getint(mt, 1);
-        if (!ttisnil(indexerGet)) {
-          zlua_vm_call_indexer_get(L, indexerGet, t, key, val);
+      if (mt != NULL && mt->zlua_mt_kind != 0) {
+        if (mt->zlua_mt_kind == 3 && ttisinteger(key) && ttisfulluserdata(t)) {
+          zlua_vm_array_get(L, mt, t, key, val);
           return;
         }
-      }
-      {
-        Table *idx = hvalue(&mt->zlua_index);
-        const TValue *slotv = ttisshrstring(key) ? luaH_getshortstr(idx, tsvalue(key)) : luaH_get(idx, key);
-        TValue savedKey;
-        TValue savedT;
-        if (!ttisnil(slotv)) {
-          if (zlua_is_getter(slotv))
-            zlua_vm_call_getter(L, slotv, t, val);
-          else
-            setobj2s(L, val, slotv);
-          return;
-        }
-        /* Static type table: extras such as _default live on SMT itself. */
-        if (ttistable(t)) {
-          const TValue *extra = ttisshrstring(key) ? luaH_getshortstr(mt, tsvalue(key)) : luaH_get(mt, key);
-          if (!ttisnil(extra)) {
-            setobj2s(L, val, extra);
+        if (mt->zlua_mt_kind == 2 && !ttisstring(key)) {
+          const TValue *indexerGet = luaH_getint(mt, 1);
+          if (!ttisnil(indexerGet)) {
+            zlua_vm_call_indexer_get(L, indexerGet, t, key, val);
             return;
           }
         }
-        /* Reserved keys (__byval_instance_mt, __nameof, ...) stay nil when absent (not for indexer types like Dictionary). */
-        if (mt->zlua_mt_kind != 2 && ttisstring(key)) {
-          TString *ks = tsvalue(key);
-          const char *s = getstr(ks);
-          if (s[0] == '_' && s[1] == '_') {
-            setnilvalue(val);
+        {
+          Table *idx = hvalue(&mt->zlua_index);
+          const TValue *slotv = ttisshrstring(key) ? luaH_getshortstr(idx, tsvalue(key)) : luaH_get(idx, key);
+          if (!ttisnil(slotv)) {
+            if (zlua_is_getter(slotv))
+              zlua_vm_call_getter(L, slotv, t, val);
+            else
+              setobj2s(L, val, slotv);
             return;
           }
-        }
-        /* memberTable.__index: lazy §3.7 full-signature resolve / static extras.
-           Only invoke on static type tables or string keys containing '(',
-           and keep t/key/val safe across luaT_callTM when falling through to indexer. */
-        if (ttistable(t) || (ttisstring(key) && memchr(getstr(tsvalue(key)), '(', tsslen(tsvalue(key))) != NULL)) {
-          const TValue *idx_tm = fasttm(L, idx->metatable, TM_INDEX);
-          if (idx_tm != NULL && ttisfunction(idx_tm)) {
-            if (mt->zlua_mt_kind == 2) {
+          /* Static type table: extras such as _default live on SMT itself. */
+          if (ttistable(t)) {
+            const TValue *extra = ttisshrstring(key) ? luaH_getshortstr(mt, tsvalue(key)) : luaH_get(mt, key);
+            if (!ttisnil(extra)) {
+              setobj2s(L, val, extra);
+              return;
+            }
+          }
+          /* Reserved keys (__byval_instance_mt, __nameof, ...) stay nil when absent (not for indexer types like Dictionary). */
+          if (mt->zlua_mt_kind != 2 && ttisstring(key)) {
+            TString *ks = tsvalue(key);
+            const char *s = getstr(ks);
+            if (s[0] == '_' && s[1] == '_') {
+              setnilvalue(val);
+              return;
+            }
+          }
+          /* memberTable.__index: lazy §3.7 full-signature resolve / static extras.
+             Always root t/key on L->stack across idx_tm and through error formatting! */
+          if (ttistable(t) || (ttisstring(key) && memchr(getstr(tsvalue(key)), '(', tsslen(tsvalue(key))) != NULL)) {
+            const TValue *idx_tm = fasttm(L, idx->metatable, TM_INDEX);
+            if (idx_tm != NULL && ttisfunction(idx_tm)) {
               ptrdiff_t valOff = savestack(L, val);
               TValue tCopy = *t;
               TValue keyCopy = *key;
@@ -768,63 +817,68 @@ void luaV_finishget (lua_State *L, const TValue *t, TValue *key, StkId val,
                 L->top = savedBase;
                 return;
               }
-              {
+              if (mt->zlua_mt_kind == 2) {
                 const TValue *indexerGet = luaH_getint(mt, 1);
                 if (!ttisnil(indexerGet)) {
-                  /* Keep savedBase[0..1] rooted on L->stack across indexer call. */
                   L->top = savedBase + 2;
                   zlua_vm_call_indexer_get(L, indexerGet, savedBase, savedBase + 1, val);
                   L->top = restorestack(L, baseOff);
                   return;
                 }
               }
-              savedT = *savedBase;
-              savedKey = *(savedBase + 1);
-              t = &savedT;
-              key = &savedKey;
-              L->top = savedBase;
+              if (mt->zlua_mt_kind == 3 && !ttisstring(savedBase + 1)) {
+                const TValue *arrFallback = luaH_getint(mt, 1);
+                if (!ttisnil(arrFallback)) {
+                  L->top = savedBase + 2;
+                  zlua_vm_call_indexer_get(L, arrFallback, savedBase, savedBase + 1, val);
+                  L->top = restorestack(L, baseOff);
+                  return;
+                }
+              }
+              {
+                /* Keep savedBase[0..1] rooted across luaS_newliteral + luaG_runerror GC! */
+                L->top = savedBase + 2;
+                const TValue *tn = luaH_getshortstr(mt, luaS_newliteral(L, "__zlua_typename"));
+                savedBase = restorestack(L, baseOff);
+                const char *typeName = (tn != NULL && !ttisnil(tn) && ttisstring(tn))
+                                           ? getstr(tsvalue(tn)) : "?";
+                const char *memberName = ttisstring(savedBase + 1) ? getstr(tsvalue(savedBase + 1)) : "?";
+                luaG_runerror(L, "zlua: member not found: %s.%s", typeName, memberName);
+              }
             }
-            else {
-              ptrdiff_t valOff = savestack(L, val);
-              TValue idxtv;
-              savedT = *t;
-              savedKey = *key;
-              sethvalue(L, &idxtv, idx);
-              luaT_callTM(L, idx_tm, &idxtv, &savedKey, val, 1);
-              val = restorestack(L, valOff);
-              if (!ttisnil(val))
-                return;
-              t = &savedT;
-              key = &savedKey;
+          }
+          if (mt->zlua_mt_kind == 2) {
+            const TValue *indexerGet = luaH_getint(mt, 1);
+            if (!ttisnil(indexerGet)) {
+              zlua_vm_call_indexer_get(L, indexerGet, t, key, val);
+              return;
             }
           }
-        }
-        if (mt->zlua_mt_kind == 2) {
-          const TValue *indexerGet = luaH_getint(mt, 1);
-          if (!ttisnil(indexerGet)) {
-            zlua_vm_call_indexer_get(L, indexerGet, t, key, val);
-            return;
+          if (mt->zlua_mt_kind == 3 && !ttisstring(key)) {
+            const TValue *arrFallback = luaH_getint(mt, 1);
+            if (!ttisnil(arrFallback)) {
+              zlua_vm_call_indexer_get(L, arrFallback, t, key, val);
+              return;
+            }
           }
-        }
-        if (mt->zlua_mt_kind == 3 && !ttisstring(key)) {
-          const TValue *arrFallback = luaH_getint(mt, 1);
-          if (!ttisnil(arrFallback)) {
-            zlua_vm_call_indexer_get(L, arrFallback, t, key, val);
-            return;
+          {
+            TValue keyCopy = *key;
+            luaD_checkstack(L, 2);
+            StkId kAnchor = L->top;
+            ptrdiff_t kOff = savestack(L, kAnchor);
+            setobj2s(L, kAnchor, &keyCopy);
+            L->top = kAnchor + 1;
+            const TValue *tn = luaH_getshortstr(mt, luaS_newliteral(L, "__zlua_typename"));
+            kAnchor = restorestack(L, kOff);
+            const char *typeName = (tn != NULL && !ttisnil(tn) && ttisstring(tn))
+                                       ? getstr(tsvalue(tn)) : "?";
+            const char *memberName = ttisstring(kAnchor) ? getstr(tsvalue(kAnchor)) : "?";
+            luaG_runerror(L, "zlua: member not found: %s.%s", typeName, memberName);
           }
-        }
-        {
-          const TValue *tn = luaH_getshortstr(mt, luaS_newliteral(L, "__zlua_typename"));
-          const char *typeName = (tn != NULL && !ttisnil(tn) && ttisstring(tn))
-                                     ? getstr(tsvalue(tn)) : "?";
-          const char *memberName = ttisstring(key) ? getstr(tsvalue(key)) : "?";
-          luaG_runerror(L, "zlua: member not found: %s.%s", typeName, memberName);
         }
       }
     }
-  }
 #endif
-  for (loop = 0; loop < MAXTAGLOOP; loop++) {
     if (slot == NULL) {  /* 't' is not a table? */
       lua_assert(!ttistable(t));
       tm = luaT_gettmbyobj(L, t, TM_INDEX);
@@ -866,93 +920,101 @@ void luaV_finishget (lua_State *L, const TValue *t, TValue *key, StkId val,
 void luaV_finishset (lua_State *L, const TValue *t, TValue *key,
                      StkId val, const TValue *slot) {
   int loop;  /* counter to avoid infinite loops */
+  for (loop = 0; loop < MAXTAGLOOP; loop++) {
 #if ZLUA_FAST_METATABLE
-  {
-    Table *mt = NULL;
-    if (ttisfulluserdata(t))
-      mt = uvalue(t)->metatable;
-    else if (ttistable(t))
-      mt = hvalue(t)->metatable;
+    {
+      Table *mt = NULL;
+      if (ttisfulluserdata(t))
+        mt = uvalue(t)->metatable;
+      else if (ttistable(t))
+        mt = hvalue(t)->metatable;
 #if defined(ZLUA_VM) && ZLUA_VM_INLINE_VEC
-    else if (ttis_zvec(t)) {
-      uint16_t vid = zvec_id(t);
-      if (vid > 0 && vid < G(L)->zlua_vtype_count) {
-        if (ttisshrstring(key) && tsvalue(key)->shrlen == 1) {
-          const uint8_t ch = (uint8_t)getstr(tsvalue(key))[0];
-          const int dims = G(L)->zlua_vtypes[vid].dims;
-          int comp = -1;
-          if (ch == G(L)->zlua_vtypes[vid].fieldChar[0]) comp = 0;
-          else if (ch == G(L)->zlua_vtypes[vid].fieldChar[1]) comp = 1;
-          else if (dims == 3 && ch == G(L)->zlua_vtypes[vid].fieldChar[2]) comp = 2;
-          if (comp >= 0) {
-            lua_Number nv;
-            if (!tonumber(val, &nv))
-              luaG_runerror(L, "zlua: expected number for struct float field");
-            TValue *mut = (TValue *)t;
-            if (comp == 0) mut->value_.v2.x = (float)nv;
-            else if (comp == 1) mut->value_.v2.y = (float)nv;
-            else mut->z_ = (float)nv;
+      else if (ttis_zvec(t)) {
+        uint16_t vid = zvec_id(t);
+        if (vid > 0 && vid < G(L)->zlua_vtype_count) {
+          mt = G(L)->zlua_vtypes[vid].mt;
+          if (mt != NULL && mt->zlua_mt_kind != 0 && ttisshrstring(key) && tsvalue(key)->shrlen == 1) {
+            const uint8_t ch = (uint8_t)getstr(tsvalue(key))[0];
+            const int dims = G(L)->zlua_vtypes[vid].dims;
+            int comp = -1;
+            if (ch == G(L)->zlua_vtypes[vid].fieldChar[0]) comp = 0;
+            else if (ch == G(L)->zlua_vtypes[vid].fieldChar[1]) comp = 1;
+            else if (dims == 3 && ch == G(L)->zlua_vtypes[vid].fieldChar[2]) comp = 2;
+            if (comp >= 0) {
+              lua_Number nv;
+              if (!tonumber(val, &nv))
+                luaG_runerror(L, "zlua: expected number for struct float field");
+              TValue *mut = (TValue *)t;
+              if (comp == 0) mut->value_.v2.x = (float)nv;
+              else if (comp == 1) mut->value_.v2.y = (float)nv;
+              else mut->z_ = (float)nv;
+              return;
+            }
+          }
+        }
+      }
+#endif
+      if (mt != NULL && mt->zlua_mt_kind != 0) {
+        if (mt->zlua_mt_kind == 3 && ttisinteger(key) && ttisfulluserdata(t)) {
+          zlua_vm_array_set(L, mt, t, key, val);
+          return;
+        }
+        if (mt->zlua_mt_kind == 2 && !ttisstring(key)) {
+          const TValue *indexerSet = luaH_getint(mt, 2);
+          if (!ttisnil(indexerSet)) {
+            zlua_vm_call_indexer_set(L, indexerSet, t, key, val);
             return;
           }
         }
-        mt = G(L)->zlua_vtypes[vid].mt;
-      }
-    }
-#endif
-    if (mt != NULL && mt->zlua_mt_kind != 0) {
-      if (mt->zlua_mt_kind == 3 && ttisinteger(key) && ttisfulluserdata(t)) {
-        zlua_vm_array_set(L, mt, t, key, val);
-        return;
-      }
-      if (mt->zlua_mt_kind == 2 && !ttisstring(key)) {
-        const TValue *indexerSet = luaH_getint(mt, 2);
-        if (!ttisnil(indexerSet)) {
-          zlua_vm_call_indexer_set(L, indexerSet, t, key, val);
-          return;
-        }
-      }
-      {
-        Table *setters = hvalue(&mt->zlua_newindex);
-        const TValue *slotv = ttisshrstring(key) ? luaH_getshortstr(setters, tsvalue(key)) : luaH_get(setters, key);
-        if (!ttisnil(slotv) && zlua_is_setter(slotv)) {
-          zlua_vm_call_setter(L, slotv, t, val);
-          return;
-        }
         {
-          /* idx lookup only on failure: distinguish read-only vs missing member / string indexer. */
-          Table *idx = hvalue(&mt->zlua_index);
-          const TValue *idxv = ttisshrstring(key) ? luaH_getshortstr(idx, tsvalue(key)) : luaH_get(idx, key);
-          if (ttisnil(idxv)) {
-            if (mt->zlua_mt_kind == 2) {
-              const TValue *indexerSet = luaH_getint(mt, 2);
-              if (!ttisnil(indexerSet)) {
-                zlua_vm_call_indexer_set(L, indexerSet, t, key, val);
-                return;
-              }
-            }
-            if (mt->zlua_mt_kind == 3 && !ttisstring(key)) {
-              const TValue *arrFallback = luaH_getint(mt, 2);
-              if (!ttisnil(arrFallback)) {
-                zlua_vm_call_indexer_set(L, arrFallback, t, key, val);
-                return;
-              }
-            }
+          Table *setters = hvalue(&mt->zlua_newindex);
+          const TValue *slotv = ttisshrstring(key) ? luaH_getshortstr(setters, tsvalue(key)) : luaH_get(setters, key);
+          if (!ttisnil(slotv) && zlua_is_setter(slotv)) {
+            zlua_vm_call_setter(L, slotv, t, val);
+            return;
           }
           {
-            const TValue *tn = luaH_getshortstr(mt, luaS_newliteral(L, "__zlua_typename"));
-            const char *typeName = (tn != NULL && !ttisnil(tn) && ttisstring(tn))
-                                       ? getstr(tsvalue(tn)) : "?";
-            const char *memberName = ttisstring(key) ? getstr(tsvalue(key)) : "?";
-            if (!ttisnil(idxv))
-              luaG_runerror(L, "zlua: property is read-only: %s.%s", typeName, memberName);
-            luaG_runerror(L, "zlua: member not writable: %s.%s", typeName, memberName);
+            /* idx lookup only on failure: distinguish read-only vs missing member / string indexer. */
+            Table *idx = hvalue(&mt->zlua_index);
+            const TValue *idxv = ttisshrstring(key) ? luaH_getshortstr(idx, tsvalue(key)) : luaH_get(idx, key);
+            if (ttisnil(idxv)) {
+              if (mt->zlua_mt_kind == 2) {
+                const TValue *indexerSet = luaH_getint(mt, 2);
+                if (!ttisnil(indexerSet)) {
+                  zlua_vm_call_indexer_set(L, indexerSet, t, key, val);
+                  return;
+                }
+              }
+              if (mt->zlua_mt_kind == 3 && !ttisstring(key)) {
+                const TValue *arrFallback = luaH_getint(mt, 2);
+                if (!ttisnil(arrFallback)) {
+                  zlua_vm_call_indexer_set(L, arrFallback, t, key, val);
+                  return;
+                }
+              }
+            }
+            {
+              const int isReadOnly = !ttisnil(idxv);
+              TValue keyCopy = *key;
+              luaD_checkstack(L, 2);
+              StkId kAnchor = L->top;
+              ptrdiff_t kOff = savestack(L, kAnchor);
+              setobj2s(L, kAnchor, &keyCopy);
+              L->top = kAnchor + 1;
+              const TValue *tn = luaH_getshortstr(mt, luaS_newliteral(L, "__zlua_typename"));
+              kAnchor = restorestack(L, kOff);
+              const char *typeName = (tn != NULL && !ttisnil(tn) && ttisstring(tn))
+                                         ? getstr(tsvalue(tn)) : "?";
+              const char *memberName = ttisstring(kAnchor) ? getstr(tsvalue(kAnchor)) : "?";
+              if (isReadOnly)
+                luaG_runerror(L, "zlua: property is read-only: %s.%s", typeName, memberName);
+              luaG_runerror(L, "zlua: member not writable: %s.%s", typeName, memberName);
+            }
           }
         }
       }
     }
-  }
 #endif
-  for (loop = 0; loop < MAXTAGLOOP; loop++) {
     const TValue *tm;  /* '__newindex' metamethod */
     if (slot != NULL) {  /* is 't' a table? */
       Table *h = hvalue(t);  /* save 't' table */
@@ -1446,6 +1508,7 @@ void luaV_finishOp (lua_State *L) {
     case OP_UNM: case OP_BNOT: case OP_LEN:
     case OP_GETTABUP: case OP_GETTABLE: case OP_SELF: {
       setobjs2s(L, base + GETARG_A(inst), --L->top);
+      L->top = ci->top;  /* restore top in case OP_GETTABLE anchored rb */
       break;
     }
     case OP_LE: case OP_LT: case OP_EQ: {
@@ -1716,7 +1779,13 @@ void luaV_execute (lua_State *L) {
             }
           }
           else {
-            const int needAnchor = (GETARG_A(i) == GETARG_B(i)) && (ic->kind == ZLUA_IC_EMPTY || ic->epoch != curEpoch);
+            const int icCandidate =
+                ttisfulluserdata(rb) ||
+#if ZLUA_VM_INLINE_VEC
+                ttis_zvec(rb) ||
+#endif
+                (ttistable(rb) && hvalue(rb)->metatable != NULL && hvalue(rb)->metatable->zlua_mt_kind != 0);
+            const int needAnchor = icCandidate && (GETARG_A(i) == GETARG_B(i)) && (ic->kind == ZLUA_IC_EMPTY || ic->epoch != curEpoch);
             ptrdiff_t anchorOff = 0;
             if (needAnchor) {
               Protect(luaD_checkstack(L, 1));
@@ -1799,7 +1868,9 @@ void luaV_execute (lua_State *L) {
         ZLuaICSlot *ic = icTable + (size_t)(ci->u.l.savedpc - codeStart - 1);
         const uint32_t curEpoch = G(L)->zlua_ic_epoch;
         if (ZLUA_VM_LIKELY(ic->epoch == curEpoch && ic->kind == ZLUA_IC_OBJ_METHOD &&
-                           ttisfulluserdata(rb) && uvalue(rb)->metatable == (const Table *)ic->ptrA)) {
+                           ttisfulluserdata(rb) && uvalue(rb)->metatable == (const Table *)ic->ptrA &&
+                           uvalue(rb)->metatable->zlua_mt_kind != 0 &&
+                           hvalue(&uvalue(rb)->metatable->zlua_index)->zlua_shape_ver == ic->u32A)) {
           setobjs2s(L, ra + 1, rb);
           setobj2s(L, ra, (const TValue *)ic->ptrB);
           vmbreak;
@@ -1816,10 +1887,15 @@ void luaV_execute (lua_State *L) {
             rb = RA(i) + 1;
             rc = RKC(i);
             if (ttisfulluserdata(rb) && ISK(GETARG_C(i)) && ttisshrstring(rc)) {
-              Table *mt = uvalue(rb)->metatable;
-              if (mt != NULL && mt->zlua_mt_kind != 0) {
-                if (zlua_rt_populate_get_ic(L, mt, getudatamem(uvalue(rb)), tsvalue(rc), 0, 0, ic) &&
+              Udata *u = uvalue(rb);
+              Table *mt = u->metatable;
+              if (mt != NULL && mt->zlua_mt_kind != 0 &&
+                  u->len >= (size_t)g_zlua_rt_layout.objPtrOffsetInUd + sizeof(void *)) {
+                if (zlua_rt_populate_get_ic(L, mt, getudatamem(u), tsvalue(rc), 0, 0, ic) &&
                     ic->kind == ZLUA_IC_OBJ_METHOD) {
+                  Table *idx = hvalue(&mt->zlua_index);
+                  ic->u32A = idx->zlua_shape_ver;
+                  idx->zlua_ic_cached = 1;
                   ic->epoch = G(L)->zlua_ic_epoch;
                 }
                 else {
@@ -2128,7 +2204,7 @@ void luaV_execute (lua_State *L) {
           ZLuaICSlot *ic = icTable + (size_t)(ci->u.l.savedpc - codeStart - 1);
           const uint32_t curEpoch = G(L)->zlua_ic_epoch;
           if (ttisCclosure(ra)) {
-            const CClosure *ccl = clCvalue(ra);
+            CClosure *ccl = clCvalue(ra);
             if (ZLUA_VM_LIKELY(ic->epoch == curEpoch && ic->ptrA == ccl)) {
               if (ZLUA_VM_LIKELY(zlua_ic_try_call(L, ci, ic, ra, b, nresults))) {
                 base = ci->u.l.base;
@@ -2139,7 +2215,10 @@ void luaV_execute (lua_State *L) {
               if (zlua_rt_populate_call_ic(L, ccl, b - 1, ra + 1, ic)) {
                 ic->ptrA = ccl;
                 ic->epoch = G(L)->zlua_ic_epoch;
+                ccl->zlua_ic_cached = 1;
               }
+              base = ci->u.l.base;
+              ra = RA(i);
             }
           }
 #if ZLUA_VM_INLINE_VEC
@@ -2153,13 +2232,16 @@ void luaV_execute (lua_State *L) {
             }
             else if (g_zlua_rt_layout.initialized && h->metatable != NULL &&
                      (ic->kind == ZLUA_IC_EMPTY || ic->epoch != curEpoch)) {
-              const TValue *tm = fasttm(L, h->metatable, TM_CALL);
+              const TValue *tm = luaH_getshortstr(h->metatable, G(L)->tmname[TM_CALL]);
               if (tm != NULL && ttisCclosure(tm) && clCvalue(tm)->f == zlua_fast_call_struct_ctor) {
                 if (zlua_rt_populate_call_ic(L, clCvalue(tm), b, ra, ic)) {
                   ic->ptrA = h;
+                  ic->flags |= 4; /* table __call only */
                   ic->epoch = G(L)->zlua_ic_epoch;
                   h->zlua_ic_cached = 1;
                 }
+                base = ci->u.l.base;
+                ra = RA(i);
               }
             }
           }
