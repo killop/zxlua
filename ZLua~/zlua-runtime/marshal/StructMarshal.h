@@ -41,11 +41,11 @@ class StructMarshal
     {
         IL2CPP_ASSERT(!klass->has_references && metatableRefIndex != LUA_NOREF);
 #if defined(ZLUA_FASTMT_V3)
-        ByValUserDataHeader* header = static_cast<ByValUserDataHeader*>(zlua_fast_alloc_blittable(L, metatableRefIndex, sizeof(ByValUserDataHeader) + payloadSize));
-        header->header.Init(UserDataKind::ByVal);
-        header->pooled = 0;
-        header->klass = klass;
-        std::memcpy(header->InlinePayload(), dataAddr, payloadSize);
+        ByValUserDataHeader header{};
+        header.header.Init(UserDataKind::ByVal);
+        header.pooled = 0;
+        header.klass = klass;
+        zlua_fast_push_blittable(L, metatableRefIndex, &header, sizeof(ByValUserDataHeader), dataAddr, payloadSize);
 #else
         ByValUserDataHeader* header = static_cast<ByValUserDataHeader*>(LuaNewUserData(L, sizeof(ByValUserDataHeader) + payloadSize));
         header->header.Init(UserDataKind::ByVal);

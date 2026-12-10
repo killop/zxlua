@@ -440,6 +440,10 @@ extern "C" LUA_API int zlua_fast_direct_get(lua_State* L, const void* rawCtx, vo
         }
         Il2CppException* caught = nullptr;
         int retTag = 0;
+#if defined(ZLUA_FASTMT_V3)
+        ZLuaFastFrame fastFrame;
+        zlua_fast_enter_frame(L, &fastFrame);
+#endif
         try
         {
             StructPayloadCallScope scope;
@@ -478,6 +482,9 @@ extern "C" LUA_API int zlua_fast_direct_get(lua_State* L, const void* rawCtx, vo
             LuaException::CallLuaError(L, caught);
             return 0;
         }
+#if defined(ZLUA_FASTMT_V3)
+        zlua_fast_leave_frame(L, &fastFrame);
+#endif
         return retTag;
     }
     case FastDirectKind::StaticPropInt32:
@@ -494,6 +501,10 @@ extern "C" LUA_API int zlua_fast_direct_get(lua_State* L, const void* rawCtx, vo
         Il2CppMethodPointer fn = ctx->directGetterFn;
         Il2CppException* caught = nullptr;
         int retTag = 0;
+#if defined(ZLUA_FASTMT_V3)
+        ZLuaFastFrame fastFrame;
+        zlua_fast_enter_frame(L, &fastFrame);
+#endif
         try
         {
             StructPayloadCallScope scope;
@@ -532,6 +543,9 @@ extern "C" LUA_API int zlua_fast_direct_get(lua_State* L, const void* rawCtx, vo
             LuaException::CallLuaError(L, caught);
             return 0;
         }
+#if defined(ZLUA_FASTMT_V3)
+        zlua_fast_leave_frame(L, &fastFrame);
+#endif
         return retTag;
     }
     default:
@@ -712,6 +726,10 @@ extern "C" LUA_API int zlua_fast_direct_set(lua_State* L, const void* rawCtx, vo
         }
         Il2CppException* caught = nullptr;
         int ok = 0;
+#if defined(ZLUA_FASTMT_V3)
+        ZLuaFastFrame fastFrame;
+        zlua_fast_enter_frame(L, &fastFrame);
+#endif
         try
         {
             StructPayloadCallScope scope;
@@ -750,6 +768,9 @@ extern "C" LUA_API int zlua_fast_direct_set(lua_State* L, const void* rawCtx, vo
             LuaException::CallLuaError(L, caught);
             return 0;
         }
+#if defined(ZLUA_FASTMT_V3)
+        zlua_fast_leave_frame(L, &fastFrame);
+#endif
         return ok;
     }
     default:
