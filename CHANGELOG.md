@@ -8,6 +8,27 @@
 
 ## [Unreleased] - 2026-12-10
 
+### Batch 2 审核缺陷修复（全部 ZLua 原生核心 Critical 缺陷清零）
+- **Full Generic Sharing (FGS) 全线 ABI 与 Editor CppCodeGen 修复（`B-C1`, `B-C14`）**：
+  - `PropertyBridge.cpp` 启用 `ZLuaHasFullGenericSharingSignature` 判定，`PropertyBridgeTemplates.h` 全部 10 个直接访问器改用 `ZLuaCanDirectCallMethodPointer` 并在 `Property*SetterInvokerRefLike` 修正引用/指针参数为 `{value}`（不再误传栈地址 `{&value}`）。
+  - `MethodBridge.cpp` 使用 `ZLuaCanDirectCallMethodPointer` 并拒绝 `byref` 返回进入直调生成桩；`PropertyBridgdeCodegen.cs` 修正 `IsNonArgumentProperty` 改查 `MethodSig.Params.Count`（不再因含 `this` 跳过全部实例属性）并为全部 4 类生成属性桩补充 FGS/HybridCLR `invoker_method` 回退；`MethodBridgeCodegen.cs` 生成桩补齐 `!ZLuaCanDirectCallMethodPointer` 回退并跳过 `byref`/`OpaqueValue` 返回桩。
+  - `CodegenCommon.cs` 修复委托返回绑定 `EnsureByObjMetatableRef`（修复 `__call`/`__gc` 失效与 GC 根泄漏）及 `OpaqueValueMarshal::Pop` 改用动态 `{luaValueIndex}`（不再硬编码 `-1`）。
+- **`ref`/`OpaqueValue` 返回 UAF 修复、`OpaqueValueMarshal` 类型安全与写屏障（`B-C5`, `B-C11`, `B-H2`）**：
+  - `MethodBridge.cpp` 与 `PropertyBridge.cpp` 在返回 `byref`/`OpaqueValue` 结果与 `out` 参数时解引用并按值封送（不再把即将销毁的 `alloca` 栈地址登记进 `s_opaqueParameterDataStack`）；`OpaqueParameterScope` 新增活跃深度校验禁止在作用域外构造悬空句柄。
+  - `OpaqueValueMarshal.cpp` 强制 `byref` 参数类型严格不变性（禁止 `ref Derived` → `ref Base`），禁止值类型按位 `memcpy` 伪装为 `Il2CppObject*`/接口，补全 `IL2CPP_TYPE_ARRAY` 多维数组秩与元素类型校验，并在 `SetValueToHandle` 启用 GC 写屏障；`TypedMarshal::PopByType` 新增 `needsWriteBarrier` 支持并贯通写屏障至引用、字符串与含引用结构体。
+- **`DelegateMarshal` FGS 委托、空 `Invoke` 防护与引用泄漏修复（`B-C10`, `B-M5`, `A-H12`）**：
+  - 移除硬编码 `+24` 字节的 `FgsMethodInfoCopy` 越界拷贝，仅按 `sizeof(MethodInfo)` 安全复制并替换 `invoker_method`；FGS 委托拥有 IL2CPP unresolved stub 时不再强调 `DelegateBridge::Resolve` 报错。
+  - 修复 `FullGenericSharingReflectionInvoke` 对 `byref`/`out` 参数（`OpaqueValueMarshal::Push`）、`UnpackedValues` 实参/返回槽数与 `lua_checkstack` 的处理；`DelegateMarshal::Pop` 补 RAII 守卫防止异常泄漏 `funcRef`；`DelegateBridge` 与 `DelegateMarshal` 拒绝抽象/开放泛型/`MulticastDelegate` 类型。
+- **IL2CPP 异常边界、多维/有界数组与核心运行时加固（`B-C3`, `B-C4`, `B-H3`, `B-H4`, `B-H6`, `B-H13`, `B-M2`, `B-M4`, `B-M5`, `B-M6`）**：
+  - 补全 `TypeRegistryCommon.cpp`、`TypeRegistryArray.cpp`、`LuaEnv.cpp`（`ZLuaPrint`）全部 `lua_CFunction` 的 `ZLUA_TRY_BEGIN/END` 边界，清空全 C++ 运行时 `ZLUA_TRY_BEGIN` 内所有原生 `luaL_error`/`luaL_check*`/`lua_call`（消除 C++ `longjmp` UB 与 `StructPayloadCallScope` 泄漏），并将 `LuaException::Throw*` 标为 `NORETURN`。
+  - `TypeRegistryArray.cpp` 实现多维数组逐维上下界校验与 1D 有界数组 `T[*]` 下界偏移换算；`ZLuaLib.cpp` 使用 `Class::GetBoundedArrayClass` 构造有界数组、`std::vector` 解除 32 泛型参限制并拦截 `ZLuaBox` 对 `void`/开放泛型/`Span<T>` 的非法装箱；`TypeRegistryCommon.cpp` 限制 FastMetatable kind 3 仅用于 0 基 `SZARRAY`，委托调用支持可选默认参数与 `params`，静态字段补 `.cctor`/`[ThreadStatic]`/`readonly` 检查。
+  - 移除 `AssemblyRegistry.cpp:30` 冗余 `#include "lua/lauxlib.h"`；`LuaEnv::Initialize` 失败自动回滚 `Shutdown()`；`LuaGlobalRefs::FindModuleFunctionRef` 与 `LuaInternalCalls` 补受保护字段查找与 RAII `ownedRef` 守卫。
+- **Mono 核心 Critical 缺陷全部修复（`B-C15`, `B-C16`, `B-C17`, `B-C7`, `B-C8`, `B-H18`, `A-M8`）**：
+  - `ByValInstanceOps.cs` 与 `PointerMethodInvoker.cs` 修正 `Nullable<T>` 参数 IL 发射直接使用 `unbox.any Nullable<T>`（消除非法 IL 与空值崩溃）。
+  - `LuaEnv.cs` 调整 `Dispose()` 顺序为先 `lua_close` 再清理 `ClosurePin`/注册表（确保关闭期 `__gc` 回调不跳转至已释放委托），`~LuaEnv()` 终结器线程不再抛出跨线程异常；`ClosurePin.TryGetMethodTag` 校验 `s_tagHandlePtrs` 归属后再调用 `GCHandle.FromIntPtr`。
+  - `StructOpaqueScope.cs` 改用 46 位（64 位下 30 位代数 + 16 位槽位，兼容 LuaJIT 47 位上限）与 31 位（32 位平台零溢出）句柄编码。
+  - Mono `UserDataHeader` 增加 `'Z','L'` 魔数校验，`ObjectRegistry.cs` 改用 C# freelist + 身份守卫管理弱值缓存表（消除弱表 `luaL_ref` 环路损坏），先绑元表再注册强引用槽位，`CastInPlace` 拒绝 `Nullable<T>`，`PopThis` 严检 `LuaDataType.UserData` 与有效性；`XLuaCompatLib.Cast` 对同类型 ByVal 结构体保留原值不误装箱。
+
 ### Batch 1 审核缺陷修复（全部 ZXLua 二开 Critical + 核心 VM / Runtime 内存与 ABI 安全）
 - **Mono 默认宏对齐与回调安全（`B-C18`, `B-C19`, `A-C10`）**：
   - 统一 `LuaDll.cs`、`LuaConsts.cs`、`EmmyLuaDebugger.cs`、`LuaDllExtension.cs`、`LuaCallbackGate.cs` 与 `XLuaCompatRuntimeMono.cs` 的 `#else` 默认版本分支为 Lua 5.5（`ZLUA_MONO_LUA55` / `ZLUA_MONO_LUA54_OR_NEWER`），修复未定义 `ZLUA_LUA_*` 宏时 `EntryPointNotFoundException` 启动崩溃。
