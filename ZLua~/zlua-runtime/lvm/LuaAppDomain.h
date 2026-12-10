@@ -36,6 +36,12 @@ namespace zlua
         /// Host Reset: teardown state, recreate, install loader.
         static void ResetFromManaged(Il2CppDelegate* moduleLoaderDelegate);
 
+        /// xLua compatibility lifecycle helpers.
+        static bool IsInitialized();
+        static void EnsureInitializedFromManaged(Il2CppDelegate* moduleLoaderDelegate);
+        static void SetModuleLoaderFromManaged(Il2CppDelegate* moduleLoaderDelegate);
+        static void ShutdownFromManaged();
+
     private:
         static void InitializeProcessOnce();
         static void InitializeState();

@@ -126,4 +126,39 @@ void LuaAppDomain::ResetFromManaged(Il2CppDelegate* moduleLoaderDelegate)
     LuaLoader::SetModuleLoader(moduleLoaderDelegate);
     s_hostInitialized = true;
 }
+
+bool LuaAppDomain::IsInitialized()
+{
+    return LuaEnv::GetState() != nullptr;
+}
+
+void LuaAppDomain::EnsureInitializedFromManaged(Il2CppDelegate* moduleLoaderDelegate)
+{
+    LuaEnv::EnsureMainThread();
+    InitializeProcessOnce();
+    if (LuaEnv::GetState() == nullptr)
+    {
+        InitializeState();
+    }
+    if (moduleLoaderDelegate != nullptr)
+    {
+        LuaLoader::SetModuleLoader(moduleLoaderDelegate);
+    }
+    s_hostInitialized = true;
+}
+
+void LuaAppDomain::SetModuleLoaderFromManaged(Il2CppDelegate* moduleLoaderDelegate)
+{
+    LuaEnv::EnsureMainThread();
+    if (moduleLoaderDelegate != nullptr)
+    {
+        LuaLoader::SetModuleLoader(moduleLoaderDelegate);
+    }
+}
+
+void LuaAppDomain::ShutdownFromManaged()
+{
+    LuaEnv::EnsureMainThread();
+    ShutdownState();
+}
 } // namespace zlua
