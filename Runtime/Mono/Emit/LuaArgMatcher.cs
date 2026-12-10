@@ -435,8 +435,82 @@ namespace ZLua.Emit
                 return false;
             }
 
+            if (declaredType == typeof(XLua.LuaTable))
+            {
+                if (luaType == LuaDataType.Table)
+                {
+                    score = 20;
+                    return true;
+                }
+
+                if (luaType == LuaDataType.Nil)
+                {
+                    score = 1;
+                    return true;
+                }
+
+                return false;
+            }
+
+            if (declaredType == typeof(XLua.LuaFunction))
+            {
+                if (luaType == LuaDataType.Function)
+                {
+                    score = 20;
+                    return true;
+                }
+
+                if (luaType == LuaDataType.Nil)
+                {
+                    score = 1;
+                    return true;
+                }
+
+                return false;
+            }
+
+            if (declaredType == typeof(XLua.LuaUserData))
+            {
+                if (luaType == LuaDataType.UserData)
+                {
+                    score = 15;
+                    return true;
+                }
+
+                if (luaType == LuaDataType.Nil)
+                {
+                    score = 1;
+                    return true;
+                }
+
+                return false;
+            }
+
+            if (declaredType == typeof(XLua.LuaBase))
+            {
+                if (luaType == LuaDataType.Table || luaType == LuaDataType.Function || luaType == LuaDataType.UserData)
+                {
+                    score = 15;
+                    return true;
+                }
+
+                if (luaType == LuaDataType.Nil)
+                {
+                    score = 1;
+                    return true;
+                }
+
+                return false;
+            }
+
             if (StructMarshal.IsStructType(declaredType))
             {
+                if (luaType == LuaDataType.Table)
+                {
+                    score = 4;
+                    return true;
+                }
+
                 if (luaType != LuaDataType.UserData)
                 {
                     return false;
@@ -489,6 +563,12 @@ namespace ZLua.Emit
 
             if (declaredType.IsArray && declaredType.GetArrayRank() == 1)
             {
+                if (luaType == LuaDataType.String && declaredType == typeof(byte[]))
+                {
+                    score = 8;
+                    return true;
+                }
+
                 if (luaType == LuaDataType.Table)
                 {
                     score = 5;
@@ -554,6 +634,12 @@ namespace ZLua.Emit
 
             if (luaType == LuaDataType.Function)
             {
+                if (declaredType == typeof(object))
+                {
+                    score = 2;
+                    return true;
+                }
+
                 if (!typeof(Delegate).IsAssignableFrom(declaredType))
                 {
                     return false;
@@ -565,17 +651,45 @@ namespace ZLua.Emit
 
             if (luaType == LuaDataType.Table)
             {
-                if (!declaredType.IsArray)
+                if (declaredType == typeof(object))
                 {
-                    return false;
+                    score = 2;
+                    return true;
                 }
 
-                score = 5;
-                return true;
+                if (declaredType.IsArray)
+                {
+                    score = 5;
+                    return true;
+                }
+
+                if (declaredType.IsClass && !declaredType.IsAbstract && declaredType.GetConstructor(Type.EmptyTypes) != null)
+                {
+                    score = 4;
+                    return true;
+                }
+
+                return false;
             }
 
             if (luaType == LuaDataType.UserData)
             {
+                unsafe
+                {
+                    ByValUserDataHeader* byVal = StructMarshal.GetByValHeader(L, index);
+                    if (byVal != null)
+                    {
+                        Type structType = TypeHandleStore.GetType(byVal->TypeHandle);
+                        if (structType != null && declaredType.IsAssignableFrom(structType))
+                        {
+                            score = declaredType == structType ? 20 : (declaredType == typeof(object) ? 2 : 10);
+                            return true;
+                        }
+
+                        return false;
+                    }
+                }
+
                 if (!ObjectRegistry.TryGetObject(L, index, out object obj))
                 {
                     return false;

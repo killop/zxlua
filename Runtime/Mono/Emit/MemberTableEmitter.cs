@@ -20,7 +20,10 @@
 
 using System;
 using System.Collections.Generic;
+using System.Reflection;
+using ZLua.Marshaling;
 using ZLua.Mt;
+using ZLua.Utils;
 
 namespace ZLua.Emit
 {
@@ -31,6 +34,25 @@ namespace ZLua.Emit
     /// </summary>
     internal static class MemberTableEmitter
     {
+        private static readonly (string OpName, string MetaName, bool IsUnary)[] s_operatorMap =
+        {
+            ("op_Addition", LuaConsts.MetaAdd, false),
+            ("op_Subtraction", LuaConsts.MetaSub, false),
+            ("op_Multiply", LuaConsts.MetaMul, false),
+            ("op_Division", LuaConsts.MetaDiv, false),
+            ("op_Modulus", LuaConsts.MetaMod, false),
+            ("op_UnaryNegation", LuaConsts.MetaUnm, true),
+            ("op_Equality", LuaConsts.MetaEq, false),
+            ("op_LessThan", LuaConsts.MetaLt, false),
+            ("op_LessThanOrEqual", LuaConsts.MetaLe, false),
+            ("op_BitwiseAnd", LuaConsts.MetaBand, false),
+            ("op_BitwiseOr", LuaConsts.MetaBor, false),
+            ("op_ExclusiveOr", LuaConsts.MetaBxor, false),
+            ("op_OnesComplement", LuaConsts.MetaBnot, true),
+            ("op_LeftShift", LuaConsts.MetaShl, false),
+            ("op_RightShift", LuaConsts.MetaShr, false),
+        };
+
         internal static void Fill(IntPtr L, TypeBinding binding, int typeTableIndex)
         {
             if (binding == null)
@@ -53,7 +75,27 @@ namespace ZLua.Emit
                 FillMap(L, binding, binding.ByValInstanceTables, binding.ByValInstanceMap, isStatic: false, isByVal: true);
             }
 
+            BindOperatorsToInstanceMetatables(L, binding, typeTableIndex);
             ConstructorEmitter.BindCall(L, typeTableIndex, binding);
+        }
+
+        internal static void FillItems(
+            IntPtr L,
+            TypeBinding binding,
+            MemberTableSet tables,
+            List<MetaInfo> items,
+            bool isStatic,
+            bool isByVal)
+        {
+            if (items == null || items.Count == 0)
+            {
+                return;
+            }
+
+            for (int i = 0; i < items.Count; i++)
+            {
+                EmitSingle(L, binding, tables, items[i], isStatic, isByVal);
+            }
         }
 
         private static void FillMap(
@@ -66,34 +108,227 @@ namespace ZLua.Emit
         {
             foreach (KeyValuePair<string, MetaInfo> kv in map)
             {
-                MetaInfo info = kv.Value;
-                switch (info.Kind)
+                EmitSingle(L, binding, tables, kv.Value, isStatic, isByVal);
+            }
+        }
+
+        private static void EmitSingle(
+            IntPtr L,
+            TypeBinding binding,
+            MemberTableSet tables,
+            MetaInfo info,
+            bool isStatic,
+            bool isByVal)
+        {
+            switch (info.Kind)
+            {
+                case MetaKind.Field:
+                    FieldEmitter.Write(
+                        L,
+                        tables.FieldGetterTableRef,
+                        tables.FieldSetterTableRef,
+                        info.Field,
+                        isStatic,
+                        isByVal);
+                    break;
+
+                case MetaKind.Property:
+                    PropertyEmitter.Write(
+                        L,
+                        tables.FieldGetterTableRef,
+                        tables.FieldSetterTableRef,
+                        info.Property,
+                        isStatic,
+                        isByVal);
+                    break;
+
+                case MetaKind.Method:
+                    MethodEmitter.Write(L, tables.MethodTableRef, info, binding.Type, isStatic, isByVal);
+                    break;
+
+                case MetaKind.Event:
+                    EmitEventClosure(L, tables.MethodTableRef, info.Event, binding.Type, isStatic, isByVal);
+                    break;
+            }
+        }
+
+        private static void EmitEventClosure(
+            IntPtr L,
+            int methodTableRef,
+            EventInfo ev,
+            Type ownerType,
+            bool isStatic,
+            bool isByVal)
+        {
+            if (ev == null)
+            {
+                return;
+            }
+
+            MethodInfo addMethod = ev.GetAddMethod(nonPublic: false);
+            MethodInfo removeMethod = ev.GetRemoveMethod(nonPublic: false);
+            Type handlerType = ev.EventHandlerType;
+            if (handlerType == null)
+            {
+                return;
+            }
+
+            LuaCSFunction closure = luaState =>
+            {
+                LuaCallbackBoundary.Enter();
+                try
                 {
-                    case MetaKind.Field:
-                        FieldEmitter.Write(
-                            L,
-                            tables.FieldGetterTableRef,
-                            tables.FieldSetterTableRef,
-                            info.Field,
-                            isStatic,
-                            isByVal);
-                        break;
+                    try
+                    {
+                        int opIdx = isStatic ? 1 : 2;
+                        int fnIdx = isStatic ? 2 : 3;
+                        if (LuaDll.lua_gettop(luaState) < fnIdx || LuaDll.lua_type(luaState, opIdx) != LuaDataType.String)
+                        {
+                            LuaCallbackBoundary.Throw($"xlua event '{ev.Name}' expects ('+'|'-', handler)");
+                        }
 
-                    case MetaKind.Property:
-                        PropertyEmitter.Write(
-                            L,
-                            tables.FieldGetterTableRef,
-                            tables.FieldSetterTableRef,
-                            info.Property,
-                            isStatic,
-                            isByVal);
-                        break;
+                        string op = LuaDllExtension.tostring(luaState, opIdx);
+                        MethodInfo targetMethod;
+                        if (op == "+")
+                        {
+                            targetMethod = addMethod;
+                        }
+                        else if (op == "-")
+                        {
+                            targetMethod = removeMethod;
+                        }
+                        else
+                        {
+                            LuaCallbackBoundary.Throw($"xlua event '{ev.Name}' expects '+' or '-', got '{op}'");
+                            return 0;
+                        }
 
-                    case MetaKind.Method:
-                        MethodEmitter.Write(L, tables.MethodTableRef, info, binding.Type, isStatic, isByVal);
-                        break;
+                        if (targetMethod == null)
+                        {
+                            LuaCallbackBoundary.Throw($"xlua event '{ev.Name}' does not support '{op}'");
+                        }
+
+                        object targetObj = null;
+                        if (!isStatic)
+                        {
+                            targetObj = isByVal
+                                ? StructMarshal.PopValue(luaState, 1, ownerType)
+                                : ObjectRegistry.PopThis(luaState, 1);
+                        }
+
+                        Delegate handler = DelegateMarshal.Pop(luaState, fnIdx, handlerType);
+                        targetMethod.Invoke(targetObj, new object[] { handler });
+                        return 0;
+                    }
+                    catch (TargetInvocationException tie) when (tie.InnerException != null)
+                    {
+                        return LuaCallbackBoundary.ToLuaError(luaState, tie.InnerException);
+                    }
+                    catch (Exception ex)
+                    {
+                        return LuaCallbackBoundary.ToLuaError(luaState, ex);
+                    }
+                }
+                finally
+                {
+                    LuaCallbackBoundary.Leave();
+                }
+            };
+
+            ClosurePin.WriteToTable(L, methodTableRef, ev.Name, closure);
+        }
+
+        private static void BindOperatorsToInstanceMetatables(IntPtr L, TypeBinding binding, int typeTableIndex)
+        {
+            if (binding.StaticTables == null || !binding.StaticTables.IsValid || typeof(Delegate).IsAssignableFrom(binding.Type))
+            {
+                return;
+            }
+
+            int absTypeTable = LuaDll.lua_absindex(L, typeTableIndex);
+            LuaDll.lua_rawgeti(L, LuaConsts.LuaRegistryIndex, binding.StaticTables.MethodTableRef);
+            int staticMethodsIdx = LuaDll.lua_gettop(L);
+
+            try
+            {
+                for (int i = 0; i < s_operatorMap.Length; i++)
+                {
+                    (string opName, string metaName, bool isUnary) = s_operatorMap[i];
+                    if (!binding.StaticMap.ContainsKey(opName))
+                    {
+                        continue;
+                    }
+
+                    LuaDataType fnType = LuaDll.lua_getfield(L, staticMethodsIdx, opName);
+                    if (fnType != LuaDataType.Function)
+                    {
+                        LuaDll.lua_pop(L, 1);
+                        continue;
+                    }
+
+                    if (isUnary)
+                    {
+                        // Lua 5.2+ passes (a, a) to __unm / __bnot; trim to 1 arg for C# unary operator.
+                        int opRef = LuaDll.luaL_ref(L, LuaConsts.LuaRegistryIndex);
+                        LuaCSFunction unaryWrap = WrapUnaryOperator(opRef);
+                        ClosurePin.Push(L, unaryWrap);
+                    }
+
+                    int opClosureIdx = LuaDll.lua_gettop(L);
+
+                    AssignMetamethodOnField(L, absTypeTable, LuaConsts.ByValInstanceMt, metaName, opClosureIdx);
+                    AssignMetamethodOnField(L, absTypeTable, LuaConsts.ByObjInstanceMt, metaName, opClosureIdx);
+
+                    LuaDll.lua_pop(L, 1);
                 }
             }
+            finally
+            {
+                LuaDll.lua_pop(L, 1); // staticMethodsIdx
+            }
+        }
+
+        private static void AssignMetamethodOnField(IntPtr L, int typeTableIdx, string mtFieldName, string metaName, int closureIdx)
+        {
+            LuaDll.lua_pushstring(L, mtFieldName);
+            LuaDll.lua_rawget(L, typeTableIdx);
+            if (LuaDll.lua_istable(L, -1))
+            {
+                LuaDll.lua_pushvalue(L, closureIdx);
+                LuaDll.lua_setfield(L, -2, metaName);
+            }
+
+            LuaDll.lua_pop(L, 1);
+        }
+
+        private static LuaCSFunction WrapUnaryOperator(int opClosureRef)
+        {
+            return L =>
+            {
+                LuaCallbackBoundary.Enter();
+                try
+                {
+                    try
+                    {
+                        LuaDll.lua_rawgeti(L, LuaConsts.LuaRegistryIndex, opClosureRef);
+                        LuaDll.lua_pushvalue(L, 1);
+                        if (LuaDll.lua_pcall(L, 1, 1, 0) != 0)
+                        {
+                            return LuaCallbackGate.ErrorSentinel;
+                        }
+
+                        return 1;
+                    }
+                    catch (Exception ex)
+                    {
+                        return LuaCallbackBoundary.ToLuaError(L, ex);
+                    }
+                }
+                finally
+                {
+                    LuaCallbackBoundary.Leave();
+                }
+            };
         }
     }
 }

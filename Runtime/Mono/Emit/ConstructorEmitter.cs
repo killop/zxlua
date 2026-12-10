@@ -33,6 +33,23 @@ namespace ZLua.Emit
         internal static void BindCall(IntPtr L, int typeTableIndex, TypeBinding binding)
         {
             Type type = binding.Type;
+
+            // Open generic definition called directly: CS.System.Collections.Generic['List`1'](CS.System.Int32)
+            if (type.IsGenericTypeDefinition)
+            {
+                ClosurePin.Push(L, CompileOpenGenericTypeCall(type));
+                SetCall(L, typeTableIndex);
+                return;
+            }
+
+            // Delegate type constructor: CS.System.Action(luaFunc) OR CS.System.Action(CS.System.Int32) for Action<int>
+            if (typeof(Delegate).IsAssignableFrom(type) && !type.IsAbstract)
+            {
+                ClosurePin.Push(L, CompileDelegateCtor(type));
+                SetCall(L, typeTableIndex);
+                return;
+            }
+
             if (type.IsAbstract || type.IsInterface)
             {
                 ClearCall(L, typeTableIndex);
@@ -206,6 +223,121 @@ namespace ZLua.Emit
             }
 
             return true;
+        }
+
+        private static LuaCSFunction CompileOpenGenericTypeCall(Type genericDef)
+        {
+            return L =>
+            {
+                LuaCallbackBoundary.Enter();
+                try
+                {
+                    try
+                    {
+                        int argCount = LuaDll.lua_gettop(L) - 1;
+                        Type[] genericParams = genericDef.GetGenericArguments();
+                        if (argCount != genericParams.Length)
+                        {
+                            LuaCallbackBoundary.Throw(
+                                $"generic arg count mismatch for {genericDef.FullName}: expected {genericParams.Length}, got {argCount}");
+                        }
+
+                        var typeArgs = new Type[argCount];
+                        for (int i = 0; i < argCount; i++)
+                        {
+                            Type argType = TypeRegistry.ResolveTypeArg(L, i + 2);
+                            if (argType == null)
+                            {
+                                LuaCallbackBoundary.Throw($"generic arg {i + 1} is not a type");
+                            }
+
+                            typeArgs[i] = argType;
+                        }
+
+                        Type closed = genericDef.MakeGenericType(typeArgs);
+                        TypeRegistry.PushInternedTypeTable(L, closed);
+                        return 1;
+                    }
+                    catch (Exception ex)
+                    {
+                        return LuaCallbackBoundary.ToLuaError(L, ex);
+                    }
+                }
+                finally
+                {
+                    LuaCallbackBoundary.Leave();
+                }
+            };
+        }
+
+        private static LuaCSFunction CompileDelegateCtor(Type delegateType)
+        {
+            return L =>
+            {
+                LuaCallbackBoundary.Enter();
+                try
+                {
+                    try
+                    {
+                        int argCount = LuaDll.lua_gettop(L) - 1;
+                        // Support CS.System.Action(CS.System.Int32) -> Action<int> when sibling generic definition exists!
+                        if (argCount >= 1 && !delegateType.IsGenericType)
+                        {
+                            bool allTypes = true;
+                            var typeArgs = new Type[argCount];
+                            for (int i = 0; i < argCount; i++)
+                            {
+                                Type t = TypeRegistry.ResolveTypeArg(L, i + 2);
+                                if (t == null)
+                                {
+                                    allTypes = false;
+                                    break;
+                                }
+
+                                typeArgs[i] = t;
+                            }
+
+                            if (allTypes)
+                            {
+                                string genericName = delegateType.FullName + "`" + argCount;
+                                Type siblingGeneric = TypeRegistry.ResolveTypeFromName(genericName);
+                                if (siblingGeneric != null && siblingGeneric.IsGenericTypeDefinition)
+                                {
+                                    Type closed = siblingGeneric.MakeGenericType(typeArgs);
+                                    TypeRegistry.PushInternedTypeTable(L, closed);
+                                    return 1;
+                                }
+                            }
+                        }
+
+                        if (argCount != 1)
+                        {
+                            LuaCallbackBoundary.Throw(
+                                $"delegate constructor {delegateType.FullName} expects 1 argument (function or delegate), got {argCount}");
+                        }
+
+                        Delegate del = DelegateMarshal.Pop(L, 2, delegateType);
+                        if (del == null)
+                        {
+                            LuaDll.lua_pushnil(L);
+                        }
+                        else
+                        {
+                            ObjectMarshal.Push(L, del, delegateType);
+                        }
+
+                        return 1;
+                    }
+                    catch (Exception ex)
+                    {
+                        return LuaCallbackBoundary.ToLuaError(L, ex);
+                    }
+                }
+                finally
+                {
+                    LuaCallbackBoundary.Leave();
+                }
+            };
         }
 
         private static LuaCSFunction CompileDefaultStructCtor(Type type)
