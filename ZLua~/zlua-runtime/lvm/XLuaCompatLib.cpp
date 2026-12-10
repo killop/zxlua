@@ -30,6 +30,7 @@
 #include "vm/Runtime.h"
 
 #include <cerrno>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <string>
@@ -114,11 +115,14 @@ static int XLuaImportGenericType(lua_State* L)
 static int XLuaLoadAssembly(lua_State* L)
 {
     ZLUA_TRY_BEGIN()
-    const char* asmName = luaL_checkstring(L, 1);
+    const int t = lua_type(L, 1);
+    if (t != LUA_TSTRING && t != LUA_TNUMBER)
+        LuaException::Throw("xlua.load_assembly: #1 param must be a string");
+    const char* asmName = lua_tostring(L, 1);
     if (asmName != nullptr && asmName[0] != '\0')
     {
         il2cpp::vm::Assembly::Load(asmName);
-        MetadataUtil::ClearXLuaTypeCaches();
+        MetadataUtil::ClearXLuaTypeLookupCache();
     }
     return 0;
     ZLUA_TRY_END(L)
@@ -249,7 +253,10 @@ static int XLuaAccess(lua_State* L)
         LuaException::Throw("xlua.access: can not find c# type");
     il2cpp::vm::Class::Init(klass);
 
-    const char* memberName = luaL_checkstring(L, 2);
+    const int nameType = lua_type(L, 2);
+    if (nameType != LUA_TSTRING && nameType != LUA_TNUMBER)
+        LuaException::Throw("xlua.access: #2 param must be a string");
+    const char* memberName = lua_tostring(L, 2);
     FieldInfo* field = FindFieldInHierarchy(klass, memberName);
     const PropertyInfo* prop = field == nullptr ? FindPropertyInHierarchy(klass, memberName) : nullptr;
 
@@ -258,15 +265,25 @@ static int XLuaAccess(lua_State* L)
         if (field != nullptr)
         {
             const bool isStatic = !il2cpp::vm::Field::IsInstance(field);
+            if (isStatic && MetadataUtil::IsStaticLiteralField(field))
+                LuaException::ThrowFormat("xlua.access: cannot write to const field '%s'", memberName);
+
             const Il2CppType* fieldType = field->type;
             int32_t sz = MetadataUtil::GetValueSize(fieldType);
             void* buf = alloca(sz > 0 ? (size_t)sz : sizeof(void*));
             std::memset(buf, 0, sz > 0 ? (size_t)sz : sizeof(void*));
             TypedMarshal::PopByType(L, 3, buf, fieldType);
 
+            // libil2cpp Field::SetValue / StaticSetValue expect the Il2CppObject* / pointer directly
+            // for reference and pointer types, and a pointer to the value bytes for value types.
+            void* fieldVal = (MetadataUtil::IsReferenceType(fieldType) || MetadataUtil::IsPointerType(fieldType))
+                ? *(void**)buf
+                : buf;
+
             if (isStatic)
             {
-                il2cpp::vm::Field::StaticSetValue(field, buf);
+                il2cpp::vm::Runtime::ClassInit(field->parent);
+                il2cpp::vm::Field::StaticSetValue(field, fieldVal);
             }
             else if (byValPayload != nullptr)
             {
@@ -277,7 +294,7 @@ static int XLuaAccess(lua_State* L)
             }
             else if (obj != nullptr)
             {
-                il2cpp::vm::Field::SetValue(obj, field, buf);
+                il2cpp::vm::Field::SetValue(obj, field, fieldVal);
             }
             else
             {
@@ -289,15 +306,22 @@ static int XLuaAccess(lua_State* L)
         if (prop != nullptr && prop->set != nullptr)
         {
             const bool isStatic = MetadataUtil::IsStaticMethod(prop->set);
+            if (!isStatic && byValPayload == nullptr && obj == nullptr)
+                LuaException::ThrowFormat("xlua.access: instance required for property '%s'", memberName);
+
             const Il2CppType* valType = prop->set->parameters[0];
             int32_t sz = MetadataUtil::GetValueSize(valType);
             void* buf = alloca(sz > 0 ? (size_t)sz : sizeof(void*));
             std::memset(buf, 0, sz > 0 ? (size_t)sz : sizeof(void*));
             TypedMarshal::PopByType(L, 3, buf, valType);
-            void* argPtr = MetadataUtil::IsReferenceType(valType) ? *(void**)buf : buf;
+            void* argPtr = (MetadataUtil::IsReferenceType(valType) || MetadataUtil::IsPointerType(valType)) ? *(void**)buf : buf;
             void* params[1] = { argPtr };
-            void* target = isStatic ? nullptr : (byValPayload != nullptr ? byValPayload : (void*)obj);
             const MethodInfo* setter = (!isStatic && obj != nullptr) ? il2cpp::vm::Object::GetVirtualMethod(obj, prop->set) : prop->set;
+            void* target = isStatic
+                ? nullptr
+                : (byValPayload != nullptr
+                    ? byValPayload
+                    : (MetadataUtil::IsValueTypeClass(setter->klass) ? ZLuaObjectUnbox(obj) : (void*)obj));
             Il2CppException* exc = nullptr;
             il2cpp::vm::Runtime::Invoke(setter, target, params, &exc);
             if (exc != nullptr)
@@ -318,6 +342,7 @@ static int XLuaAccess(lua_State* L)
 
         if (isStatic)
         {
+            il2cpp::vm::Runtime::ClassInit(field->parent);
             if (MetadataUtil::IsStaticLiteralField(field))
                 il2cpp::vm::Field::GetDefaultFieldValue(field, buf);
             else
@@ -344,8 +369,15 @@ static int XLuaAccess(lua_State* L)
     if (prop != nullptr && prop->get != nullptr)
     {
         const bool isStatic = MetadataUtil::IsStaticMethod(prop->get);
-        void* target = isStatic ? nullptr : (byValPayload != nullptr ? byValPayload : (void*)obj);
+        if (!isStatic && byValPayload == nullptr && obj == nullptr)
+            LuaException::ThrowFormat("xlua.access: instance required for property '%s'", memberName);
+
         const MethodInfo* getter = (!isStatic && obj != nullptr) ? il2cpp::vm::Object::GetVirtualMethod(obj, prop->get) : prop->get;
+        void* target = isStatic
+            ? nullptr
+            : (byValPayload != nullptr
+                ? byValPayload
+                : (MetadataUtil::IsValueTypeClass(getter->klass) ? ZLuaObjectUnbox(obj) : (void*)obj));
         Il2CppException* exc = nullptr;
         Il2CppObject* ret = il2cpp::vm::Runtime::Invoke(getter, target, nullptr, &exc);
         if (exc != nullptr)
@@ -354,7 +386,7 @@ static int XLuaAccess(lua_State* L)
         if (ret == nullptr)
             lua_pushnil(L);
         else if (!MetadataUtil::IsReferenceType(retType))
-            TypedMarshal::PushByType(L, ZLuaObjectUnbox(ret), retType);
+            TypedMarshal::PushByType(L, ZLuaObjectUnbox(ret), &ret->klass->byval_arg);
         else
             TypedMarshal::PushByType(L, &ret, retType);
         return 1;
@@ -381,7 +413,7 @@ struct GenericMethodFactoryCtx
     Il2CppClass* ownerKlass;
     int explicitIndex;
     size_t matchCount;
-    const MethodInfo** matches;
+    const MethodInfo* matches[1];
 };
 
 static int InvokeGenericMethodFactory(lua_State* L)
@@ -398,8 +430,8 @@ static int InvokeGenericMethodFactory(lua_State* L)
     for (int i = 0; i < n; ++i)
     {
         Il2CppClass* argKlass = TypeRegistryCommon::ResolveTypeArg(L, i + 1);
-        if (argKlass == nullptr)
-            LuaException::ThrowFormat("xlua.get_generic_method: param #%d is not a type", i + 1);
+        if (argKlass == nullptr || argKlass == il2cpp_defaults.void_class || argKlass->is_byref_like || ZLuaIsGenericTypeDefinition(argKlass))
+            LuaException::ThrowFormat("xlua.get_generic_method: param #%d is not a valid generic type argument", i + 1);
         typeArgs[i] = &argKlass->byval_arg;
     }
 
@@ -408,20 +440,28 @@ static int InvokeGenericMethodFactory(lua_State* L)
     {
         if ((size_t)ctx->explicitIndex >= ctx->matchCount)
             LuaException::ThrowFormat("xlua.get_generic_method: index %d out of range", ctx->explicitIndex);
-        openMethod = ctx->matches[ctx->explicitIndex];
+        const MethodInfo* cand = ctx->matches[ctx->explicitIndex];
+        if (MetadataUtil::GetMethodGenericParameterCount(cand) != n)
+            LuaException::ThrowFormat("xlua.get_generic_method: generic argument count mismatch (expected %d, got %d)",
+                                      MetadataUtil::GetMethodGenericParameterCount(cand), n);
+        if (!MetadataUtil::MethodGenericTypeArgsSatisfyConstraints(cand, typeArgs, (uint32_t)n))
+            LuaException::Throw("xlua.get_generic_method: generic type arguments do not satisfy constraints");
+        openMethod = cand;
     }
     else
     {
         for (size_t i = 0; i < ctx->matchCount; ++i)
         {
-            if (MetadataUtil::GetMethodGenericParameterCount(ctx->matches[i]) == n)
+            const MethodInfo* cand = ctx->matches[i];
+            if (MetadataUtil::GetMethodGenericParameterCount(cand) == n
+                && MetadataUtil::MethodGenericTypeArgsSatisfyConstraints(cand, typeArgs, (uint32_t)n))
             {
-                openMethod = ctx->matches[i];
+                openMethod = cand;
                 break;
             }
         }
         if (openMethod == nullptr)
-            openMethod = ctx->matches[0];
+            LuaException::ThrowFormat("xlua.get_generic_method: no generic overload matches %d type argument(s) and constraints", n);
     }
 
     const bool isStatic = MetadataUtil::IsStaticMethod(openMethod);
@@ -466,15 +506,14 @@ static int XLuaGetGenericMethod(lua_State* L)
     if (lua_gettop(L) >= 3 && lua_isinteger(L, 3))
         explicitIndex = (int)lua_tointeger(L, 3);
 
-    GenericMethodFactoryCtx* ctx = LuaMetadataAlloc::MallocAnyZeroed<GenericMethodFactoryCtx>();
+    const size_t totalBytes = sizeof(GenericMethodFactoryCtx) + (matches.size() - 1) * sizeof(const MethodInfo*);
+    GenericMethodFactoryCtx* ctx = static_cast<GenericMethodFactoryCtx*>(LuaNewUserData(L, totalBytes));
     ctx->ownerKlass = klass;
     ctx->explicitIndex = explicitIndex;
     ctx->matchCount = matches.size();
-    ctx->matches = LuaMetadataAlloc::CallocArray<const MethodInfo*>(matches.size());
     for (size_t i = 0; i < matches.size(); ++i)
         ctx->matches[i] = matches[i];
 
-    lua_pushlightuserdata(L, ctx);
     lua_pushcclosure(L, InvokeGenericMethodFactory, 1);
     return 1;
     ZLUA_TRY_END(L)
@@ -510,13 +549,32 @@ static int XLuaMetatableOperation(lua_State* L)
             MetaTableCache::PushByObjMetatable(L, klass);
 
         const int targetMt = lua_gettop(L);
+        if (!lua_istable(L, targetMt))
+        {
+            lua_pop(L, 1);
+            LuaException::ThrowFormat("xlua.metatable_operation: type '%s' has no editable metatable", MetadataUtil::GetTypeFullName(klass));
+        }
+
+        bool touchFastIndex = false;
         lua_pushnil(L);
         while (lua_next(L, 2) != 0)
         {
+            if (lua_type(L, -2) == LUA_TSTRING)
+            {
+                const char* k = lua_tostring(L, -2);
+                if (k != nullptr && (std::strcmp(k, "__index") == 0 || std::strcmp(k, "__newindex") == 0))
+                    touchFastIndex = true;
+            }
             lua_pushvalue(L, -2);
             lua_insert(L, -2);
             lua_rawset(L, targetMt);
         }
+#if defined(ZLUA_MT_HAS_UNSEAL)
+        if (touchFastIndex)
+            zlua_mt_unseal(L, targetMt);
+#else
+        (void)touchFastIndex;
+#endif
         lua_pop(L, 1);
         return 0;
     }
@@ -544,6 +602,7 @@ static int XLuaToFunction(lua_State* L)
     const bool isByVal = !isStatic && MetadataUtil::IsValueTypeClass(ownerKlass) && !ownerKlass->enumtype && !ownerKlass->nullabletype;
     const int closureRef = MetaBinding::CreateDirectMethodClosureRef(L, method, binding, isStatic, isByVal);
     LuaUtil::PushRef(L, closureRef);
+    luaL_unref(L, LUA_REGISTRYINDEX, closureRef);
     return 1;
     ZLUA_TRY_END(L)
 }
@@ -593,6 +652,48 @@ static int XLuaType(lua_State* L)
     ZLUA_TRY_END(L)
 }
 
+static bool TryParseStrictUInt64String(const char* s, uint64_t& outVal)
+{
+    if (s == nullptr)
+        return false;
+    while (*s == ' ' || *s == '\t' || *s == '\r' || *s == '\n')
+        ++s;
+    if (*s == '\0' || *s == '-')
+        return false;
+    if (*s == '+')
+        ++s;
+    int base = 10;
+    if (s[0] == '0' && (s[1] == 'x' || s[1] == 'X'))
+    {
+        base = 16;
+        s += 2;
+    }
+    if (*s == '\0')
+        return false;
+    char* end = nullptr;
+    errno = 0;
+    unsigned long long v = std::strtoull(s, &end, base);
+    if (errno != 0 || end == s)
+        return false;
+    while (*end == ' ' || *end == '\t' || *end == '\r' || *end == '\n')
+        ++end;
+    if (*end != '\0')
+        return false;
+    outVal = static_cast<uint64_t>(v);
+    return true;
+}
+
+static void PushUInt64BitExact(lua_State* L, uint64_t v)
+{
+#if !ZLUA_USE_LUAJIT && (ZLUA_LUA_API_FAMILY >= 503)
+    // Lua 5.3+ has 64-bit lua_Integer: store raw 64-bit pattern so uint64.tostring/compare/divide/remainder
+    // preserve full 64-bit precision up to UINT64_MAX.
+    lua_pushinteger(L, static_cast<lua_Integer>(v));
+#else
+    PrimitiveMarshal::PushUInt64(L, v);
+#endif
+}
+
 static uint64_t ReadUInt64Arg(lua_State* L, int index)
 {
     const int t = lua_type(L, index);
@@ -600,19 +701,20 @@ static uint64_t ReadUInt64Arg(lua_State* L, int index)
     {
         if (lua_isinteger(L, index))
             return static_cast<uint64_t>(zlua_to_int64(L, index));
-        return static_cast<uint64_t>(static_cast<int64_t>(lua_tonumber(L, index)));
+        const double dv = lua_tonumber(L, index);
+        if (!std::isfinite(dv))
+            LuaException::ThrowFormat("uint64 helper got non-finite number at arg #%d", index);
+        if (dv >= 0.0 && dv < 18446744073709551616.0)
+            return static_cast<uint64_t>(dv);
+        if (dv < 0.0 && dv >= -9223372036854775808.0)
+            return static_cast<uint64_t>(static_cast<int64_t>(dv));
+        LuaException::ThrowFormat("uint64 helper number out of range at arg #%d", index);
     }
     if (t == LUA_TSTRING)
     {
-        const char* s = lua_tostring(L, index);
-        if (s != nullptr)
-        {
-            char* end = nullptr;
-            errno = 0;
-            unsigned long long v = std::strtoull(s, &end, 10);
-            if (errno == 0 && end != s && *end == '\0')
-                return static_cast<uint64_t>(v);
-        }
+        uint64_t parsed = 0;
+        if (TryParseStrictUInt64String(lua_tostring(L, index), parsed))
+            return parsed;
     }
     LuaException::ThrowFormat("uint64 helper expects integer or numeric string at arg #%d", index);
     return 0;
@@ -645,7 +747,7 @@ static int XLuaUInt64Divide(lua_State* L)
     const uint64_t b = ReadUInt64Arg(L, 2);
     if (b == 0)
         LuaException::Throw("uint64.divide: divide by zero");
-    PrimitiveMarshal::PushUInt64(L, a / b);
+    PushUInt64BitExact(L, a / b);
     return 1;
     ZLUA_TRY_END(L)
 }
@@ -657,7 +759,7 @@ static int XLuaUInt64Remainder(lua_State* L)
     const uint64_t b = ReadUInt64Arg(L, 2);
     if (b == 0)
         LuaException::Throw("uint64.remainder: divide by zero");
-    PrimitiveMarshal::PushUInt64(L, a % b);
+    PushUInt64BitExact(L, a % b);
     return 1;
     ZLUA_TRY_END(L)
 }
@@ -665,13 +767,14 @@ static int XLuaUInt64Remainder(lua_State* L)
 static int XLuaUInt64Parse(lua_State* L)
 {
     ZLUA_TRY_BEGIN()
-    const char* s = luaL_checkstring(L, 1);
-    char* end = nullptr;
-    errno = 0;
-    unsigned long long v = std::strtoull(s, &end, 10);
-    if (errno != 0 || end == s || *end != '\0')
-        LuaException::ThrowFormat("uint64.parse: invalid uint64 string '%s'", s);
-    PrimitiveMarshal::PushUInt64(L, static_cast<uint64_t>(v));
+    const int t = lua_type(L, 1);
+    if (t != LUA_TSTRING && t != LUA_TNUMBER)
+        LuaException::Throw("uint64.parse: #1 param must be a string");
+    const char* s = lua_tostring(L, 1);
+    uint64_t v = 0;
+    if (!TryParseStrictUInt64String(s, v))
+        LuaException::ThrowFormat("uint64.parse: invalid uint64 string '%s'", s != nullptr ? s : "");
+    PushUInt64BitExact(L, v);
     return 1;
     ZLUA_TRY_END(L)
 }
