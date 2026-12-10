@@ -31,6 +31,18 @@ namespace ZLua
     internal static class StructOpaqueScope
     {
         private static readonly object Sync = new object();
+        // 64-bit: 30-bit generation + 16-bit slot = 46 bits (< LuaJIT's 47-bit lightuserdata limit).
+        // 32-bit: 19-bit generation + 12-bit slot = 31 bits (fits positive Int32 / 32-bit IntPtr).
+        private const int SlotBits64 = 16;
+        private const ulong SlotMask64 = (1UL << SlotBits64) - 1;
+        private const int MaxSlots64 = (1 << SlotBits64) - 1;
+        private const uint MaxGeneration64 = (1u << 30) - 1;
+
+        private const int SlotBits32 = 12;
+        private const uint SlotMask32 = (1u << SlotBits32) - 1;
+        private const int MaxSlots32 = (1 << SlotBits32) - 1;
+        private const uint MaxGeneration32 = (1u << 19) - 1;
+
         private static uint _generation;
         private static readonly List<(GCHandle handle, Type type, uint generation)> Entries =
             new List<(GCHandle, Type, uint)>();
@@ -75,10 +87,25 @@ namespace ZLua
 
             lock (Sync)
             {
-                // Never revive a stale handle when a released slot is reused, even after Reset.
-                if (_generation == uint.MaxValue)
-                    throw new InvalidOperationException("Opaque handle generation exhausted.");
-                uint generation = ++_generation;
+                int maxSlots = IntPtr.Size == 8 ? MaxSlots64 : MaxSlots32;
+                if (Entries.Count >= maxSlots)
+                {
+                    throw new InvalidOperationException("Opaque handle slot capacity exhausted.");
+                }
+
+                uint maxGen = IntPtr.Size == 8 ? MaxGeneration64 : MaxGeneration32;
+                // Advance generation within platform bit budget; wrap safely avoiding active entries.
+                uint generation = _generation >= maxGen ? 1u : _generation + 1u;
+                while (IsGenerationActive(generation))
+                {
+                    generation = generation >= maxGen ? 1u : generation + 1u;
+                    if (generation == _generation)
+                    {
+                        throw new InvalidOperationException("Opaque handle generation exhausted.");
+                    }
+                }
+
+                _generation = generation;
                 int index = Entries.Count;
                 GCHandle handle = GCHandle.Alloc(boxedStruct);
                 try
@@ -88,6 +115,19 @@ namespace ZLua
                 catch { handle.Free(); throw; }
                 return EncodeHandle(generation, index);
             }
+        }
+
+        private static bool IsGenerationActive(uint generation)
+        {
+            for (int i = 0; i < Entries.Count; i++)
+            {
+                if (Entries[i].generation == generation)
+                {
+                    return true;
+                }
+            }
+
+            return false;
         }
 
         internal static bool TryResolve(IntPtr handleId, Type expectedType, out object value)
@@ -182,28 +222,48 @@ namespace ZLua
 
         private static IntPtr EncodeHandle(uint generation, int index)
         {
-            long encoded = ((long)generation << 32) | (uint)(index + 1);
-            return new IntPtr(encoded);
+            if (IntPtr.Size == 8)
+            {
+                ulong encoded = ((ulong)generation << SlotBits64) | (uint)(index + 1);
+                return new IntPtr(unchecked((long)encoded));
+            }
+
+            uint encoded32 = (generation << SlotBits32) | (uint)(index + 1);
+            return new IntPtr(unchecked((int)encoded32));
         }
 
         private static bool TryDecodeHandle(IntPtr handleId, out uint generation, out int index)
         {
             generation = 0;
             index = -1;
-            long encoded = handleId.ToInt64();
-            if (encoded == 0)
+            if (handleId == IntPtr.Zero)
             {
                 return false;
             }
 
-            generation = (uint)(encoded >> 32);
-            uint slot = (uint)(encoded & 0xFFFFFFFF);
-            if (slot == 0)
+            if (IntPtr.Size == 8)
+            {
+                ulong encoded = unchecked((ulong)handleId.ToInt64());
+                uint slot = (uint)(encoded & SlotMask64);
+                generation = (uint)(encoded >> SlotBits64);
+                if (slot == 0 || generation == 0 || generation > MaxGeneration64)
+                {
+                    return false;
+                }
+
+                index = (int)(slot - 1);
+                return true;
+            }
+
+            uint encoded32 = unchecked((uint)handleId.ToInt32());
+            uint slot32 = encoded32 & SlotMask32;
+            generation = encoded32 >> SlotBits32;
+            if (slot32 == 0 || generation == 0 || generation > MaxGeneration32)
             {
                 return false;
             }
 
-            index = (int)(slot - 1);
+            index = (int)(slot32 - 1);
             return true;
         }
     }

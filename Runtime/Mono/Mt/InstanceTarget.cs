@@ -54,7 +54,7 @@ namespace ZLua.Mt
             unsafe
             {
                 UserDataHeader* header = (UserDataHeader*)LuaDll.lua_touserdata(L, index);
-                return header != null ? header->Kind : UserDataKind.Unknown;
+                return header != null ? header->ValidatedKind : UserDataKind.Unknown;
             }
         }
     }

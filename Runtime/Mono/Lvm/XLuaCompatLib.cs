@@ -330,13 +330,19 @@ namespace ZLua.Lvm
                 return 1;
             }
 
-            // Fallback: ByVal struct cast to interface / object
+            // Fallback: ByVal struct cast to exact type (no boxing) or to interface / object
             unsafe
             {
                 ByValUserDataHeader* byVal = StructMarshal.GetByValHeader(L, 1);
                 if (byVal != null)
                 {
                     Type structType = TypeHandleStore.GetType(byVal->TypeHandle);
+                    if (structType == targetType)
+                    {
+                        LuaDll.lua_pushvalue(L, 1);
+                        return 1;
+                    }
+
                     if (structType != null && targetType.IsAssignableFrom(structType))
                     {
                         object boxed = StructMarshal.PopValue(L, 1, structType);

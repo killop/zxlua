@@ -32,6 +32,7 @@ namespace ZLua.Emit
     {
         private static readonly List<LuaCSFunction> s_pins = new List<LuaCSFunction>();
         private static readonly List<GCHandle> s_tagHandles = new List<GCHandle>();
+        private static readonly HashSet<IntPtr> s_tagHandlePtrs = new HashSet<IntPtr>();
 
         internal static void Pin(LuaCSFunction fn)
         {
@@ -49,9 +50,11 @@ namespace ZLua.Emit
         private static GCHandle PinTag(MethodClosureTag tag)
         {
             GCHandle handle = GCHandle.Alloc(tag, GCHandleType.Normal);
+            IntPtr ptr = GCHandle.ToIntPtr(handle);
             lock (s_tagHandles)
             {
                 s_tagHandles.Add(handle);
+                s_tagHandlePtrs.Add(ptr);
             }
 
             return handle;
@@ -106,6 +109,7 @@ namespace ZLua.Emit
                 }
 
                 s_tagHandles.Clear();
+                s_tagHandlePtrs.Clear();
             }
 
             lock (s_pins)
@@ -140,6 +144,16 @@ namespace ZLua.Emit
                 if (ptr == IntPtr.Zero)
                 {
                     return false;
+                }
+
+                // Verify pointer belongs to ClosurePin before calling GCHandle.FromIntPtr
+                // so foreign lightuserdata upvalues never cause an AccessViolation.
+                lock (s_tagHandles)
+                {
+                    if (!s_tagHandlePtrs.Contains(ptr))
+                    {
+                        return false;
+                    }
                 }
 
                 GCHandle handle = GCHandle.FromIntPtr(ptr);

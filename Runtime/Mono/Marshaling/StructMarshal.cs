@@ -71,8 +71,13 @@ namespace ZLua.Marshaling
 
         internal static unsafe ByValUserDataHeader* GetByValHeader(IntPtr L, int index)
         {
+            if (LuaDll.lua_type(L, index) != LuaDataType.UserData)
+            {
+                return null;
+            }
+
             UserDataHeader* header = (UserDataHeader*)LuaDll.lua_touserdata(L, index);
-            if (header == null || header->Kind != UserDataKind.ByVal)
+            if (header == null || !header->IsByVal)
             {
                 return null;
             }
@@ -367,7 +372,7 @@ namespace ZLua.Marshaling
         {
             UIntPtr totalSize = (UIntPtr)(sizeof(ByValUserDataHeader) + Math.Max(payloadSize, 0));
             ByValUserDataHeader* header = (ByValUserDataHeader*)LuaDll.lua_newuserdatauv(L, totalSize, 0);
-            header->Header.Kind = UserDataKind.ByVal;
+            header->Header.Init(UserDataKind.ByVal);
             header->TypeHandle = TypeHandleStore.GetHandle(klass);
 
             if (metatableRefIndex != LuaConsts.LuaNoRef)

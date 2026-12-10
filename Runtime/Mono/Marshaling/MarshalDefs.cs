@@ -34,6 +34,21 @@ namespace ZLua.Marshaling
     internal struct UserDataHeader
     {
         public UserDataKind Kind;
+        public byte Magic0;
+        public byte Magic1;
+        public byte Reserved;
+
+        public void Init(UserDataKind kind)
+        {
+            Kind = kind;
+            Magic0 = (byte)'Z';
+            Magic1 = (byte)'L';
+            Reserved = 0;
+        }
+
+        public bool IsByObj => Kind == UserDataKind.ByObj && Magic0 == (byte)'Z' && Magic1 == (byte)'L';
+        public bool IsByVal => Kind == UserDataKind.ByVal && Magic0 == (byte)'Z' && Magic1 == (byte)'L';
+        public UserDataKind ValidatedKind => (Magic0 == (byte)'Z' && Magic1 == (byte)'L') ? Kind : UserDataKind.Unknown;
     }
 
     /// <summary>
