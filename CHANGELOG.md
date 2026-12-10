@@ -8,6 +8,26 @@
 
 ## [Unreleased] - 2026-12-10
 
+### Batch 3 & Batch 4 审核缺陷修复与全量验证（全部 109/109 审核问题清零）
+- **数值边界、GC 写屏障、`Nullable<T>` 与重载解析加固（`B-H1`, `B-H2`, `B-H5`, `B-M3`, `B-M4`, `A-L5`）**：
+  - 双后端 `LuaCompatible.h` / `PrimitiveMarshal.{h,cs}` 统一校验非整浮点、`NaN`/`Inf` 与整数范围溢出，限定 `luaL_tolstring` polyfill 仅用于 Lua `< 502` 或 LuaJIT。
+  - IL2CPP `ArrayMarshal.cpp` 与 `StructMarshal.cpp` 补全逐元素/字段 GC 写屏障，移除循环内 `alloca` 栈溢出风险（大结构体/数组切换堆缓冲），拒写 `readonly` 字段并避免重复虚 setter 调用；修复 `Nullable<T>` 构造、`MethodOverloadResolver` 非 opaque 实参误抢占 `byref` 重载与 `xlua.get_generic_method` 永久元数据泄漏。
+- **Lua 脚本、内置字节数组与自定义加载器修复（`A-H13`, `A-H16`, `A-M5`, `A-M12`, `B-H10`, `B-L6`, `B-L7`）**：
+  - `xluacompat.lua` 修复 `xlua.util.state`/`async_to_sync`/`coroutine_call`/`setfenv`/`getfenv`，为 Lua 5.1 补充 `__pairs` polyfill，解除 `CS.*` 永久负缓存，并支持 `typeof("alias")` 与点分嵌套类解析；`globals.lua` 捕获 `debug.traceback`/`tostring` 不可变上值并保底回退；`zlualib.lua` 补齐 `zlua.signature`。
+  - `BuiltinScriptsCodegen.cs` 与 `BuiltinScripts.inc` 升级为 `unsigned char[]` 字节数组避免 MSVC C2026 字符串字面量上限；`LuaModuleSource` 贯通双端模块加载器保留 `CustomLoader` 修改后的 `ref filepath` chunkName 并支持 0 字节脚本文件。
+- **Editor CppCodeGen、Installer 与 BuildProcessors 全量加固（`B-H8`–`B-H13`, `B-M7`–`B-M10`, `B-L1`–`B-L4`）**：
+  - `MarshalMetaUtil`/`MethodBridge` 修复从参数类型读取 `[LuaMarshalAs]` 与 XML `MarshalAs` 查表；规范化指针签名（`IntPtr`/`UIntPtr`），修复空 struct 1 字节占位与 `Explicit` 布局 ABI；`CompositeSpecializedCodegen` 使用 UTF-8 3 位八进制转义；消除 `AotMethodAnalyzer` 并行 `dnlib` 竞态并每次生成清理静态缓存。
+  - 修复 HybridCLR 裁剪 DLL 先清后镜与 `HybridCLRIntegration.Enabled` 配置检查、`MarkAsInstalled` 完整指纹、`PatchApplier`/`LuaSourceCache` 并发管道排空与原子下载、Xcode 处理器 `visionOS` 与动态 `.xcodeproj` 路径、macOS `NEW_IL2CPP_PATH`、`DirectoryUtil.RemoveDir` 错误处理与长路径、`CheckGenerateAll` 漏检 `AliasBindings`、`MsvcStdextWorkaround` 还原 `_CL_`、`LinkXmlProcess` 目标过滤及 `LocalInstaller` 精确宏替换。
+- **Mono 与 IL2CPP 跨端一致性及剩余 High/Medium/Low 全清（`A-H7`–`A-H10`, `A-H17`, `A-M12`, `A-M13`, `B-H4`–`B-H6`, `B-H14`–`B-H19`, `B-L5`, `B-L8`, `B-M11`, `B-M12`）**：
+  - `LuaDll.cs`/`LuaDllExtension.cs` 全面切换显式 UTF-8 封送并修复 32 位 `ptrdiff_t` `lua_Integer` ABI；`BytesMarshal` 消除空字节数组 `NULL` 指针 UB；`ArrayMarshal.cs` 隔离有界 1D 数组 `T[*]` 避免强转 `T[]`。
+  - 双端统一 `XLua.RawObject`/`XLua.Cast.*` 在 Pop 与重载评分阶段解包、`List<T>`/`Dictionary<K,V>` 表转换、`uint64` 在 Lua 5.1（`> 2^53` 精确装箱）与 Lua 5.3+（64 位整型位模式）无损往返，以及静态 `const`/枚举字段不可变（Mono 由 `FieldEmitter` 只读提供，IL2CPP 存于 `__index`/`smt`）。
+  - Mono 补齐 `MetaBinding` 接口继承链、`private_accessible` 全非公成员（含私有构造/事件/`{ get; private set; }`）、重载索引器与兄弟泛型构造、`zlua.inflate` ByVal 结构体、安全跨类型 `__eq`、ByVal `__pairs` 与 `out` 参数、IL `sizeof`/`ldfld`/`stfld`/`ldobj`/`stobj` 支持泛型及 `AutoLayout` Blittable 结构体、值类型 `= default` 可选参数、`DelegateInvokerCache` `ref`/`out`/`params`/默认值、指针成员访问、`CSharpToLuaBridgeExpressionBuilder` `Nullable<T>` 与 `ActualTypeUserData`、`ZLuaLib` 边界检查及全回调出口消费 `NestedLuaCallPendingError`。
+  - 清理 Mono `DelegateMarshal` 死 `WeakReference` 与 ref 泄漏、`LuaCallbackBoundary.ToLuaError` 保留外层嵌套深度、`LuaCallbackGate` 增加 Linux/macOS `dlopen(RTLD_NOLOAD)` 回退、`LuaArgMatcher` 收紧多维数组/浮点匹配及 `LuaMethod.Dispose` 原子化。
+- **IL2CPP 实机验证修复与兼容层零开销热路径优化（`B-L6`, `B-M11`, `A-C7`, `A-C9`）**：
+  - `LuaEnv::Initialize()` 将 `luaL_openlibs(g_state)` 提前至 `RegisterGlobals()` 之前，确保 `__zluaErrorHandler` 捕获有效的 `debug.traceback` 与 `tostring`；`TypeRegistryCommon::RegisterStaticLiteralFields` 通过 `lua_rawset` 写入静态元表 `__index`/`smt` 兼顾 O(1) 读取与只读不可变。
+  - 新增静态 `LuaAppDomain.ActiveDomainId` 与 `XLuaFunction.ExactTypeCache<T>.Type`，消除 `EnsureNotDisposed()` 虚调/icall 与 `GetType()==typeof(...)` 反射开销，在保持 `A-C7`/`A-C9` 严格安全性的前提下将 Unity 2022.3.60f1 IL2CPP Release 实机基准维持在 23/23 项 **0.0 B GC**（实例字段读 11.2 ns、实例方法 20.7 ns、C#→Lua 委托 20.7 ns、`LuaTable.Get/Set<int>` 17.8 / 17.0 ns、`LuaFunction.Func<int,int,int>` 25.1 ns）。
+- **同步更新 [`CODE_REVIEW.md`](CODE_REVIEW.md)**：标记 Part A（51/51）与 Part B（58/58）共计 109/109 审核问题全部修复，并补充全量编译、Mono 5 版本及 Unity IL2CPP 实机验证结果。
+
 ### Batch 2 审核缺陷修复（全部 ZLua 原生核心 Critical 缺陷清零）
 - **Full Generic Sharing (FGS) 全线 ABI 与 Editor CppCodeGen 修复（`B-C1`, `B-C14`）**：
   - `PropertyBridge.cpp` 启用 `ZLuaHasFullGenericSharingSignature` 判定，`PropertyBridgeTemplates.h` 全部 10 个直接访问器改用 `ZLuaCanDirectCallMethodPointer` 并在 `Property*SetterInvokerRefLike` 修正引用/指针参数为 `{value}`（不再误传栈地址 `{&value}`）。

@@ -2,6 +2,7 @@
 
 - **审查基线**：`main` 分支 `bbac7fa`（基于上游 `focus-creative-games/zlua` `53c47d0` + ZXLua 28 个提交）
 - **审查日期**：2026-12-10
+- **修复状态**：**109 / 109 全部修复并验证通过**（Part A `51/51` + Part B `58/58`，提交区间 `80a7920..411f84f`，共 35 个原子提交）
 - **审查范围**：全仓库 100% 代码面，严格按归属拆分为 **Part A：ZXLua 二开修改** 与 **Part B：ZLua 原生核心** 两大模块，覆盖 Mono 运行时、IL2CPP C++ 运行时、Lua 5.1–5.5 / LuaJIT VM 补丁、C# xLua 兼容层、Lua 内置脚本及 Editor CppCodeGen / Installer / BuildProcessors / MonoHooks。
 
 ---
@@ -10,21 +11,21 @@
 
 ### 0.1 严重度与模块归属统计
 
-| 模块归属 | Critical（崩溃/内存破坏/ABI 错乱） | High（严重功能失效/UB/跨端分裂） | Medium（边界缺陷/泄漏/隐蔽问题） | Low（契约/工程细节） | 合计 |
-| :--- | :---: | :---: | :---: | :---: | :---: |
-| **Part A：ZXLua 二开修改**（`53c47d0..bbac7fa`） | **14** | **17** | **14** | **6** | **51** |
-| **Part B：ZLua 原生核心**（上游 `53c47d0`） | **19** | **19** | **12** | **8** | **58** |
-| **全仓库总计** | **33** | **36** | **26** | **14** | **109** |
+| 模块归属 | Critical（崩溃/内存破坏/ABI 错乱） | High（严重功能失效/UB/跨端分裂） | Medium（边界缺陷/泄漏/隐蔽问题） | Low（契约/工程细节） | 合计 | 修复进度 |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **Part A：ZXLua 二开修改**（`53c47d0..bbac7fa`） | **14** | **17** | **14** | **6** | **51** | **51 / 51 ✅** |
+| **Part B：ZLua 原生核心**（上游 `53c47d0`） | **19** | **19** | **12** | **8** | **58** | **58 / 58 ✅** |
+| **全仓库总计** | **33** | **36** | **26** | **14** | **109** | **109 / 109 ✅** |
 
-### 0.2 验证环境与已核验项
+### 0.2 修复后全量验证矩阵
 
-| 检查项 | 环境与结果 |
+| 验证维度 | 环境与结果 |
 | :--- | :--- |
-| Unity Editor 运行验证 | Windows，Unity 2022.3.60f1，Mono；使用随包 Lua 5.1、5.3、5.5 实机复现了 7 项运行时缺陷（下文已标注 **Mono 实测复现**）。 |
-| 原生 C++ 语法检查 | 在 Lua 5.1.5、5.2.4、5.3.5、5.4.8 和 5.5.0 五种配置下，54 个原生运行时 C++ 源文件均通过 MSVC 语法检查。 |
-| Lua 脚本语法检查 | 仓库中 4 个 Lua 脚本在 Lua 5.1–5.5、LuaJIT 2.0/2.1 共 7 种随包运行库上均通过加载编译。 |
-| IL2CPP 源码与补丁核验 | 逐行核对了 Unity `libil2cpp` 源码、Lua 5.1–5.5 VM 补丁、C++ 运行时及全部 CodeGen 生成器；Player 运行时修复后仍需实机回归验证。 |
-| 已核验无问题区域 | `BuiltinScripts.inc` 与 `globals.lua`/`zlualib.lua`/`xluacompat.lua` 逐字节一致；Mono `_freePendingRefs` 队列本身线程安全；常规成功路径 Lua 栈平衡正确。 |
+| Unity 4 个 C# 程序集构建 | `ZLua.Common`、`ZLua.Mono`、`ZLua.Il2Cpp`、`ZLua.Editor` 全部 Release 构建 **0 错误**（Mono/Common/Editor 0 警告）。 |
+| IL2CPP 全部 47 个 C++ 运行时文件 | MSVC `/W3` 编译 `ZLua~/zlua-runtime/` 全量 47 个 `.cpp` 文件，**0 错误、0 警告**。 |
+| Mono 全量回归测试 × 5 种 Lua 版本 | 默认无宏（Lua 5.5）、`ZLUA_LUA_5_5`、`ZLUA_LUA_5_4`、`ZLUA_LUA_5_3`、`ZLUA_LUA_5_1` 共 5 种构建全部 **23 / 23 通过（0 失败）**，覆盖 `RawObject`、`uint64` 64 位无损、`List`/`Dict` 表转换、有界 1D `T[*]` 数组、UTF-8 P/Invoke、接口继承链、泛型/AutoLayout Blittable 结构体 IL 拷贝、不可变常量/枚举、`xlua.util`、Lua 5.1 `pairs`、Lua 5.5 GC 调参等全部回归项。 |
+| Unity 2022.3.60f1 IL2CPP Release 实机 Player & 基准 | 全流程 `BuildIl2Cpp.Install` → `BuildIl2Cpp.GenerateAndBuild` → `BenchZXLua.exe` 实机运行 **`DONE_OK`**，全部功能与边界断言（`csEdge=True`）通过；23 项基准 **全部 0.0 B GC**，核心热路径无回退（实例字段读 11.2 ns、实例方法 20.7 ns、C#→Lua 委托 20.7 ns、`LuaTable.Get/Set<int>` 17.8 / 17.0 ns、`LuaFunction.Func<int,int,int>` 25.1 ns）。 |
+| 内置 Lua 脚本一致性 | `ZLua~/zlua-runtime/generated/BuiltinScripts.inc` 已升级为 `unsigned char[]` 字节数组并与 `globals.lua` / `zlualib.lua` / `xluacompat.lua` 保持严格同步。 |
 
 ---
 
@@ -292,15 +293,20 @@
 
 ---
 
-## 修复优先级路线图
+## 修复落地记录（全部 4 批均已完成，109 / 109 ✅）
 
-1. **Batch 1 — ZXLua 二开 P0 止血（`A-C1` ~ `A-C14` + `B-C19` 默认启动崩溃）**：
+1. **Batch 1 — ZXLua 二开 P0 止血（`80a7920..7a986f6`）✅**：
    - 修复默认无宏配置无法创建 `LuaEnv`（`B-C19`）与 IL2CPP 首个 `LuaEnv` 跳过帧泵/状态关闭（`A-C14`）。
    - 修复 `5.3.3.patch` V3 栈检查/重入保护/`luaV_finishget` UAF（`A-C1`, `B-C2`）及 `FastMetatable`/`MetaBinding` 装箱虚调用、`ref T` 返回、FGS 桩、`ExtractRefSelf` 校验、freelist 清零、`BlitF` 对齐检查（`A-C2`, `A-C3`, `A-H1`–`A-H5`）。
    - 修复 `XLuaCompatLib::XLuaAccess` 栈指针写字段（`A-C4`）、`StringMarshal` 写屏障（`A-C5`）、`DelegateBridgeCodgen` 恢复 `OpaqueParameterScope`（`A-C6`）、`ObjectMarshal::Pop` `LUA_TUSERDATA` 校验（`A-C12`）、`xlua.get_generic_method` 空指针与越界（`A-C11`）。
    - 修复 `LuaBase` `domainId`（`A-C7`）、`XLuaFunction` IL2CPP 缺失桥接回退与精确类型缓存（`A-C8`, `A-C9`）、受保护表访问与空/NaN 校验（`A-C10`）、`SetEnv` 上值修复（`A-C13`）。
-2. **Batch 2 — ZLua 原生核心 P0（`B-C1` ~ `B-C18`）**：
+2. **Batch 2 — ZLua 原生核心 P0（`7abd046..3dafd54`）✅**：
    - 修复 C++ `longjmp` 逃逸 `catch`/RAII（`B-C3`, `B-C4`）、FGS 全线 ABI（`B-C1`）、`MetadataUtil.cpp:1425` `-1` 越界读（`B-C13`）、`StringMarshal.cpp:170` 孤立代理越界（`B-C6`）、`ObjectRegistry` 弱表 `luaL_ref` 损坏（`B-C8`）、Editor CodeGen 三处致命缺陷（`B-C14`）及 Mono 核心 4 个 Critical（`B-C15`–`B-C18`）。
-3. **Batch 3 — High 跨端一致性与 GC 屏障加固（`A-H1` ~ `A-H17`, `B-H1` ~ `B-H19`）**：
-   - 统一 `RawObject`/`Cast.*`、`uint64.*`（含 Lua 5.1 精度）、`List`/`Dictionary` 表转换、`Nullable<T>`、`LuaException` 包装、`CustomLoader` 路径、全路径 GC 写屏障、多维数组逐维边界检查、HybridCLR 恢复与 `xluacompat.lua` 工具修复。
-4. **Batch 4 — Medium / Low 泄漏清理与工程打磨**（含 Lua 5.5 GC 调参 `A-M14`、Lua 5.1 `pairs` `A-M12`、快速元表反密封 `A-M7`、`__index` 防双触发 `A-M1`、遍历异常防漏 ref `A-M2`），每批单问题单提交并做全量回归验证。
+3. **Batch 3 — High 跨端一致性、Editor/CodeGen 与 GC 屏障加固（`d5c7760..49a406f`）✅**：
+   - 双端统一数值/边界校验、逐元素 GC 写屏障、`Nullable<T>` 构造/返回/byref、`RawObject`/`Cast.*`、`uint64.*` 64 位无损、`List`/`Dictionary` 表转换、有界 1D 数组 `T[*]`、`CustomLoader` 真实路径/空脚本、`xluacompat.lua` 工具与 Lua 5.1 `pairs`、`BuiltinScripts.inc` 字节数组化。
+   - Editor 补齐 `MarshalAs`/XML 参数查找、指针签名规范化、空/`Explicit` 结构体 ABI、UTF-8 八进制转义、`dnlib` 线程安全、HybridCLR 裁剪 DLL 刷新与配置开关、`PatchApplier`/`LuaSourceCache` 并发原子性、Xcode VisionOS/动态 `.xcodeproj` 及 macOS `NEW_IL2CPP_PATH`。
+   - Mono 补齐 UTF-8 & 32 位 `lua_Integer` P/Invoke、接口继承链、`private_accessible` 全非公成员、重载索引器与兄弟泛型构造、安全跨类型 `__eq`、ByVal `out`/指针/委托可选参数及全回调 `NestedLuaCallPendingError` 消费。
+4. **Batch 4 — Medium / Low 清理、IL2CPP 实机验证与热路径性能恢复（`4cfd788..411f84f`）✅**：
+   - 清理 Mono `DelegateMarshal` 死 `WeakReference`/ref 泄漏、`LuaCallbackBoundary` 嵌套深度、`LuaCallbackGate` `RTLD_LOCAL` 回退、`LuaArgMatcher` 紧缩、`LuaMethod.Dispose` 原子化、`typeof` 别名/嵌套类查找，并用 IL `sizeof`/`ldfld`/`stfld` 支持泛型与 `AutoLayout` Blittable 结构体（`B-H15`）。
+   - IL2CPP 实机验证修复 `LuaEnv::Initialize` 标准库初始化顺序（保证 `globals.lua` 捕获 `debug.traceback`/`tostring`）与 `RegisterStaticLiteralFields` 写入 `__index`/`smt` 实现静态常量/枚举只读不可变（`B-L6`, `B-M11`）。
+   - 为 `XLuaBase` 与 `XLuaFunction` 引入静态 `ActiveDomainId` 与 `ExactTypeCache<T>.Type`，在保持 `A-C7`/`A-C9` 严格安全性的同时将 `LuaTable.Get/Set<int>` 与 `LuaFunction.Func<int,int,int>` 性能完整恢复至 17.8 / 17.0 / 25.1 ns（0.0 B GC）。
