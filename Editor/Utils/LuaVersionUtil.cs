@@ -128,14 +128,14 @@ namespace ZLua.Utils
             if (!string.IsNullOrWhiteSpace(configuredId))
             {
                 string trimmed = configuredId.Trim();
-                if (TryParse(trimmed, out _))
+                if (TryParse(trimmed, out LuaVersionInfo parsed))
                 {
-                    return trimmed;
+                    return parsed.Id;
                 }
 
                 throw new InvalidOperationException(
                     $"[ZLua] Invalid Settings.luaVersionId '{configuredId}'. "
-                    + "Use lua-X.Y.Z (e.g. lua-5.4.8) or luajit-M.N (e.g. luajit-2.1).");
+                    + "Use zluavm, lua-X.Y.Z (e.g. lua-5.4.8), or luajit-M.N (e.g. luajit-2.1).");
             }
 
             wroteDefault = true;

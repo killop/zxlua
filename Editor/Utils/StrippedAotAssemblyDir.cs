@@ -52,11 +52,14 @@ namespace ZLua.Utils
         {
             string zluaDir = CommonPaths.GetManagedStrippedDuplicatePath(target);
 
-            // Keyed on package presence, not on HybridCLRIntegration.Enabled: the hook
-            // stands down whenever HybridCLR ships an equivalent one, which is also
-            // keyed on presence. Always refresh from HybridCLR's latest stripped output
-            // when available so added/updated/removed assemblies never stay stale.
-            if (HybridCLRIntegration.IsPackagePresent)
+            // When HybridCLR is enabled, always refresh from HybridCLR's latest stripped
+            // output so added/updated/removed assemblies never stay stale.
+            // When HybridCLR is installed in the project but disabled, preserve ZLua's
+            // own freshly stripped directory and only fall back to HybridCLR if empty.
+            bool shouldMirror = HybridCLRIntegration.Enabled
+                || (!HasDlls(zluaDir) && HybridCLRIntegration.IsPackagePresent);
+
+            if (shouldMirror)
             {
                 string hybridclrDir = HybridCLRIntegration.GetAssembliesPostIl2CppStripDir(target);
                 if (!string.IsNullOrEmpty(hybridclrDir) && HasDlls(hybridclrDir))
@@ -71,6 +74,7 @@ namespace ZLua.Utils
 
                     Directory.CreateDirectory(zluaDir);
                     int copied = 0;
+                    int failed = 0;
                     foreach (string src in Directory.GetFiles(hybridclrDir, "*.dll", SearchOption.TopDirectoryOnly))
                     {
                         string dst = Path.Combine(zluaDir, Path.GetFileName(src));
@@ -81,8 +85,17 @@ namespace ZLua.Utils
                         }
                         catch (Exception ex)
                         {
-                            Debug.LogWarning($"[ZLua] Could not mirror stripped AOT dll '{src}': {ex.Message}");
+                            failed++;
+                            Debug.LogError($"[ZLua] Could not mirror stripped AOT dll '{src}': {ex.Message}");
                         }
+                    }
+
+                    if (failed > 0)
+                    {
+                        Debug.LogError(
+                            $"[ZLua] Mirroring stripped AOT dlls from HybridCLR failed for {failed} file(s) "
+                            + $"('{hybridclrDir}' -> '{zluaDir}').");
+                        return false;
                     }
 
                     Debug.Log(

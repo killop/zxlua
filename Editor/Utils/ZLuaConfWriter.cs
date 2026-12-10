@@ -115,6 +115,10 @@ namespace ZLua.Utils
             }
 
             WriteLocal(luaInfo, Application.unityVersion);
+            if (luaInfo.IsZLuaVm && Directory.Exists(CommonPaths.LocalLuaSrcPath))
+            {
+                LocalInstaller.WriteZLuaVmConfig(CommonPaths.LocalLuaSrcPath);
+            }
         }
 
         private static string EscapeCString(string s)

@@ -235,12 +235,30 @@ namespace ZLua.CppCodeGen
 
         private static bool IsInlineVec3CandidateType(TypeSig typeSig, LuaMarshalAsInfo marshalAs)
         {
-            if (typeSig == null || typeSig.IsByRef || !typeSig.IsValueType)
+            if (typeSig == null || typeSig.IsByRef)
+                return false;
+            TypeSig bare = typeSig.RemovePinnedAndModifiers();
+            if (bare == null || !bare.IsValueType)
                 return false;
             if (marshalAs != null && marshalAs.marshalType != LuaMarshalType.Default)
                 return false;
-            TypeDef td = typeSig.ToTypeDefOrRef()?.ResolveTypeDef();
-            if (td == null || td.IsEnum || td.HasGenericParameters)
+            TypeDef td = bare.ToTypeDefOrRef()?.ResolveTypeDef();
+            if (td == null || td.IsEnum || td.HasGenericParameters || td.IsAutoLayout || td.IsExplicitLayout)
+                return false;
+            if (td.ClassLayout != null)
+            {
+                if (td.ClassLayout.ClassSize != 0 && td.ClassLayout.ClassSize != 12)
+                    return false;
+                if (td.ClassLayout.PackingSize != 0 && td.ClassLayout.PackingSize < 4)
+                    return false;
+            }
+            string ns = td.Namespace?.String ?? string.Empty;
+            string name = td.Name?.String ?? string.Empty;
+            bool isAllowed =
+                (ns == "UnityEngine" && name == "Vector3") ||
+                (ns == "System.Numerics" && name == "Vector3") ||
+                (ns == "Unity.Mathematics" && name == "float3");
+            if (!isAllowed)
                 return false;
             int floatCount = 0;
             foreach (FieldDef f in td.Fields)
@@ -249,7 +267,8 @@ namespace ZLua.CppCodeGen
                     continue;
                 if (!f.IsPublic || f.IsInitOnly || f.IsLiteral)
                     return false;
-                if (f.FieldType == null || f.FieldType.ElementType != ElementType.R4)
+                TypeSig ft = f.FieldType?.RemovePinnedAndModifiers();
+                if (ft == null || ft.ElementType != ElementType.R4)
                     return false;
                 if (string.IsNullOrEmpty(f.Name) || f.Name.Length != 1)
                     return false;
@@ -360,7 +379,10 @@ namespace ZLua.CppCodeGen
             if (canFastPrimPcall)
             {
                 int pc = binding.invokeMethod.ParamInfos.Count;
-                writer.WriteLine(usesInlineVec3 ? "#if defined(ZLUA_VM) && ZLUA_VM_INLINE_VEC" : "#if defined(ZLUA_FASTMT_V3)");
+                writer.WriteLine(usesInlineVec3
+                    ? "#if defined(ZLUA_VM) && ZLUA_FAST_METATABLE && defined(ZLUA_FASTMT_V3) && ZLUA_VM_INLINE_VEC"
+                    : "#if defined(ZLUA_FASTMT_V3)");
+                writer.WriteLine("if (ZLUA_LIKELY(luaMethod->methodMarshalCtx->allDefaultMarshal))");
                 writer.WriteLine("{");
                 writer.IncreaseIndent();
                 if (usesInlineVec3)
@@ -497,7 +519,19 @@ namespace ZLua.CppCodeGen
                 }
                 else if (!binding.hasSharedNonDefaultMarshal && CodegenCommon.CanEmitDirectDefaultPrimitiveMarshal(param.type, marshalAs))
                 {
+                    usedCtx = true;
+                    writer.WriteLine("if (ZLUA_LIKELY(ctx->allDefaultMarshal))");
+                    writer.WriteLine("{");
+                    writer.IncreaseIndent();
                     writer.WriteLine(CodegenCommon.GeneratePushStatement(invokeDef, metaExpr, param.name, param.type, marshalAs));
+                    writer.DecreaseIndent();
+                    writer.WriteLine("}");
+                    writer.WriteLine("else");
+                    writer.WriteLine("{");
+                    writer.IncreaseIndent();
+                    writer.WriteLine($"{metaExpr}->cs2luaWriter(L, &{param.name}, {metaExpr});");
+                    writer.DecreaseIndent();
+                    writer.WriteLine("}");
                 }
                 else
                 {
@@ -515,16 +549,28 @@ namespace ZLua.CppCodeGen
                 bool canDirectRetPop = !binding.hasSharedNonDefaultMarshal && CodegenCommon.CanEmitDirectDefaultPrimitiveMarshal(returnType, retMarshalAs);
                 if (canDirectRetPop)
                 {
+                    usedCtx = true;
+                    writer.WriteLine("if (ZLUA_LIKELY(ctx->allDefaultMarshal))");
+                    writer.WriteLine("{");
+                    writer.IncreaseIndent();
                     writer.WriteLine("LuaUtil::PCall(L, _nargs, 1, errfunc);");
                     string retvalName = "_retval";
                     writer.WriteLine($"{returnTypeName} {retvalName}{{}};");
                     writer.WriteLine(
                         CodegenCommon.GeneratePopStatement(invokeDef, "-1", "ctx->retMeta", retvalName, returnType, retMarshalAs));
-                    if (!usedCtx)
-                    {
-                        writer.WriteLine("(void)ctx;");
-                    }
                     writer.WriteLine($"return {retvalName};");
+                    writer.DecreaseIndent();
+                    writer.WriteLine("}");
+                    writer.WriteLine("else");
+                    writer.WriteLine("{");
+                    writer.IncreaseIndent();
+                    writer.WriteLine("const int _nrets = (ctx->retMeta != nullptr && ctx->retMeta->stackSlots > 0) ? ctx->retMeta->stackSlots : 1;");
+                    writer.WriteLine("LuaUtil::PCall(L, _nargs, _nrets, errfunc);");
+                    writer.WriteLine($"{returnTypeName} {retvalName}{{}};");
+                    writer.WriteLine($"ctx->retMeta->lua2csWriter(L, -_nrets, &{retvalName}, false, ctx->retMeta);");
+                    writer.WriteLine($"return {retvalName};");
+                    writer.DecreaseIndent();
+                    writer.WriteLine("}");
                 }
                 else
                 {

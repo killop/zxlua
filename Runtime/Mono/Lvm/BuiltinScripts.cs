@@ -37,18 +37,55 @@ namespace ZLua.Lvm
                 ? OverrideLuaLibDirectory
                 : ResolvePackageLuaLibDir();
 
-        private static string ResolvePackageLuaLibDir()
+        internal static string ResolvePackageRoot()
         {
+            // 1. UnityEditor PackageManager API (handles file:, git, tarball, embedded, and PackageCache installs).
+            try
+            {
+                Type pkgInfoType = Type.GetType("UnityEditor.PackageManager.PackageInfo, UnityEditor");
+                var findMethod = pkgInfoType?.GetMethod(
+                    "FindForAssembly",
+                    System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static,
+                    null,
+                    new[] { typeof(System.Reflection.Assembly) },
+                    null);
+                if (findMethod != null)
+                {
+                    object pkgInfo = findMethod.Invoke(null, new object[] { typeof(BuiltinScripts).Assembly });
+                    string resolved = pkgInfoType.GetProperty("resolvedPath")?.GetValue(pkgInfo) as string;
+                    if (!string.IsNullOrEmpty(resolved) && Directory.Exists(resolved))
+                    {
+                        return Path.GetFullPath(resolved);
+                    }
+                }
+            }
+            catch
+            {
+                // Non-Editor or reflection unavailable; fall back to filesystem probing.
+            }
+
             string dataPath = Application.dataPath;
             if (!string.IsNullOrEmpty(dataPath))
             {
-                string upmPath = Path.GetFullPath(Path.Combine(dataPath, "..", "Packages", PackageName, "ZLua~", "lualib"));
+                string projectRoot = Path.GetFullPath(Path.Combine(dataPath, ".."));
+                string upmPath = Path.Combine(projectRoot, "Packages", PackageName);
                 if (Directory.Exists(upmPath))
                 {
                     return upmPath;
                 }
 
-                string assetsPath = Path.GetFullPath(Path.Combine(dataPath, "ZLua", "ZLua~", "lualib"));
+                string pkgCacheDir = Path.Combine(projectRoot, "Library", "PackageCache");
+                if (Directory.Exists(pkgCacheDir))
+                {
+                    string[] cached = Directory.GetDirectories(pkgCacheDir, PackageName + "@*");
+                    if (cached.Length > 0)
+                    {
+                        Array.Sort(cached, StringComparer.OrdinalIgnoreCase);
+                        return cached[cached.Length - 1];
+                    }
+                }
+
+                string assetsPath = Path.Combine(dataPath, "ZLua");
                 if (Directory.Exists(assetsPath))
                 {
                     return assetsPath;
@@ -57,7 +94,12 @@ namespace ZLua.Lvm
                 return upmPath;
             }
 
-            return Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "ZLua~", "lualib"));
+            return Path.GetFullPath(AppDomain.CurrentDomain.BaseDirectory);
+        }
+
+        private static string ResolvePackageLuaLibDir()
+        {
+            return Path.Combine(ResolvePackageRoot(), "ZLua~", "lualib");
         }
 
         public static string Load(string fileName)

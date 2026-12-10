@@ -22,6 +22,7 @@ using System.IO;
 using UnityEditor;
 using UnityEngine;
 using ZLua.Utils;
+using PackageInfo = UnityEditor.PackageManager.PackageInfo;
 
 namespace ZLua
 {
@@ -45,7 +46,43 @@ namespace ZLua
         public static string HybridCLRBaselineStampPath =>
             Path.Combine(HybridCLRBaselineDir, "baseline_version.txt");
 
-        public static string ZLuaDataPathInPackage => $"Packages/{PackageName}/ZLua~";
+        private static string s_packageRootDir;
+
+        public static string PackageRootDir
+        {
+            get
+            {
+                if (!string.IsNullOrEmpty(s_packageRootDir) && Directory.Exists(s_packageRootDir))
+                {
+                    return s_packageRootDir;
+                }
+
+                try
+                {
+                    PackageInfo info = PackageInfo.FindForAssembly(typeof(CommonPaths).Assembly);
+                    if (info != null && !string.IsNullOrEmpty(info.resolvedPath) && Directory.Exists(info.resolvedPath))
+                    {
+                        s_packageRootDir = Path.GetFullPath(info.resolvedPath);
+                        return s_packageRootDir;
+                    }
+                }
+                catch
+                {
+                    // Fall back to Packages/<PackageName> when PackageManager API is unavailable.
+                }
+
+                string fallback = Path.GetFullPath(Path.Combine("Packages", PackageName));
+                if (Directory.Exists(fallback))
+                {
+                    s_packageRootDir = fallback;
+                    return s_packageRootDir;
+                }
+
+                return fallback;
+            }
+        }
+
+        public static string ZLuaDataPathInPackage => Path.Combine(PackageRootDir, "ZLua~");
 
         public static string UnityOptimizationsDirInPackage => $"{ZLuaDataPathInPackage}/unity";
 
@@ -146,6 +183,6 @@ namespace ZLua
         }
 
         public static string PackagePluginsRoot =>
-            Path.GetFullPath(Path.Combine("Packages", PackageName, "Plugins"));
+            Path.GetFullPath(Path.Combine(PackageRootDir, "Plugins"));
     }
 }

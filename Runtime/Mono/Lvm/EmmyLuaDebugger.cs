@@ -61,7 +61,7 @@ namespace ZLua.Lvm
         public static string ResolveSeriesRoot()
         {
             return Path.GetFullPath(Path.Combine(
-                Application.dataPath, "..", "Packages", PackageName, "Plugins", "emmylua", SeriesFolderName));
+                BuiltinScripts.ResolvePackageRoot(), "Plugins", "emmylua", SeriesFolderName));
         }
 
         public static bool TryResolveNativeDir(out string nativeDir, out string cpathExt, out string missingPath)

@@ -40,14 +40,14 @@ namespace ZLua
             }
 
             envId = envId.Trim();
-            if (!LuaVersionUtil.TryParse(envId, out _))
+            if (!LuaVersionUtil.TryParse(envId, out LuaVersionInfo parsed))
             {
                 throw new InvalidOperationException($"Invalid ZLUA_LUA_VERSION_ID: {envId}");
             }
 
-            Settings.Instance.luaVersionId = envId;
+            Settings.Instance.luaVersionId = parsed.Id;
             Settings.Save();
-            Debug.Log($"[ZLua] Settings.luaVersionId set from env: {envId}");
+            Debug.Log($"[ZLua] Settings.luaVersionId set from env: {parsed.Id}");
         }
     }
 }

@@ -18,6 +18,12 @@ namespace ZLua.Utils
         public string packageContentStamp;
         public string defines;
 
+        /// <summary>ZLuaVM inline math struct setting active at install time.</summary>
+        public bool enableInlineMathStructs;
+
+        /// <summary>ZLuaVM Native JIT setting active at install time.</summary>
+        public bool enableNativeJit;
+
         /// <summary>True when installed as an overlay on HybridCLR's il2cpp tree.</summary>
         public bool hybridclrMode;
 
