@@ -1,5 +1,6 @@
 /*
-** ZLuaVM Native JIT Backend - Windows x86-64 (Win64 ABI).
+** ZLuaVM Native JIT Backend - x86-64 (Win64 ABI + System V AMD64 ABI).
+** Supports Windows x86-64, macOS Intel/Universal x86-64, and Linux x86-64.
 ** Zero external dependencies: clean self-contained x86-64 machine-code emitter.
 */
 #define LUA_CORE
@@ -8,7 +9,15 @@
 #include "zlua_jit.h"
 #include "zlua_jit_ir.h"
 
-#if defined(ZLUA_VM) && ZLUA_FAST_METATABLE && ZLUA_VM_NATIVE_JIT && ZLUA_JIT_ARCH_X64 && defined(_WIN32)
+#if defined(ZLUA_VM) && ZLUA_FAST_METATABLE && ZLUA_VM_NATIVE_JIT && (ZLUA_JIT_ARCH_X64 || defined(ZLUA_JIT_X64_TEST_HOST))
+
+#if !defined(ZLUA_JIT_X64_WIN64)
+#if defined(_WIN32)
+#define ZLUA_JIT_X64_WIN64 1
+#else
+#define ZLUA_JIT_X64_WIN64 0
+#endif
+#endif
 
 #include <limits.h>
 #include <stddef.h>
@@ -230,9 +239,13 @@ public:
 };
 
 /* =========================================================================
-** Fixed Win64 Stack Frame Layout for EmitLoopX64
-**   Prologue pushes 8 GPRs (64B) + return addr (8B) = 72B.
-**   sub rsp, 0x298 (664B) => 72 + 664 = 736 (16-byte aligned!).
+** Fixed x86-64 Stack Frame Layout for EmitLoopX64 (16-byte aligned on both ABIs)
+**   Win64: Prologue pushes 8 GPRs (64B) + return addr (8B) = 72B.
+**          sub rsp, 0x298 (664B) => 72 + 664 = 736 (16-byte aligned).
+**          [RSP+0x00..0x1F] = 32B home space; [RSP+0x20..0x37] = stack args 5..7.
+**   SysV:  Prologue pushes 6 GPRs (48B) + return addr (8B) = 56B.
+**          sub rsp, 0x298 (664B) => 56 + 664 = 720 (16-byte aligned).
+**          [RSP+0x00..0x07] = stack arg 7 (no home space; args 1..6 in RDI..R9).
 ** ========================================================================= */
 static constexpr int32_t kFrameSize   = 0x298;
 static constexpr int32_t kOffXmmSave  = 0x40;   /* XMM6..XMM13 (8 * 16 = 128B) */
@@ -270,7 +283,20 @@ struct RegAlloc {
 };
 
 static void AssignRegs (const LoopIR &ir, RegAlloc &ra) {
+#if ZLUA_JIT_X64_WIN64
+  /* Win64: R15, RSI, RDI, RBP and XMM6..XMM13 are all callee-saved across C# calls. */
   static const Reg kPinnedGprs[4] = { R15, RSI, RDI, RBP };
+  const int maxGpr = 4;
+  const int maxXmm = 8;
+#else
+  /* System V AMD64: RSI, RDI and ALL XMM0..15 are caller-saved.
+  ** In leaf loops (!hasExternalCalls) we can freely pin all 4 GPRs and 8 XMMs
+  ** with zero prologue/epilogue save/restore; when external calls are present,
+  ** only callee-saved R15 & RBP are pinned and XMM vregs reside in stack VSlots. */
+  static const Reg kPinnedGprs[4] = { R15, RBP, RSI, RDI };
+  const int maxGpr = ir.hasExternalCalls ? 2 : 4;
+  const int maxXmm = ir.hasExternalCalls ? 0 : 8;
+#endif
   static const uint8_t kPinnedXmms[8] = { 6, 7, 8, 9, 10, 11, 12, 13 };
   int nextG = 0, nextX = 0;
   for (int i = 0; i < kMaxVRegs; ++i) { ra.gprOf[i] = -1; ra.xmmOf[i] = -1; }
@@ -278,24 +304,24 @@ static void AssignRegs (const LoopIR &ir, RegAlloc &ra) {
   /* Pass 1: outer modified accumulators (< forBaseReg) get top priority. */
   for (int v = 0; v < ir.forBaseReg && v < ir.numVRegs; ++v) {
     if (!ir.vregModified[v]) continue;
-    if ((ir.vregType[v] == JV_I64 || ir.vregType[v] == JV_PTR) && nextG < 4)
+    if ((ir.vregType[v] == JV_I64 || ir.vregType[v] == JV_PTR) && nextG < maxGpr)
       ra.gprOf[v] = (int8_t)kPinnedGprs[nextG++];
-    else if ((ir.vregType[v] == JV_F64 || ir.vregType[v] == JV_ZVEC3) && nextX < 8)
+    else if ((ir.vregType[v] == JV_F64 || ir.vregType[v] == JV_ZVEC3) && nextX < maxXmm)
       ra.xmmOf[v] = (int8_t)kPinnedXmms[nextX++];
   }
   /* Pass 2: hoisted upvalue slots (>= maxLuaReg) get next priority. */
   for (int v = ir.maxLuaReg; v < ir.numVRegs; ++v) {
-    if ((ir.vregType[v] == JV_I64 || ir.vregType[v] == JV_PTR) && nextG < 4)
+    if ((ir.vregType[v] == JV_I64 || ir.vregType[v] == JV_PTR) && nextG < maxGpr)
       ra.gprOf[v] = (int8_t)kPinnedGprs[nextG++];
-    else if ((ir.vregType[v] == JV_F64 || ir.vregType[v] == JV_ZVEC3) && nextX < 8)
+    else if ((ir.vregType[v] == JV_F64 || ir.vregType[v] == JV_ZVEC3) && nextX < maxXmm)
       ra.xmmOf[v] = (int8_t)kPinnedXmms[nextX++];
   }
   /* Pass 3: remaining virtual slots. */
   for (int v = 0; v < ir.numVRegs; ++v) {
     if (ra.gprOf[v] >= 0 || ra.xmmOf[v] >= 0) continue;
-    if ((ir.vregType[v] == JV_I64 || ir.vregType[v] == JV_PTR) && nextG < 4)
+    if ((ir.vregType[v] == JV_I64 || ir.vregType[v] == JV_PTR) && nextG < maxGpr)
       ra.gprOf[v] = (int8_t)kPinnedGprs[nextG++];
-    else if ((ir.vregType[v] == JV_F64 || ir.vregType[v] == JV_ZVEC3) && nextX < 8)
+    else if ((ir.vregType[v] == JV_F64 || ir.vregType[v] == JV_ZVEC3) && nextX < maxXmm)
       ra.xmmOf[v] = (int8_t)kPinnedXmms[nextX++];
   }
 }
@@ -455,12 +481,19 @@ struct LoopEmitter {
     Label lblEntryFail, lblLoopBody, lblExitOk, lblEpilogue;
 
     /* ---- Prologue ---- */
+#if ZLUA_JIT_X64_WIN64
     a.push(RBX); a.push(RBP); a.push(RSI); a.push(RDI);
     a.push(R12); a.push(R13); a.push(R14); a.push(R15);
     a.subImm32(RSP, kFrameSize);
     for (int i = 0; i < 8; ++i)
       a.movapsStore(RSP, kOffXmmSave + i * 16, (uint8_t)(6 + i));
     a.movRR(RBX, RCX); /* RBX = ZLuaJitExecCtx *ctx */
+#else
+    a.push(RBX); a.push(RBP);
+    a.push(R12); a.push(R13); a.push(R14); a.push(R15);
+    a.subImm32(RSP, kFrameSize);
+    a.movRR(RBX, RDI); /* RBX = ZLuaJitExecCtx *ctx (SysV arg1) */
+#endif
 
     /* ---- Entry Guards (Hoisted ONCE before loop!) ---- */
     /* 1. Global IC epoch check */
@@ -1002,6 +1035,7 @@ struct LoopEmitter {
           Label &lblExc  = MakeDeopt(op.liveMask, op.luaPc + 1, 2);
           Label &lblPost = MakeDeopt(postMask, op.luaPc + 1, 1);
           /* Check int32 range on a0 and a1 before calling C#. */
+#if ZLUA_JIT_X64_WIN64
           if (op.srcB == kVRegImm) a.movImm64(R9, (uint64_t)op.immI64);
           else LoadGpr(R9, op.srcB);
           GuardInt32(R9, lblPre);
@@ -1016,6 +1050,20 @@ struct LoopEmitter {
           LoadGpr(R8, op.srcA);                              /* arg3: self */
           a.movImm64(RCX, (uint64_t)(uintptr_t)op.ptrA);     /* arg1: fnPtr */
           a.movImm64(RDX, (uint64_t)(uintptr_t)op.ptrB);     /* arg2: methodInfo */
+#else
+          if (op.srcB == kVRegImm) a.movImm64(RCX, (uint64_t)op.immI64);
+          else LoadGpr(RCX, op.srcB);                        /* arg4: int32 a0 */
+          GuardInt32(RCX, lblPre);
+          if (op.srcC == kVRegImm) a.movImm64(R8, (uint64_t)op.immI64B);
+          else LoadGpr(R8, op.srcC);                         /* arg5: int32 a1 */
+          GuardInt32(R8, lblPre);
+          a.leaDisp(R9, RSP, kOffOutRet);                    /* arg6: &outRet */
+          a.leaDisp(RAX, RSP, kOffOutExc);
+          a.storeMem64(RSP, 0x00, RAX);                      /* arg7: &outExc */
+          LoadGpr(RDX, op.srcA);                             /* arg3: self */
+          a.movImm64(RDI, (uint64_t)(uintptr_t)op.ptrA);     /* arg1: fnPtr */
+          a.movImm64(RSI, (uint64_t)(uintptr_t)op.ptrB);     /* arg2: methodInfo */
+#endif
           a.movImm64(R10, (uint64_t)(uintptr_t)&zlua_jit_tramp_inst_i4_i4_r4);
           a.callReg(R10);
           EmitCallReturnCheck(lblExc, lblPre, false);
@@ -1031,6 +1079,7 @@ struct LoopEmitter {
           Label &lblPre  = MakeDeopt(op.liveMask, op.deoptRestartPc, 1);
           Label &lblExc  = MakeDeopt(op.liveMask, op.luaPc + 1, 2);
           Label &lblPost = MakeDeopt(postMask, op.luaPc + 1, 1);
+#if ZLUA_JIT_X64_WIN64
           a.leaDisp(RAX, RSP, kOffOutRet);
           a.storeMem64(RSP, 0x20, RAX);
           a.leaDisp(RAX, RSP, kOffOutExc);
@@ -1039,6 +1088,14 @@ struct LoopEmitter {
           LoadGpr(R9, op.srcB);
           a.movImm64(RCX, (uint64_t)(uintptr_t)op.ptrA);
           a.movImm64(RDX, (uint64_t)(uintptr_t)op.ptrB);
+#else
+          LoadGpr(RDX, op.srcA);                             /* arg3: self */
+          LoadGpr(RCX, op.srcB);                             /* arg4: arg0 */
+          a.leaDisp(R8, RSP, kOffOutRet);                    /* arg5: &outRet */
+          a.leaDisp(R9, RSP, kOffOutExc);                    /* arg6: &outExc */
+          a.movImm64(RDI, (uint64_t)(uintptr_t)op.ptrA);     /* arg1: fnPtr */
+          a.movImm64(RSI, (uint64_t)(uintptr_t)op.ptrB);     /* arg2: methodInfo */
+#endif
           a.movImm64(R10, (uint64_t)(uintptr_t)&zlua_jit_tramp_inst_obj_r4);
           a.callReg(R10);
           EmitCallReturnCheck(lblExc, lblPre, false);
@@ -1054,6 +1111,7 @@ struct LoopEmitter {
           Label &lblPre  = MakeDeopt(op.liveMask, op.deoptRestartPc, 1);
           Label &lblExc  = MakeDeopt(op.liveMask, op.luaPc + 1, 2);
           Label &lblPost = MakeDeopt(postMask, op.luaPc + 1, 1);
+#if ZLUA_JIT_X64_WIN64
           if (op.srcB == kVRegImm) a.movImm64(R9, (uint64_t)op.immI64);
           else LoadGpr(R9, op.srcB);
           GuardInt32(R9, lblPre);
@@ -1064,6 +1122,16 @@ struct LoopEmitter {
           LoadGpr(R8, op.srcA);
           a.movImm64(RCX, (uint64_t)(uintptr_t)op.ptrA);
           a.movImm64(RDX, (uint64_t)(uintptr_t)op.ptrB);
+#else
+          if (op.srcB == kVRegImm) a.movImm64(RCX, (uint64_t)op.immI64);
+          else LoadGpr(RCX, op.srcB);                        /* arg4: int32 a0 */
+          GuardInt32(RCX, lblPre);
+          LoadGpr(RDX, op.srcA);                             /* arg3: self */
+          a.leaDisp(R8, RSP, kOffOutRet);                    /* arg5: &outRet */
+          a.leaDisp(R9, RSP, kOffOutExc);                    /* arg6: &outExc */
+          a.movImm64(RDI, (uint64_t)(uintptr_t)op.ptrA);     /* arg1: fnPtr */
+          a.movImm64(RSI, (uint64_t)(uintptr_t)op.ptrB);     /* arg2: methodInfo */
+#endif
           a.movImm64(R10, (uint64_t)(uintptr_t)&zlua_jit_tramp_inst_i4_r4);
           a.callReg(R10);
           EmitCallReturnCheck(lblExc, lblPre, false);
@@ -1079,6 +1147,7 @@ struct LoopEmitter {
           Label &lblPre  = MakeDeopt(op.liveMask, op.deoptRestartPc, 1);
           Label &lblExc  = MakeDeopt(op.liveMask, op.luaPc + 1, 2);
           Label &lblPost = MakeDeopt(postMask, op.luaPc + 1, 1);
+#if ZLUA_JIT_X64_WIN64
           if (op.srcA == kVRegImm) a.movImm64(R8, (uint64_t)op.immI64);
           else LoadGpr(R8, op.srcA);
           GuardInt32(R8, lblPre);
@@ -1091,6 +1160,18 @@ struct LoopEmitter {
           a.storeMem64(RSP, 0x28, RAX);
           a.movImm64(RCX, (uint64_t)(uintptr_t)op.ptrA);
           a.movImm64(RDX, (uint64_t)(uintptr_t)op.ptrB);
+#else
+          if (op.srcA == kVRegImm) a.movImm64(RDX, (uint64_t)op.immI64);
+          else LoadGpr(RDX, op.srcA);                        /* arg3: int32 a0 */
+          GuardInt32(RDX, lblPre);
+          if (op.srcB == kVRegImm) a.movImm64(RCX, (uint64_t)op.immI64B);
+          else LoadGpr(RCX, op.srcB);                        /* arg4: int32 a1 */
+          GuardInt32(RCX, lblPre);
+          a.leaDisp(R8, RSP, kOffOutRet);                    /* arg5: &outRet */
+          a.leaDisp(R9, RSP, kOffOutExc);                    /* arg6: &outExc */
+          a.movImm64(RDI, (uint64_t)(uintptr_t)op.ptrA);     /* arg1: fnPtr */
+          a.movImm64(RSI, (uint64_t)(uintptr_t)op.ptrB);     /* arg2: methodInfo */
+#endif
           a.movImm64(R10, (uint64_t)(uintptr_t)&zlua_jit_tramp_static_i4_i4_r4);
           a.callReg(R10);
           EmitCallReturnCheck(lblExc, lblPre, false);
@@ -1108,6 +1189,7 @@ struct LoopEmitter {
           Label &lblPost = MakeDeopt(postMask, op.luaPc + 1, 1);
           LoadVec3(0, op.srcB);
           a.movapsStore(RSP, kOffInVec3, 0);
+#if ZLUA_JIT_X64_WIN64
           a.leaDisp(RAX, RSP, kOffOutVec3);
           a.storeMem64(RSP, 0x20, RAX);
           a.leaDisp(RAX, RSP, kOffOutExc);
@@ -1116,6 +1198,14 @@ struct LoopEmitter {
           a.leaDisp(R9, RSP, kOffInVec3);
           a.movImm64(RCX, (uint64_t)(uintptr_t)op.ptrA);
           a.movImm64(RDX, (uint64_t)(uintptr_t)op.ptrB);
+#else
+          LoadGpr(RDX, op.srcA);                             /* arg3: self */
+          a.leaDisp(RCX, RSP, kOffInVec3);                   /* arg4: &inVec3 */
+          a.leaDisp(R8, RSP, kOffOutVec3);                   /* arg5: &outVec3 */
+          a.leaDisp(R9, RSP, kOffOutExc);                    /* arg6: &outExc */
+          a.movImm64(RDI, (uint64_t)(uintptr_t)op.ptrA);     /* arg1: fnPtr */
+          a.movImm64(RSI, (uint64_t)(uintptr_t)op.ptrB);     /* arg2: methodInfo */
+#endif
           a.movImm64(R10, (uint64_t)(uintptr_t)&zlua_jit_tramp_inst_v3_rv3);
           a.callReg(R10);
           EmitCallReturnCheck(lblExc, lblPre, false);
@@ -1133,6 +1223,7 @@ struct LoopEmitter {
           Label &lblPre  = MakeDeopt(op.liveMask, op.deoptRestartPc, 1);
           Label &lblExc  = MakeDeopt(op.liveMask, op.luaPc + 1, 2);
           Label &lblPost = MakeDeopt(postMask, op.luaPc + 1, 1);
+#if ZLUA_JIT_X64_WIN64
           a.leaDisp(RAX, RSP, kOffOutRet);
           a.storeMem64(RSP, 0x20, RAX);
           a.leaDisp(RAX, RSP, kOffOutExc);
@@ -1141,6 +1232,14 @@ struct LoopEmitter {
           a.movImm64(R9, (uint64_t)(uintptr_t)op.ptrC); /* TString* */
           a.movImm64(RCX, (uint64_t)(uintptr_t)op.ptrA);
           a.movImm64(RDX, (uint64_t)(uintptr_t)op.ptrB);
+#else
+          LoadGpr(RDX, op.srcA);                             /* arg3: self */
+          a.movImm64(RCX, (uint64_t)(uintptr_t)op.ptrC);     /* arg4: TString* */
+          a.leaDisp(R8, RSP, kOffOutRet);                    /* arg5: &outRet */
+          a.leaDisp(R9, RSP, kOffOutExc);                    /* arg6: &outExc */
+          a.movImm64(RDI, (uint64_t)(uintptr_t)op.ptrA);     /* arg1: fnPtr */
+          a.movImm64(RSI, (uint64_t)(uintptr_t)op.ptrB);     /* arg2: methodInfo */
+#endif
           a.movImm64(R10, (uint64_t)(uintptr_t)&zlua_jit_tramp_inst_str_r4);
           a.callReg(R10);
           EmitCallReturnCheck(lblExc, lblPre, false);
@@ -1158,6 +1257,7 @@ struct LoopEmitter {
           /* Reload fresh base = ctx->ci->u.l.base to compute &base[cbLuaReg]. */
           a.movMem64(R10, RBX, kOffCtxCi);
           a.movMem64(R11, R10, kOffCiBase);
+#if ZLUA_JIT_X64_WIN64
           a.leaDisp(RAX, R11, (int32_t)op.u32A * kSizeTv);
           a.storeMem64(RSP, 0x20, RAX);                     /* arg5: cbTv */
           a.movImm64(RAX, (uint64_t)(uintptr_t)op.ptrC);
@@ -1168,6 +1268,16 @@ struct LoopEmitter {
           a.movImm64(RDX, (uint64_t)(uintptr_t)op.ptrA);    /* arg2: accessorFn */
           a.movImm64(R8,  (uint64_t)(uintptr_t)op.ptrB);    /* arg3: accessorMethod */
           LoadGpr(R9, op.srcA);                             /* arg4: self */
+#else
+          a.leaDisp(R8, R11, (int32_t)op.u32A * kSizeTv);   /* arg5: cbTv */
+          a.movImm64(R9, (uint64_t)(uintptr_t)op.ptrC);     /* arg6: handlerKlass */
+          a.leaDisp(RAX, RSP, kOffOutExc);
+          a.storeMem64(RSP, 0x00, RAX);                     /* arg7: &outExc */
+          a.movMem64(RDI, RBX, kOffCtxL);                   /* arg1: L */
+          a.movImm64(RSI, (uint64_t)(uintptr_t)op.ptrA);    /* arg2: accessorFn */
+          a.movImm64(RDX, (uint64_t)(uintptr_t)op.ptrB);    /* arg3: accessorMethod */
+          LoadGpr(RCX, op.srcA);                            /* arg4: self */
+#endif
           a.movImm64(R10, (uint64_t)(uintptr_t)&zlua_jit_tramp_event);
           a.callReg(R10);
           EmitCallReturnCheck(lblExc, lblPre, true);
@@ -1212,45 +1322,60 @@ struct LoopEmitter {
 
     /* ---- Epilogue ---- */
     a.bind(lblEpilogue);
+#if ZLUA_JIT_X64_WIN64
     for (int i = 0; i < 8; ++i)
       a.movapsLoad((uint8_t)(6 + i), RSP, kOffXmmSave + i * 16);
     a.addImm32(RSP, kFrameSize);
     a.pop(R15); a.pop(R14); a.pop(R13); a.pop(R12);
     a.pop(RDI); a.pop(RSI); a.pop(RBP); a.pop(RBX);
+#else
+    a.addImm32(RSP, kFrameSize);
+    a.pop(R15); a.pop(R14); a.pop(R13); a.pop(R12);
+    a.pop(RBP); a.pop(RBX);
+#endif
     a.ret();
   }
 };
 
-} /* namespace x64 */
-
-ZLuaJitLoopEntry EmitLoopX64 (CodePool *pool, const LoopIR &ir) {
-  x64::RegAlloc ra;
-  x64::AssignRegs(ir, ra);
-  x64::Asm a;
-  x64::LoopEmitter emitter(a, ir, ra);
+static bool EmitLoopX64Bytes (const LoopIR &ir, JitVec<uint8_t> &outBytes) {
+  RegAlloc ra;
+  AssignRegs(ir, ra);
+  Asm a;
+  LoopEmitter emitter(a, ir, ra);
   emitter.EmitAll();
-  void *mem = CommitCode(pool, a.buf.data(), a.buf.size());
-  return (ZLuaJitLoopEntry)mem;
+  for (size_t i = 0; i < a.buf.size(); ++i)
+    outBytes.push_back(a.buf[i]);
+  return outBytes.size() > 0;
 }
 
-void *EmitDirectCX64 (CodePool *pool, const DirectCIR &ir) {
-  using namespace x64;
+static bool EmitDirectCX64Bytes (const DirectCIR &ir, JitVec<uint8_t> &outBytes) {
   Asm a;
   if (ir.sig == ZLUA_JIT_CSIG_V3_RV3) {
-    /* void entry(const float* RCX, float* RDX): copy 12 bytes (x,y,z). */
-    a.movMem64(RAX, RCX, 0);
-    a.storeMem64(RDX, 0, RAX);
-    a.movMem32(RAX, RCX, 8);
-    a.storeMem32(RDX, 8, RAX);
+    /* void entry(const float *in3, float *out3): copy 12 bytes (x,y,z). */
+#if ZLUA_JIT_X64_WIN64
+    const Reg rIn = RCX, rOut = RDX;
+#else
+    const Reg rIn = RDI, rOut = RSI;
+#endif
+    a.movMem64(RAX, rIn, 0);
+    a.storeMem64(rOut, 0, RAX);
+    a.movMem32(RAX, rIn, 8);
+    a.storeMem32(rOut, 8, RAX);
     a.ret();
-    return CommitCode(pool, a.buf.data(), a.buf.size());
+    for (size_t k = 0; k < a.buf.size(); ++k) outBytes.push_back(a.buf[k]);
+    return outBytes.size() > 0;
   }
 
   if (ir.sig == ZLUA_JIT_CSIG_I64_I64_RI64 || ir.sig == ZLUA_JIT_CSIG_I64_RI64) {
-    /* Map virtual regs 0..5 -> Win64 scratch GPRs: R0=RCX, R1=RDX, R2=RAX, R3=R8, R4=R9, R5=R10, R6=R11 */
+#if ZLUA_JIT_X64_WIN64
+    /* Win64 scratch GPRs: R0=RCX, R1=RDX, R2=RAX, R3=R8, R4=R9, R5=R10, R6=R11 */
     static const Reg kMap[7] = { RCX, RDX, RAX, R8, R9, R10, R11 };
+#else
+    /* SysV scratch GPRs: R0=RDI, R1=RSI, R2=RAX, R3=RDX, R4=RCX, R5=R8, R6=R9 (R10/R11 free as temps) */
+    static const Reg kMap[7] = { RDI, RSI, RAX, RDX, RCX, R8, R9 };
+#endif
     if (ir.numRegs > 7)
-      return NULL;
+      return false;
     for (int i = 0; i < ir.numOps; ++i) {
       const DirectCOp &op = ir.ops[i];
       switch (op.op) {
@@ -1304,15 +1429,44 @@ void *EmitDirectCX64 (CodePool *pool, const DirectCIR &ir) {
         case DC_RET:
           a.movRR(RAX, kMap[op.a]);
           a.ret();
-          return CommitCode(pool, a.buf.data(), a.buf.size());
+          for (size_t k = 0; k < a.buf.size(); ++k) outBytes.push_back(a.buf[k]);
+          return outBytes.size() > 0;
         default:
-          return NULL;
+          return false;
       }
     }
   }
-  return NULL;
+  return false;
 }
+
+} /* namespace x64 */
+
+#if ZLUA_JIT_ARCH_X64
+ZLuaJitLoopEntry EmitLoopX64 (CodePool *pool, const LoopIR &ir) {
+  JitVec<uint8_t> bytes;
+  if (!x64::EmitLoopX64Bytes(ir, bytes))
+    return NULL;
+  void *mem = CommitCode(pool, bytes.data(), bytes.size());
+  return (ZLuaJitLoopEntry)mem;
+}
+
+void *EmitDirectCX64 (CodePool *pool, const DirectCIR &ir) {
+  JitVec<uint8_t> bytes;
+  if (!x64::EmitDirectCX64Bytes(ir, bytes))
+    return NULL;
+  return CommitCode(pool, bytes.data(), bytes.size());
+}
+#endif
+
+#if defined(ZLUA_JIT_X64_TEST_HOST)
+bool TestEmitLoopX64 (const LoopIR &ir, JitVec<uint8_t> &outBytes) {
+  return x64::EmitLoopX64Bytes(ir, outBytes);
+}
+bool TestEmitDirectCX64 (const DirectCIR &ir, JitVec<uint8_t> &outBytes) {
+  return x64::EmitDirectCX64Bytes(ir, outBytes);
+}
+#endif
 
 } /* namespace zlua_jit */
 
-#endif /* ZLUA_VM && ZLUA_FAST_METATABLE && ZLUA_VM_NATIVE_JIT && ZLUA_JIT_ARCH_X64 && _WIN32 */
+#endif /* ZLUA_VM && ZLUA_FAST_METATABLE && ZLUA_VM_NATIVE_JIT && (ZLUA_JIT_ARCH_X64 || ZLUA_JIT_X64_TEST_HOST) */
