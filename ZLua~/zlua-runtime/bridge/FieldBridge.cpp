@@ -22,13 +22,18 @@
 
 #include "vm/Class.h"
 #include "vm/Field.h"
+#include "vm/Runtime.h"
 
 namespace zlua
 {
 
 void* FieldBridge::ComputeStaticFieldAddress(const FieldInfo* field)
 {
+    if (field == nullptr || !il2cpp::vm::Field::IsNormalStatic(const_cast<FieldInfo*>(field)))
+        return nullptr;
     il2cpp::vm::Class::Init(field->parent);
+    if (ZLUA_UNLIKELY(!field->parent->cctor_finished_or_no_cctor))
+        il2cpp::vm::Runtime::ClassInit(field->parent);
     return (uint8_t*)field->parent->static_fields + field->offset;
 }
 

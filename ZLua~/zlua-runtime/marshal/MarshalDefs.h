@@ -92,15 +92,15 @@ struct MarshalMetaInfo
 
 struct FieldMarshalCtx
 {
-    // MetaTableKind kind;
+    const FieldInfo* field;
     const MarshalMetaInfo* meta;
 
     union
     {
         void* staticAddress;
         int32_t instanceOffsetIncludingHeader;
-        // int32_t instanceOffsetExcludingHeader;
     };
+    bool isReadOnly;
 };
 
 struct PropertyMarshalCtx;

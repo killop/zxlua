@@ -93,4 +93,98 @@ FnResolveMethodThis InstanceTarget::GetResolveMethodThisFunc(Il2CppClass* klass,
         }
     }
 }
+
+void* InstanceTarget::ResolveByValMethodTargetChecked(lua_State* L, int index, Il2CppClass* expectedKlass)
+{
+    if (lua_type(L, index) != LUA_TUSERDATA)
+        LuaException::Throw("zlua: invalid 'this' target (userdata expected)");
+    const size_t len = zlua_rawlen(L, index);
+    UserDataHeader* rawHdr = reinterpret_cast<UserDataHeader*>(lua_touserdata(L, index));
+    if (ZLUA_LIKELY(rawHdr != nullptr && rawHdr->IsByVal() && len >= sizeof(ByValUserDataHeader)))
+    {
+        ByValUserDataHeader* hdr = reinterpret_cast<ByValUserDataHeader*>(rawHdr);
+        if (ZLUA_UNLIKELY(expectedKlass != nullptr && hdr->klass != expectedKlass &&
+                          !il2cpp::vm::Class::IsAssignableFrom(expectedKlass, hdr->klass)))
+        {
+            LuaException::ThrowFormat("zlua: invalid 'this' target: expected %s", MetadataUtil::GetTypeFullName(expectedKlass));
+        }
+        if (expectedKlass != nullptr && !MetadataUtil::IsValueTypeClass(expectedKlass))
+            return il2cpp::vm::Object::Box(hdr->klass, hdr->Payload());
+        return hdr->Payload();
+    }
+    if (rawHdr != nullptr && rawHdr->IsByObj() && len >= sizeof(ZLuaObjectUserData))
+    {
+        ZLuaObjectUserData* ud = reinterpret_cast<ZLuaObjectUserData*>(rawHdr);
+        Il2CppObject* obj = ud->obj;
+        if (obj == nullptr)
+            LuaException::Throw("zlua: object has been released");
+        if (ZLUA_UNLIKELY(expectedKlass != nullptr && obj->klass != expectedKlass &&
+                          !il2cpp::vm::Class::IsAssignableFrom(expectedKlass, obj->klass)))
+        {
+            LuaException::ThrowFormat("zlua: invalid 'this' target: expected %s", MetadataUtil::GetTypeFullName(expectedKlass));
+        }
+        if (expectedKlass != nullptr && !MetadataUtil::IsValueTypeClass(expectedKlass))
+            return obj;
+        return ZLuaObjectUnbox(obj);
+    }
+    LuaException::Throw("zlua: invalid 'this' target (ZLua userdata expected)");
+    return nullptr;
+}
+
+void* InstanceTarget::ResolveByObjReferenceTargetChecked(lua_State* L, int index, Il2CppClass* expectedKlass)
+{
+    Il2CppObject* obj = ObjectMarshal::PopByObjThis(L, index);
+    if (ZLUA_UNLIKELY(expectedKlass != nullptr && obj->klass != expectedKlass &&
+                      !il2cpp::vm::Class::IsAssignableFrom(expectedKlass, obj->klass)))
+    {
+        LuaException::ThrowFormat("zlua: invalid 'this' target: expected %s", MetadataUtil::GetTypeFullName(expectedKlass));
+    }
+    return obj;
+}
+
+void* InstanceTarget::ResolveByObjValueTypeTargetChecked(lua_State* L, int index, Il2CppClass* expectedKlass)
+{
+    Il2CppObject* obj = ObjectMarshal::PopByObjThis(L, index);
+    if (ZLUA_UNLIKELY(expectedKlass != nullptr && obj->klass != expectedKlass &&
+                      !il2cpp::vm::Class::IsAssignableFrom(expectedKlass, obj->klass)))
+    {
+        LuaException::ThrowFormat("zlua: invalid 'this' target: expected %s", MetadataUtil::GetTypeFullName(expectedKlass));
+    }
+    if (ZLUA_UNLIKELY(!MetadataUtil::IsValueTypeClass(obj->klass)))
+        LuaException::Throw("zlua: invalid 'this' target: value type expected");
+    return ZLuaObjectUnbox(obj);
+}
+
+void* InstanceTarget::ResolveMethodTargetChecked(lua_State* L, int index, const MethodMarshalCtx* ctx)
+{
+    Il2CppClass* expectedKlass = ctx->method->klass;
+    if (ctx->byVal)
+    {
+        return ResolveByValMethodTargetChecked(L, index, expectedKlass);
+    }
+    if (MetadataUtil::IsValueTypeClass(expectedKlass))
+    {
+        return ResolveByObjValueTypeTargetChecked(L, index, expectedKlass);
+    }
+    return ResolveByObjReferenceTargetChecked(L, index, expectedKlass);
+}
+
+void* InstanceTarget::ResolveByValFieldAddressChecked(lua_State* L, int index, Il2CppClass* ownerKlass, int32_t payloadRelativeOffset)
+{
+    ByValUserDataHeader* header = StructMarshal::GetByValHeaderUnchecked(L, index);
+    if (ZLUA_UNLIKELY(ownerKlass != nullptr && header->klass != ownerKlass))
+        LuaException::ThrowFormat("zlua: invalid 'this' target for field on %s", MetadataUtil::GetTypeFullName(ownerKlass));
+    return header->Payload() + payloadRelativeOffset;
+}
+
+void* InstanceTarget::ResolveByObjFieldAddressChecked(lua_State* L, int index, Il2CppClass* ownerKlass, int32_t payloadRelativeOffset)
+{
+    Il2CppObject* obj = ObjectMarshal::PopByObjThis(L, index);
+    if (ZLUA_UNLIKELY(ownerKlass != nullptr && obj->klass != ownerKlass &&
+                      !il2cpp::vm::Class::IsAssignableFrom(ownerKlass, obj->klass)))
+    {
+        LuaException::ThrowFormat("zlua: invalid 'this' target for field on %s", MetadataUtil::GetTypeFullName(ownerKlass));
+    }
+    return reinterpret_cast<uint8_t*>(obj) + payloadRelativeOffset;
+}
 } // namespace zlua

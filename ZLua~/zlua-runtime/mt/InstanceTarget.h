@@ -78,6 +78,13 @@ class InstanceTarget
 
     static FnResolveMethodThis GetResolveMethodThisFunc(Il2CppClass* klass, bool isStatic, bool isByVal);
 
+    static void* ResolveMethodTargetChecked(lua_State* L, int index, const MethodMarshalCtx* ctx);
+    static void* ResolveByValMethodTargetChecked(lua_State* L, int index, Il2CppClass* expectedKlass);
+    static void* ResolveByObjFieldAddressChecked(lua_State* L, int index, Il2CppClass* ownerKlass, int32_t payloadRelativeOffset);
+    static void* ResolveByValFieldAddressChecked(lua_State* L, int index, Il2CppClass* ownerKlass, int32_t payloadRelativeOffset);
+    static void* ResolveByObjReferenceTargetChecked(lua_State* L, int index, Il2CppClass* expectedKlass);
+    static void* ResolveByObjValueTypeTargetChecked(lua_State* L, int index, Il2CppClass* expectedKlass);
+
     static inline void* ResolveByValFieldAddress(lua_State* L, int index, int32_t payloadRelativeOffset)
     {
         ByValUserDataHeader* header = StructMarshal::GetByValHeaderUnchecked(L, index);

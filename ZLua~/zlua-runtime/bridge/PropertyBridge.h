@@ -23,6 +23,7 @@
 #include "../ZLuaCommon.h"
 #include "../marshal/MarshalDefs.h"
 #include "../utils/MetadataUtil.h"
+#include "vm/Runtime.h"
 
 namespace zlua
 {
@@ -48,14 +49,30 @@ public:
 
     static inline void InvokeGetter(lua_State* L, void* target, const PropertyMarshalCtx* ctx)
     {
-        const MethodInfo* method = MetadataUtil::ResolveInvokeMethod(ctx->property->get, target, ctx->getterSealed);
+        const MethodInfo* method = ctx->property->get;
+        if (ZLUA_UNLIKELY(!ctx->getterSealed))
+        {
+            method = MetadataUtil::ResolveInvokeMethod(method, target, false);
+            if (ZLUA_UNLIKELY(MetadataUtil::IsValueTypeClass(method->klass)))
+                target = ZLuaObjectUnbox(reinterpret_cast<Il2CppObject*>(target));
+        }
+        if (ZLUA_UNLIKELY(MetadataUtil::IsStaticMethod(method) && !method->klass->cctor_finished_or_no_cctor))
+            il2cpp::vm::Runtime::ClassInit(method->klass);
         ZLuaEnsureInvokable(method);
         ctx->getter(L, target, method, ctx);
     }
 
     static inline void InvokeSetter(lua_State* L, void* target, int valueIdx, const PropertyMarshalCtx* ctx)
     {
-        const MethodInfo* method = MetadataUtil::ResolveInvokeMethod(ctx->property->set, target, ctx->setterSealed);
+        const MethodInfo* method = ctx->property->set;
+        if (ZLUA_UNLIKELY(!ctx->setterSealed))
+        {
+            method = MetadataUtil::ResolveInvokeMethod(method, target, false);
+            if (ZLUA_UNLIKELY(MetadataUtil::IsValueTypeClass(method->klass)))
+                target = ZLuaObjectUnbox(reinterpret_cast<Il2CppObject*>(target));
+        }
+        if (ZLUA_UNLIKELY(MetadataUtil::IsStaticMethod(method) && !method->klass->cctor_finished_or_no_cctor))
+            il2cpp::vm::Runtime::ClassInit(method->klass);
         ZLuaEnsureInvokable(method);
         ctx->setter(L, target, valueIdx, method, ctx);
     }

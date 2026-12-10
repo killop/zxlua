@@ -107,6 +107,7 @@ struct FastMemberCtx
     bool directSetSealed;
     int32_t directOffset;
     uint32_t directStructSize;
+    Il2CppClass* ownerKlass;
     void* directStaticAddr;
     Il2CppClass* directStructKlass;
     mutable int directStructMtRef;

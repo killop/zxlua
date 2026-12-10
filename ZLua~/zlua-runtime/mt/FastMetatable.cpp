@@ -38,6 +38,7 @@
 
 #include "vm/Array.h"
 #include "vm/Object.h"
+#include "vm/Runtime.h"
 
 extern "C"
 {
@@ -54,15 +55,18 @@ static void PopulateDirectFastInfo(FastMemberCtx* ctx, TypeBinding* binding)
 {
     ctx->directKind = FastDirectKind::None;
     ctx->directStructMtRef = LUA_NOREF;
+    ctx->ownerKlass = (binding != nullptr) ? binding->klass : nullptr;
 
     if (ctx->info.kind == MetaKind::Field)
     {
         const FieldMarshalCtx* field = ctx->info.field;
+        if (field != nullptr && field->field != nullptr && field->field->parent != nullptr)
+            ctx->ownerKlass = field->field->parent;
         if (field == nullptr || field->meta == nullptr || field->meta->marshalType != LuaMarshalType::Default)
             return;
 
         const Il2CppType* ft = field->meta->type;
-        if (ft == nullptr)
+        if (ft == nullptr || ft->byref)
             return;
 
         Il2CppTypeEnum te = ft->type;
@@ -131,13 +135,15 @@ static void PopulateDirectFastInfo(FastMemberCtx* ctx, TypeBinding* binding)
     else if (ctx->info.kind == MetaKind::Property)
     {
         const PropertyMarshalCtx* prop = ctx->info.property;
+        if (prop != nullptr && prop->property != nullptr && prop->property->parent != nullptr)
+            ctx->ownerKlass = prop->property->parent;
         if (prop == nullptr || prop->meta == nullptr || prop->meta->marshalType != LuaMarshalType::Default || prop->property == nullptr)
             return;
         if (ctx->kind != FastInstanceKind::ReferenceByObj && ctx->kind != FastInstanceKind::Static)
             return;
 
         const Il2CppType* pt = prop->meta->type;
-        if (pt == nullptr)
+        if (pt == nullptr || pt->byref)
             return;
         Il2CppTypeEnum te = pt->type;
         Il2CppClass* pklass = prop->meta->typeKlass;
@@ -150,13 +156,13 @@ static void PopulateDirectFastInfo(FastMemberCtx* ctx, TypeBinding* binding)
 
         const MethodInfo* gm = prop->property->get;
         const MethodInfo* sm = prop->property->set;
-        if (gm != nullptr && !ZLuaRequiresGenericInvoke(gm) && gm->methodPointer != nullptr && !ZLuaIsAnUnresolvedCallStubWasNotFound(gm->methodPointer))
+        if (ZLuaCanDirectCallMethodPointer(gm))
         {
             ctx->directGetterMethod = gm;
             ctx->directGetterFn = gm->methodPointer;
             ctx->directGetSealed = prop->getterSealed;
         }
-        if (sm != nullptr && !ZLuaRequiresGenericInvoke(sm) && sm->methodPointer != nullptr && !ZLuaIsAnUnresolvedCallStubWasNotFound(sm->methodPointer))
+        if (ZLuaCanDirectCallMethodPointer(sm))
         {
             ctx->directSetterMethod = sm;
             ctx->directSetterFn = sm->methodPointer;
@@ -207,11 +213,13 @@ static void* ResolveFieldAddress(lua_State* L, int index, const FastMemberCtx* c
     switch (ctx->kind)
     {
     case FastInstanceKind::StructByVal:
-        return InstanceTarget::ResolveByValFieldAddress(L, index, field->instanceOffsetIncludingHeader - (int32_t)sizeof(Il2CppObject));
+        return InstanceTarget::ResolveByValFieldAddressChecked(L, index, ctx->ownerKlass, field->instanceOffsetIncludingHeader - (int32_t)sizeof(Il2CppObject));
     case FastInstanceKind::StructByObj:
     case FastInstanceKind::ReferenceByObj:
-        return InstanceTarget::ResolveByObjFieldAddress(L, index, field->instanceOffsetIncludingHeader);
+        return InstanceTarget::ResolveByObjFieldAddressChecked(L, index, ctx->ownerKlass, field->instanceOffsetIncludingHeader);
     case FastInstanceKind::Static:
+        if (ctx->ownerKlass != nullptr && !ctx->ownerKlass->cctor_finished_or_no_cctor)
+            il2cpp::vm::Runtime::ClassInit(ctx->ownerKlass);
         return field->staticAddress;
     default:
         IL2CPP_ASSERT(false);
@@ -219,23 +227,50 @@ static void* ResolveFieldAddress(lua_State* L, int index, const FastMemberCtx* c
     }
 }
 
-static void* ResolvePropertyTarget(lua_State* L, int index, FastInstanceKind kind)
+static void* ResolvePropertyTarget(lua_State* L, int index, const FastMemberCtx* ctx)
 {
-    switch (kind)
+    switch (ctx->kind)
     {
     case FastInstanceKind::Static:
         return nullptr;
     case FastInstanceKind::StructByVal:
-        return InstanceTarget::ResolveByValMethodTarget(L, index);
+        return InstanceTarget::ResolveByValMethodTargetChecked(L, index, ctx->ownerKlass);
     case FastInstanceKind::StructByObj:
-        return InstanceTarget::ResolveByObjValueTypeMethodTarget(L, index);
+        return InstanceTarget::ResolveByObjValueTypeTargetChecked(L, index, ctx->ownerKlass);
     case FastInstanceKind::ReferenceByObj:
-        return InstanceTarget::ResolveByObjReferenceMethodTarget(L, index);
+        return InstanceTarget::ResolveByObjReferenceTargetChecked(L, index, ctx->ownerKlass);
     default:
         IL2CPP_ASSERT(false);
         return nullptr;
     }
 }
+
+#if defined(ZLUA_FASTMT_V2)
+static inline Il2CppObject* ExtractValidatedRefObj(void* udata, Il2CppClass* expectedKlass)
+{
+    if (ZLUA_UNLIKELY(udata == nullptr))
+        return nullptr;
+    const ZLuaObjectUserData* ud = reinterpret_cast<const ZLuaObjectUserData*>(udata);
+    if (ZLUA_UNLIKELY(!ud->header.IsByObj()))
+        return nullptr;
+    Il2CppObject* o = ud->obj;
+    if (ZLUA_UNLIKELY(o == nullptr))
+        return nullptr;
+    if (ZLUA_UNLIKELY(expectedKlass != nullptr && o->klass != expectedKlass && !il2cpp::vm::Class::IsAssignableFrom(expectedKlass, o->klass)))
+        return nullptr;
+    return o;
+}
+
+static inline uint8_t* ExtractValidatedByValPayload(void* udata, Il2CppClass* expectedKlass)
+{
+    if (ZLUA_UNLIKELY(udata == nullptr))
+        return nullptr;
+    ByValUserDataHeader* hdr = reinterpret_cast<ByValUserDataHeader*>(udata);
+    if (ZLUA_UNLIKELY(!hdr->header.IsByVal() || hdr->pooled != 0 || (expectedKlass != nullptr && hdr->klass != expectedKlass)))
+        return nullptr;
+    return hdr->InlinePayload();
+}
+#endif
 
 } // namespace zlua
 
@@ -255,9 +290,7 @@ extern "C" LUA_API int zlua_fast_direct_get(lua_State* L, const void* rawCtx, vo
     {
     case FastDirectKind::RefObjFieldInt32:
     {
-        if (ZLUA_UNLIKELY(udata == nullptr))
-            return 0;
-        Il2CppObject* o = reinterpret_cast<ZLuaObjectUserData*>(udata)->obj;
+        Il2CppObject* o = ExtractValidatedRefObj(udata, ctx->ownerKlass);
         if (ZLUA_UNLIKELY(o == nullptr))
             return 0;
         *outInt = *reinterpret_cast<const int32_t*>(reinterpret_cast<const uint8_t*>(o) + ctx->directOffset);
@@ -265,9 +298,7 @@ extern "C" LUA_API int zlua_fast_direct_get(lua_State* L, const void* rawCtx, vo
     }
     case FastDirectKind::RefObjFieldInt64:
     {
-        if (ZLUA_UNLIKELY(udata == nullptr))
-            return 0;
-        Il2CppObject* o = reinterpret_cast<ZLuaObjectUserData*>(udata)->obj;
+        Il2CppObject* o = ExtractValidatedRefObj(udata, ctx->ownerKlass);
         if (ZLUA_UNLIKELY(o == nullptr))
             return 0;
         *outInt = static_cast<lua_Integer>(*reinterpret_cast<const int64_t*>(reinterpret_cast<const uint8_t*>(o) + ctx->directOffset));
@@ -275,9 +306,7 @@ extern "C" LUA_API int zlua_fast_direct_get(lua_State* L, const void* rawCtx, vo
     }
     case FastDirectKind::RefObjFieldFloat:
     {
-        if (ZLUA_UNLIKELY(udata == nullptr))
-            return 0;
-        Il2CppObject* o = reinterpret_cast<ZLuaObjectUserData*>(udata)->obj;
+        Il2CppObject* o = ExtractValidatedRefObj(udata, ctx->ownerKlass);
         if (ZLUA_UNLIKELY(o == nullptr))
             return 0;
         *outNum = static_cast<lua_Number>(*reinterpret_cast<const float*>(reinterpret_cast<const uint8_t*>(o) + ctx->directOffset));
@@ -285,9 +314,7 @@ extern "C" LUA_API int zlua_fast_direct_get(lua_State* L, const void* rawCtx, vo
     }
     case FastDirectKind::RefObjFieldDouble:
     {
-        if (ZLUA_UNLIKELY(udata == nullptr))
-            return 0;
-        Il2CppObject* o = reinterpret_cast<ZLuaObjectUserData*>(udata)->obj;
+        Il2CppObject* o = ExtractValidatedRefObj(udata, ctx->ownerKlass);
         if (ZLUA_UNLIKELY(o == nullptr))
             return 0;
         *outNum = static_cast<lua_Number>(*reinterpret_cast<const double*>(reinterpret_cast<const uint8_t*>(o) + ctx->directOffset));
@@ -295,9 +322,7 @@ extern "C" LUA_API int zlua_fast_direct_get(lua_State* L, const void* rawCtx, vo
     }
     case FastDirectKind::RefObjFieldBool:
     {
-        if (ZLUA_UNLIKELY(udata == nullptr))
-            return 0;
-        Il2CppObject* o = reinterpret_cast<ZLuaObjectUserData*>(udata)->obj;
+        Il2CppObject* o = ExtractValidatedRefObj(udata, ctx->ownerKlass);
         if (ZLUA_UNLIKELY(o == nullptr))
             return 0;
         *outBool = (*reinterpret_cast<const bool*>(reinterpret_cast<const uint8_t*>(o) + ctx->directOffset)) ? 1 : 0;
@@ -305,9 +330,7 @@ extern "C" LUA_API int zlua_fast_direct_get(lua_State* L, const void* rawCtx, vo
     }
     case FastDirectKind::RefObjFieldBlittableStruct:
     {
-        if (ZLUA_UNLIKELY(udata == nullptr))
-            return 0;
-        Il2CppObject* o = reinterpret_cast<ZLuaObjectUserData*>(udata)->obj;
+        Il2CppObject* o = ExtractValidatedRefObj(udata, ctx->ownerKlass);
         if (ZLUA_UNLIKELY(o == nullptr))
             return 0;
         const int mtRef = ctx->directStructMtRef;
@@ -332,57 +355,67 @@ extern "C" LUA_API int zlua_fast_direct_get(lua_State* L, const void* rawCtx, vo
     }
     case FastDirectKind::ByValFieldInt32:
     {
-        if (ZLUA_UNLIKELY(udata == nullptr))
+        const uint8_t* payload = ExtractValidatedByValPayload(udata, ctx->ownerKlass);
+        if (ZLUA_UNLIKELY(payload == nullptr))
             return 0;
-        const uint8_t* payload = reinterpret_cast<const ByValUserDataHeader*>(udata)->InlinePayload();
         *outInt = *reinterpret_cast<const int32_t*>(payload + ctx->directOffset);
         return 1;
     }
     case FastDirectKind::ByValFieldInt64:
     {
-        if (ZLUA_UNLIKELY(udata == nullptr))
+        const uint8_t* payload = ExtractValidatedByValPayload(udata, ctx->ownerKlass);
+        if (ZLUA_UNLIKELY(payload == nullptr))
             return 0;
-        const uint8_t* payload = reinterpret_cast<const ByValUserDataHeader*>(udata)->InlinePayload();
         *outInt = static_cast<lua_Integer>(*reinterpret_cast<const int64_t*>(payload + ctx->directOffset));
         return 1;
     }
     case FastDirectKind::ByValFieldFloat:
     {
-        if (ZLUA_UNLIKELY(udata == nullptr))
+        const uint8_t* payload = ExtractValidatedByValPayload(udata, ctx->ownerKlass);
+        if (ZLUA_UNLIKELY(payload == nullptr))
             return 0;
-        const uint8_t* payload = reinterpret_cast<const ByValUserDataHeader*>(udata)->InlinePayload();
         *outNum = static_cast<lua_Number>(*reinterpret_cast<const float*>(payload + ctx->directOffset));
         return 2;
     }
     case FastDirectKind::ByValFieldDouble:
     {
-        if (ZLUA_UNLIKELY(udata == nullptr))
+        const uint8_t* payload = ExtractValidatedByValPayload(udata, ctx->ownerKlass);
+        if (ZLUA_UNLIKELY(payload == nullptr))
             return 0;
-        const uint8_t* payload = reinterpret_cast<const ByValUserDataHeader*>(udata)->InlinePayload();
         *outNum = static_cast<lua_Number>(*reinterpret_cast<const double*>(payload + ctx->directOffset));
         return 2;
     }
     case FastDirectKind::ByValFieldBool:
     {
-        if (ZLUA_UNLIKELY(udata == nullptr))
+        const uint8_t* payload = ExtractValidatedByValPayload(udata, ctx->ownerKlass);
+        if (ZLUA_UNLIKELY(payload == nullptr))
             return 0;
-        const uint8_t* payload = reinterpret_cast<const ByValUserDataHeader*>(udata)->InlinePayload();
         *outBool = (*reinterpret_cast<const bool*>(payload + ctx->directOffset)) ? 1 : 0;
         return 3;
     }
     case FastDirectKind::StaticFieldInt32:
+        if (ZLUA_UNLIKELY(ctx->ownerKlass != nullptr && !ctx->ownerKlass->cctor_finished_or_no_cctor))
+            return 0;
         *outInt = *reinterpret_cast<const int32_t*>(ctx->directStaticAddr);
         return 1;
     case FastDirectKind::StaticFieldInt64:
+        if (ZLUA_UNLIKELY(ctx->ownerKlass != nullptr && !ctx->ownerKlass->cctor_finished_or_no_cctor))
+            return 0;
         *outInt = static_cast<lua_Integer>(*reinterpret_cast<const int64_t*>(ctx->directStaticAddr));
         return 1;
     case FastDirectKind::StaticFieldFloat:
+        if (ZLUA_UNLIKELY(ctx->ownerKlass != nullptr && !ctx->ownerKlass->cctor_finished_or_no_cctor))
+            return 0;
         *outNum = static_cast<lua_Number>(*reinterpret_cast<const float*>(ctx->directStaticAddr));
         return 2;
     case FastDirectKind::StaticFieldDouble:
+        if (ZLUA_UNLIKELY(ctx->ownerKlass != nullptr && !ctx->ownerKlass->cctor_finished_or_no_cctor))
+            return 0;
         *outNum = static_cast<lua_Number>(*reinterpret_cast<const double*>(ctx->directStaticAddr));
         return 2;
     case FastDirectKind::StaticFieldBool:
+        if (ZLUA_UNLIKELY(ctx->ownerKlass != nullptr && !ctx->ownerKlass->cctor_finished_or_no_cctor))
+            return 0;
         *outBool = (*reinterpret_cast<const bool*>(ctx->directStaticAddr)) ? 1 : 0;
         return 3;
     case FastDirectKind::RefObjPropInt32:
@@ -391,9 +424,9 @@ extern "C" LUA_API int zlua_fast_direct_get(lua_State* L, const void* rawCtx, vo
     case FastDirectKind::RefObjPropDouble:
     case FastDirectKind::RefObjPropBool:
     {
-        if (ZLUA_UNLIKELY(ctx->directGetterFn == nullptr || udata == nullptr))
+        if (ZLUA_UNLIKELY(ctx->directGetterFn == nullptr))
             return 0;
-        Il2CppObject* o = reinterpret_cast<ZLuaObjectUserData*>(udata)->obj;
+        Il2CppObject* o = ExtractValidatedRefObj(udata, ctx->ownerKlass);
         if (ZLUA_UNLIKELY(o == nullptr))
             return 0;
         const MethodInfo* m = ctx->directGetterMethod;
@@ -401,10 +434,12 @@ extern "C" LUA_API int zlua_fast_direct_get(lua_State* L, const void* rawCtx, vo
         if (!ctx->directGetSealed)
         {
             m = il2cpp::vm::Object::GetVirtualMethod(o, m);
-            if (ZLUA_UNLIKELY(ZLuaRequiresGenericInvoke(m) || m->methodPointer == nullptr))
+            if (ZLUA_UNLIKELY(!ZLuaCanDirectCallMethodPointer(m) || il2cpp::vm::Class::IsValuetype(m->klass)))
                 return 0;
             fn = m->methodPointer;
         }
+        Il2CppException* caught = nullptr;
+        int retTag = 0;
         try
         {
             StructPayloadCallScope scope;
@@ -412,28 +447,38 @@ extern "C" LUA_API int zlua_fast_direct_get(lua_State* L, const void* rawCtx, vo
             {
             case FastDirectKind::RefObjPropInt32:
                 *outInt = reinterpret_cast<int32_t (*)(void*, const MethodInfo*)>(fn)(o, m);
-                return 1;
+                retTag = 1;
+                break;
             case FastDirectKind::RefObjPropInt64:
                 *outInt = static_cast<lua_Integer>(reinterpret_cast<int64_t (*)(void*, const MethodInfo*)>(fn)(o, m));
-                return 1;
+                retTag = 1;
+                break;
             case FastDirectKind::RefObjPropFloat:
                 *outNum = static_cast<lua_Number>(reinterpret_cast<float (*)(void*, const MethodInfo*)>(fn)(o, m));
-                return 2;
+                retTag = 2;
+                break;
             case FastDirectKind::RefObjPropDouble:
                 *outNum = static_cast<lua_Number>(reinterpret_cast<double (*)(void*, const MethodInfo*)>(fn)(o, m));
-                return 2;
+                retTag = 2;
+                break;
             case FastDirectKind::RefObjPropBool:
                 *outBool = reinterpret_cast<bool (*)(void*, const MethodInfo*)>(fn)(o, m) ? 1 : 0;
-                return 3;
+                retTag = 3;
+                break;
             default:
-                return 0;
+                break;
             }
         }
         catch (Il2CppExceptionWrapper& e)
         {
-            LuaException::CallLuaError(L, e);
+            caught = e.ex;
+        }
+        if (ZLUA_UNLIKELY(caught != nullptr))
+        {
+            LuaException::CallLuaError(L, caught);
             return 0;
         }
+        return retTag;
     }
     case FastDirectKind::StaticPropInt32:
     case FastDirectKind::StaticPropInt64:
@@ -444,7 +489,11 @@ extern "C" LUA_API int zlua_fast_direct_get(lua_State* L, const void* rawCtx, vo
         if (ZLUA_UNLIKELY(ctx->directGetterFn == nullptr))
             return 0;
         const MethodInfo* m = ctx->directGetterMethod;
+        if (ZLUA_UNLIKELY(m == nullptr || !m->klass->cctor_finished_or_no_cctor))
+            return 0;
         Il2CppMethodPointer fn = ctx->directGetterFn;
+        Il2CppException* caught = nullptr;
+        int retTag = 0;
         try
         {
             StructPayloadCallScope scope;
@@ -452,28 +501,38 @@ extern "C" LUA_API int zlua_fast_direct_get(lua_State* L, const void* rawCtx, vo
             {
             case FastDirectKind::StaticPropInt32:
                 *outInt = reinterpret_cast<int32_t (*)(const MethodInfo*)>(fn)(m);
-                return 1;
+                retTag = 1;
+                break;
             case FastDirectKind::StaticPropInt64:
                 *outInt = static_cast<lua_Integer>(reinterpret_cast<int64_t (*)(const MethodInfo*)>(fn)(m));
-                return 1;
+                retTag = 1;
+                break;
             case FastDirectKind::StaticPropFloat:
                 *outNum = static_cast<lua_Number>(reinterpret_cast<float (*)(const MethodInfo*)>(fn)(m));
-                return 2;
+                retTag = 2;
+                break;
             case FastDirectKind::StaticPropDouble:
                 *outNum = static_cast<lua_Number>(reinterpret_cast<double (*)(const MethodInfo*)>(fn)(m));
-                return 2;
+                retTag = 2;
+                break;
             case FastDirectKind::StaticPropBool:
                 *outBool = reinterpret_cast<bool (*)(const MethodInfo*)>(fn)(m) ? 1 : 0;
-                return 3;
+                retTag = 3;
+                break;
             default:
-                return 0;
+                break;
             }
         }
         catch (Il2CppExceptionWrapper& e)
         {
-            LuaException::CallLuaError(L, e);
+            caught = e.ex;
+        }
+        if (ZLUA_UNLIKELY(caught != nullptr))
+        {
+            LuaException::CallLuaError(L, caught);
             return 0;
         }
+        return retTag;
     }
     default:
         return 0;
@@ -489,9 +548,9 @@ extern "C" LUA_API int zlua_fast_direct_set(lua_State* L, const void* rawCtx, vo
     {
     case FastDirectKind::RefObjFieldInt32:
     {
-        if (ZLUA_UNLIKELY(udata == nullptr || valTag != 1 || intVal < INT32_MIN || intVal > INT32_MAX))
+        if (ZLUA_UNLIKELY(ctx->info.field->isReadOnly || valTag != 1 || intVal < INT32_MIN || intVal > INT32_MAX))
             return 0;
-        Il2CppObject* o = reinterpret_cast<ZLuaObjectUserData*>(udata)->obj;
+        Il2CppObject* o = ExtractValidatedRefObj(udata, ctx->ownerKlass);
         if (ZLUA_UNLIKELY(o == nullptr))
             return 0;
         *reinterpret_cast<int32_t*>(reinterpret_cast<uint8_t*>(o) + ctx->directOffset) = static_cast<int32_t>(intVal);
@@ -499,9 +558,9 @@ extern "C" LUA_API int zlua_fast_direct_set(lua_State* L, const void* rawCtx, vo
     }
     case FastDirectKind::RefObjFieldInt64:
     {
-        if (ZLUA_UNLIKELY(udata == nullptr || valTag != 1))
+        if (ZLUA_UNLIKELY(ctx->info.field->isReadOnly || valTag != 1))
             return 0;
-        Il2CppObject* o = reinterpret_cast<ZLuaObjectUserData*>(udata)->obj;
+        Il2CppObject* o = ExtractValidatedRefObj(udata, ctx->ownerKlass);
         if (ZLUA_UNLIKELY(o == nullptr))
             return 0;
         *reinterpret_cast<int64_t*>(reinterpret_cast<uint8_t*>(o) + ctx->directOffset) = static_cast<int64_t>(intVal);
@@ -509,9 +568,9 @@ extern "C" LUA_API int zlua_fast_direct_set(lua_State* L, const void* rawCtx, vo
     }
     case FastDirectKind::RefObjFieldFloat:
     {
-        if (ZLUA_UNLIKELY(udata == nullptr || (valTag != 1 && valTag != 2)))
+        if (ZLUA_UNLIKELY(ctx->info.field->isReadOnly || (valTag != 1 && valTag != 2)))
             return 0;
-        Il2CppObject* o = reinterpret_cast<ZLuaObjectUserData*>(udata)->obj;
+        Il2CppObject* o = ExtractValidatedRefObj(udata, ctx->ownerKlass);
         if (ZLUA_UNLIKELY(o == nullptr))
             return 0;
         *reinterpret_cast<float*>(reinterpret_cast<uint8_t*>(o) + ctx->directOffset) = (valTag == 2) ? static_cast<float>(numVal) : static_cast<float>(intVal);
@@ -519,9 +578,9 @@ extern "C" LUA_API int zlua_fast_direct_set(lua_State* L, const void* rawCtx, vo
     }
     case FastDirectKind::RefObjFieldDouble:
     {
-        if (ZLUA_UNLIKELY(udata == nullptr || (valTag != 1 && valTag != 2)))
+        if (ZLUA_UNLIKELY(ctx->info.field->isReadOnly || (valTag != 1 && valTag != 2)))
             return 0;
-        Il2CppObject* o = reinterpret_cast<ZLuaObjectUserData*>(udata)->obj;
+        Il2CppObject* o = ExtractValidatedRefObj(udata, ctx->ownerKlass);
         if (ZLUA_UNLIKELY(o == nullptr))
             return 0;
         *reinterpret_cast<double*>(reinterpret_cast<uint8_t*>(o) + ctx->directOffset) = (valTag == 2) ? static_cast<double>(numVal) : static_cast<double>(intVal);
@@ -529,9 +588,9 @@ extern "C" LUA_API int zlua_fast_direct_set(lua_State* L, const void* rawCtx, vo
     }
     case FastDirectKind::RefObjFieldBool:
     {
-        if (ZLUA_UNLIKELY(udata == nullptr || valTag != 3))
+        if (ZLUA_UNLIKELY(ctx->info.field->isReadOnly || valTag != 3))
             return 0;
-        Il2CppObject* o = reinterpret_cast<ZLuaObjectUserData*>(udata)->obj;
+        Il2CppObject* o = ExtractValidatedRefObj(udata, ctx->ownerKlass);
         if (ZLUA_UNLIKELY(o == nullptr))
             return 0;
         *reinterpret_cast<bool*>(reinterpret_cast<uint8_t*>(o) + ctx->directOffset) = (boolVal != 0);
@@ -539,75 +598,85 @@ extern "C" LUA_API int zlua_fast_direct_set(lua_State* L, const void* rawCtx, vo
     }
     case FastDirectKind::ByValFieldInt32:
     {
-        if (ZLUA_UNLIKELY(udata == nullptr || valTag != 1 || intVal < INT32_MIN || intVal > INT32_MAX))
+        if (ZLUA_UNLIKELY(ctx->info.field->isReadOnly || valTag != 1 || intVal < INT32_MIN || intVal > INT32_MAX))
             return 0;
-        uint8_t* payload = reinterpret_cast<ByValUserDataHeader*>(udata)->InlinePayload();
+        uint8_t* payload = ExtractValidatedByValPayload(udata, ctx->ownerKlass);
+        if (ZLUA_UNLIKELY(payload == nullptr))
+            return 0;
         *reinterpret_cast<int32_t*>(payload + ctx->directOffset) = static_cast<int32_t>(intVal);
         return 1;
     }
     case FastDirectKind::ByValFieldInt64:
     {
-        if (ZLUA_UNLIKELY(udata == nullptr || valTag != 1))
+        if (ZLUA_UNLIKELY(ctx->info.field->isReadOnly || valTag != 1))
             return 0;
-        uint8_t* payload = reinterpret_cast<ByValUserDataHeader*>(udata)->InlinePayload();
+        uint8_t* payload = ExtractValidatedByValPayload(udata, ctx->ownerKlass);
+        if (ZLUA_UNLIKELY(payload == nullptr))
+            return 0;
         *reinterpret_cast<int64_t*>(payload + ctx->directOffset) = static_cast<int64_t>(intVal);
         return 1;
     }
     case FastDirectKind::ByValFieldFloat:
     {
-        if (ZLUA_UNLIKELY(udata == nullptr || (valTag != 1 && valTag != 2)))
+        if (ZLUA_UNLIKELY(ctx->info.field->isReadOnly || (valTag != 1 && valTag != 2)))
             return 0;
-        uint8_t* payload = reinterpret_cast<ByValUserDataHeader*>(udata)->InlinePayload();
+        uint8_t* payload = ExtractValidatedByValPayload(udata, ctx->ownerKlass);
+        if (ZLUA_UNLIKELY(payload == nullptr))
+            return 0;
         *reinterpret_cast<float*>(payload + ctx->directOffset) = (valTag == 2) ? static_cast<float>(numVal) : static_cast<float>(intVal);
         return 1;
     }
     case FastDirectKind::ByValFieldDouble:
     {
-        if (ZLUA_UNLIKELY(udata == nullptr || (valTag != 1 && valTag != 2)))
+        if (ZLUA_UNLIKELY(ctx->info.field->isReadOnly || (valTag != 1 && valTag != 2)))
             return 0;
-        uint8_t* payload = reinterpret_cast<ByValUserDataHeader*>(udata)->InlinePayload();
+        uint8_t* payload = ExtractValidatedByValPayload(udata, ctx->ownerKlass);
+        if (ZLUA_UNLIKELY(payload == nullptr))
+            return 0;
         *reinterpret_cast<double*>(payload + ctx->directOffset) = (valTag == 2) ? static_cast<double>(numVal) : static_cast<double>(intVal);
         return 1;
     }
     case FastDirectKind::ByValFieldBool:
     {
-        if (ZLUA_UNLIKELY(udata == nullptr || valTag != 3))
+        if (ZLUA_UNLIKELY(ctx->info.field->isReadOnly || valTag != 3))
             return 0;
-        uint8_t* payload = reinterpret_cast<ByValUserDataHeader*>(udata)->InlinePayload();
+        uint8_t* payload = ExtractValidatedByValPayload(udata, ctx->ownerKlass);
+        if (ZLUA_UNLIKELY(payload == nullptr))
+            return 0;
         *reinterpret_cast<bool*>(payload + ctx->directOffset) = (boolVal != 0);
         return 1;
     }
     case FastDirectKind::StaticFieldInt32:
     {
-        if (ZLUA_UNLIKELY(valTag != 1 || intVal < INT32_MIN || intVal > INT32_MAX))
+        if (ZLUA_UNLIKELY(ctx->info.field->isReadOnly || (ctx->ownerKlass != nullptr && !ctx->ownerKlass->cctor_finished_or_no_cctor) || valTag != 1 || intVal < INT32_MIN || intVal > INT32_MAX))
             return 0;
         *reinterpret_cast<int32_t*>(ctx->directStaticAddr) = static_cast<int32_t>(intVal);
         return 1;
     }
     case FastDirectKind::StaticFieldInt64:
     {
-        if (ZLUA_UNLIKELY(valTag != 1))
+        if (ZLUA_UNLIKELY(ctx->info.field->isReadOnly || (ctx->ownerKlass != nullptr && !ctx->ownerKlass->cctor_finished_or_no_cctor) || valTag != 1))
             return 0;
         *reinterpret_cast<int64_t*>(ctx->directStaticAddr) = static_cast<int64_t>(intVal);
         return 1;
     }
     case FastDirectKind::StaticFieldFloat:
     {
-        if (ZLUA_UNLIKELY(valTag != 1 && valTag != 2))
+        if (ZLUA_UNLIKELY(ctx->info.field->isReadOnly || (ctx->ownerKlass != nullptr && !ctx->ownerKlass->cctor_finished_or_no_cctor) || (valTag != 1 && valTag != 2)))
             return 0;
         *reinterpret_cast<float*>(ctx->directStaticAddr) = (valTag == 2) ? static_cast<float>(numVal) : static_cast<float>(intVal);
         return 1;
     }
     case FastDirectKind::StaticFieldDouble:
     {
-        if (ZLUA_UNLIKELY(valTag != 1 && valTag != 2))
+        if (ZLUA_UNLIKELY(ctx->info.field->isReadOnly || (ctx->ownerKlass != nullptr && !ctx->ownerKlass->cctor_finished_or_no_cctor) || (valTag != 1 && valTag != 2)))
             return 0;
         *reinterpret_cast<double*>(ctx->directStaticAddr) = (valTag == 2) ? static_cast<double>(numVal) : static_cast<double>(intVal);
         return 1;
     }
     case FastDirectKind::StaticFieldBool:
     {
-        if (ZLUA_UNLIKELY(valTag != 3))
+        if (ZLUA_UNLIKELY(ctx->info.field->isReadOnly || (ctx->ownerKlass != nullptr && !ctx->ownerKlass->cctor_finished_or_no_cctor) || valTag != 3))
             return 0;
         *reinterpret_cast<bool*>(ctx->directStaticAddr) = (boolVal != 0);
         return 1;
@@ -618,7 +687,7 @@ extern "C" LUA_API int zlua_fast_direct_set(lua_State* L, const void* rawCtx, vo
     case FastDirectKind::RefObjPropDouble:
     case FastDirectKind::RefObjPropBool:
     {
-        if (ZLUA_UNLIKELY(ctx->directSetterFn == nullptr || udata == nullptr))
+        if (ZLUA_UNLIKELY(ctx->directSetterFn == nullptr))
             return 0;
         if (ctx->directKind == FastDirectKind::RefObjPropInt32 && (valTag != 1 || intVal < INT32_MIN || intVal > INT32_MAX))
             return 0;
@@ -629,7 +698,7 @@ extern "C" LUA_API int zlua_fast_direct_set(lua_State* L, const void* rawCtx, vo
         if (ctx->directKind == FastDirectKind::RefObjPropBool && valTag != 3)
             return 0;
 
-        Il2CppObject* o = reinterpret_cast<ZLuaObjectUserData*>(udata)->obj;
+        Il2CppObject* o = ExtractValidatedRefObj(udata, ctx->ownerKlass);
         if (ZLUA_UNLIKELY(o == nullptr))
             return 0;
         const MethodInfo* m = ctx->directSetterMethod;
@@ -637,10 +706,12 @@ extern "C" LUA_API int zlua_fast_direct_set(lua_State* L, const void* rawCtx, vo
         if (!ctx->directSetSealed)
         {
             m = il2cpp::vm::Object::GetVirtualMethod(o, m);
-            if (ZLUA_UNLIKELY(ZLuaRequiresGenericInvoke(m) || m->methodPointer == nullptr))
+            if (ZLUA_UNLIKELY(!ZLuaCanDirectCallMethodPointer(m) || il2cpp::vm::Class::IsValuetype(m->klass)))
                 return 0;
             fn = m->methodPointer;
         }
+        Il2CppException* caught = nullptr;
+        int ok = 0;
         try
         {
             StructPayloadCallScope scope;
@@ -648,28 +719,38 @@ extern "C" LUA_API int zlua_fast_direct_set(lua_State* L, const void* rawCtx, vo
             {
             case FastDirectKind::RefObjPropInt32:
                 reinterpret_cast<void (*)(void*, int32_t, const MethodInfo*)>(fn)(o, static_cast<int32_t>(intVal), m);
-                return 1;
+                ok = 1;
+                break;
             case FastDirectKind::RefObjPropInt64:
                 reinterpret_cast<void (*)(void*, int64_t, const MethodInfo*)>(fn)(o, static_cast<int64_t>(intVal), m);
-                return 1;
+                ok = 1;
+                break;
             case FastDirectKind::RefObjPropFloat:
                 reinterpret_cast<void (*)(void*, float, const MethodInfo*)>(fn)(o, (valTag == 2) ? static_cast<float>(numVal) : static_cast<float>(intVal), m);
-                return 1;
+                ok = 1;
+                break;
             case FastDirectKind::RefObjPropDouble:
                 reinterpret_cast<void (*)(void*, double, const MethodInfo*)>(fn)(o, (valTag == 2) ? static_cast<double>(numVal) : static_cast<double>(intVal), m);
-                return 1;
+                ok = 1;
+                break;
             case FastDirectKind::RefObjPropBool:
                 reinterpret_cast<void (*)(void*, bool, const MethodInfo*)>(fn)(o, boolVal != 0, m);
-                return 1;
+                ok = 1;
+                break;
             default:
-                return 0;
+                break;
             }
         }
         catch (Il2CppExceptionWrapper& e)
         {
-            LuaException::CallLuaError(L, e);
+            caught = e.ex;
+        }
+        if (ZLUA_UNLIKELY(caught != nullptr))
+        {
+            LuaException::CallLuaError(L, caught);
             return 0;
         }
+        return ok;
     }
     default:
         return 0;
@@ -683,8 +764,12 @@ extern "C" LUA_API int zlua_fast_array_get(lua_State* L, void* udata, lua_Intege
     (void)L;
     if (ZLUA_UNLIKELY(udata == nullptr))
         return 0;
-    Il2CppArray* arr = reinterpret_cast<Il2CppArray*>(reinterpret_cast<ZLuaObjectUserData*>(udata)->obj);
-    if (ZLUA_UNLIKELY(arr == nullptr || index < 0 || static_cast<uint64_t>(index) >= static_cast<uint64_t>(arr->max_length)))
+    const ZLuaObjectUserData* ud = reinterpret_cast<const ZLuaObjectUserData*>(udata);
+    if (ZLUA_UNLIKELY(!ud->header.IsByObj()))
+        return 0;
+    Il2CppArray* arr = reinterpret_cast<Il2CppArray*>(ud->obj);
+    if (ZLUA_UNLIKELY(arr == nullptr || arr->bounds != nullptr || arr->klass->rank != 1 || index < 0 ||
+                      static_cast<uint64_t>(index) >= static_cast<uint64_t>(arr->max_length)))
         return 0;
 
     const Il2CppTypeEnum et = arr->klass->element_class->byval_arg.type;
@@ -721,8 +806,12 @@ extern "C" LUA_API int zlua_fast_array_set(lua_State* L, void* udata, lua_Intege
     (void)L;
     if (ZLUA_UNLIKELY(udata == nullptr))
         return 0;
-    Il2CppArray* arr = reinterpret_cast<Il2CppArray*>(reinterpret_cast<ZLuaObjectUserData*>(udata)->obj);
-    if (ZLUA_UNLIKELY(arr == nullptr || index < 0 || static_cast<uint64_t>(index) >= static_cast<uint64_t>(arr->max_length)))
+    const ZLuaObjectUserData* ud = reinterpret_cast<const ZLuaObjectUserData*>(udata);
+    if (ZLUA_UNLIKELY(!ud->header.IsByObj()))
+        return 0;
+    Il2CppArray* arr = reinterpret_cast<Il2CppArray*>(ud->obj);
+    if (ZLUA_UNLIKELY(arr == nullptr || arr->bounds != nullptr || arr->klass->rank != 1 || index < 0 ||
+                      static_cast<uint64_t>(index) >= static_cast<uint64_t>(arr->max_length)))
         return 0;
 
     const Il2CppTypeEnum et = arr->klass->element_class->byval_arg.type;
@@ -794,7 +883,7 @@ static inline bool ExtractDoubleArg(const TValue& a, double& out)
     return false;
 }
 
-static inline Il2CppObject* ExtractRefSelf(const TValue& a)
+static inline Il2CppObject* ExtractRefSelf(const TValue& a, Il2CppClass* expectedKlass)
 {
     if (ZLUA_UNLIKELY(!ttisfulluserdata(&a)))
         return nullptr;
@@ -804,7 +893,12 @@ static inline Il2CppObject* ExtractRefSelf(const TValue& a)
     const zlua::ZLuaObjectUserData* ud = reinterpret_cast<const zlua::ZLuaObjectUserData*>(getudatamem(u));
     if (ZLUA_UNLIKELY(!ud->header.IsByObj()))
         return nullptr;
-    return ud->obj;
+    Il2CppObject* obj = ud->obj;
+    if (ZLUA_UNLIKELY(obj == nullptr))
+        return nullptr;
+    if (ZLUA_UNLIKELY(expectedKlass != nullptr && obj->klass != expectedKlass && !il2cpp::vm::Class::IsAssignableFrom(expectedKlass, obj->klass)))
+        return nullptr;
+    return obj;
 }
 
 static inline const uint8_t* ExtractBlittablePayload(const TValue& a, Il2CppClass* expectedKlass, size_t expectedSize)
@@ -820,28 +914,28 @@ static inline const uint8_t* ExtractBlittablePayload(const TValue& a, Il2CppClas
     return hdr->InlinePayload();
 }
 
-static inline bool ExtractStringArg(const TValue& a, Il2CppString*& outStr)
+static inline bool CanExtractStringArg(const TValue& a)
+{
+    if (ZLUA_LIKELY(ttisshrstring(&a)))
+        return true;
+    if (ttislngstring(&a))
+        return tsvalue(&a)->u.lnglen <= static_cast<size_t>(INT32_MAX);
+    return ttisnil(&a);
+}
+
+static inline Il2CppString* ExtractStringArgInTry(const TValue& a)
 {
     if (ZLUA_LIKELY(ttisshrstring(&a)))
     {
         const TString* ts = tsvalue(&a);
-        outStr = zlua::StringMarshal::PopFromRawUtf8(getstr(ts), ts->shrlen, ts->hash);
-        return true;
+        return zlua::StringMarshal::PopFromRawUtf8(getstr(ts), ts->shrlen, ts->hash);
     }
     if (ttislngstring(&a))
     {
         const TString* ts = tsvalue(&a);
-        if (ZLUA_UNLIKELY(ts->u.lnglen > static_cast<size_t>(INT32_MAX)))
-            return false;
-        outStr = zlua::StringMarshal::PopFromRawUtf8(getstr(ts), ts->u.lnglen, 0);
-        return true;
+        return zlua::StringMarshal::PopFromRawUtf8(getstr(ts), ts->u.lnglen, 0);
     }
-    if (ttisnil(&a))
-    {
-        outStr = nullptr;
-        return true;
-    }
-    return false;
+    return nullptr;
 }
 
 static inline void PackBlittableResult(ZLuaFastCallResult* outRes, Il2CppClass* klass, int mtRef, const void* payload, size_t payloadSize)
@@ -865,7 +959,7 @@ static inline bool ResolveVirtualIfNeeded(Il2CppObject* self, const zlua::Method
     if (!ctx->sealed)
     {
         m = il2cpp::vm::Object::GetVirtualMethod(self, m);
-        if (ZLUA_UNLIKELY(zlua::ZLuaRequiresGenericInvoke(m) || m->methodPointer == nullptr))
+        if (ZLUA_UNLIKELY(!zlua::ZLuaCanDirectCallMethodPointer(m) || il2cpp::vm::Class::IsValuetype(m->klass)))
             return false;
         fn = m->methodPointer;
     }
@@ -883,13 +977,15 @@ static void InvokeFastMethodCtx(lua_State* L, const zlua::MethodMarshalCtx* ctx,
     {
     case FastCallSig::Static_Void_RetVoid:
     {
-        if (ZLUA_UNLIKELY(nargs != 0)) return;
+        if (ZLUA_UNLIKELY(nargs != 0 || !ctx->method->klass->cctor_finished_or_no_cctor)) return;
+        Il2CppException* caught = nullptr;
         try
         {
             StructPayloadCallScope scope;
             reinterpret_cast<void (*)(const MethodInfo*)>(ctx->fastFn)(ctx->method);
         }
-        catch (Il2CppExceptionWrapper& e) { LuaException::CallLuaError(L, e); return; }
+        catch (Il2CppExceptionWrapper& e) { caught = e.ex; }
+        if (ZLUA_UNLIKELY(caught != nullptr)) { LuaException::CallLuaError(L, caught); return; }
         outRes->retTag = 0;
         outRes->status = 1;
         return;
@@ -897,14 +993,16 @@ static void InvokeFastMethodCtx(lua_State* L, const zlua::MethodMarshalCtx* ctx,
     case FastCallSig::Static_I4_RetI4:
     {
         int32_t a0;
-        if (ZLUA_UNLIKELY(nargs != 1 || !ExtractInt32Arg(args[0], a0))) return;
-        int32_t r;
+        if (ZLUA_UNLIKELY(nargs != 1 || !ctx->method->klass->cctor_finished_or_no_cctor || !ExtractInt32Arg(args[0], a0))) return;
+        int32_t r = 0;
+        Il2CppException* caught = nullptr;
         try
         {
             StructPayloadCallScope scope;
             r = reinterpret_cast<int32_t (*)(int32_t, const MethodInfo*)>(ctx->fastFn)(a0, ctx->method);
         }
-        catch (Il2CppExceptionWrapper& e) { LuaException::CallLuaError(L, e); return; }
+        catch (Il2CppExceptionWrapper& e) { caught = e.ex; }
+        if (ZLUA_UNLIKELY(caught != nullptr)) { LuaException::CallLuaError(L, caught); return; }
         outRes->u.i = r;
         outRes->retTag = 1;
         outRes->status = 1;
@@ -913,14 +1011,16 @@ static void InvokeFastMethodCtx(lua_State* L, const zlua::MethodMarshalCtx* ctx,
     case FastCallSig::Static_I4_I4_RetI4:
     {
         int32_t a0, a1;
-        if (ZLUA_UNLIKELY(nargs != 2 || !ExtractInt32Arg(args[0], a0) || !ExtractInt32Arg(args[1], a1))) return;
-        int32_t r;
+        if (ZLUA_UNLIKELY(nargs != 2 || !ctx->method->klass->cctor_finished_or_no_cctor || !ExtractInt32Arg(args[0], a0) || !ExtractInt32Arg(args[1], a1))) return;
+        int32_t r = 0;
+        Il2CppException* caught = nullptr;
         try
         {
             StructPayloadCallScope scope;
             r = reinterpret_cast<int32_t (*)(int32_t, int32_t, const MethodInfo*)>(ctx->fastFn)(a0, a1, ctx->method);
         }
-        catch (Il2CppExceptionWrapper& e) { LuaException::CallLuaError(L, e); return; }
+        catch (Il2CppExceptionWrapper& e) { caught = e.ex; }
+        if (ZLUA_UNLIKELY(caught != nullptr)) { LuaException::CallLuaError(L, caught); return; }
         outRes->u.i = r;
         outRes->retTag = 1;
         outRes->status = 1;
@@ -929,14 +1029,16 @@ static void InvokeFastMethodCtx(lua_State* L, const zlua::MethodMarshalCtx* ctx,
     case FastCallSig::Static_F4_F4_RetF4:
     {
         float a0, a1;
-        if (ZLUA_UNLIKELY(nargs != 2 || !ExtractFloatArg(args[0], a0) || !ExtractFloatArg(args[1], a1))) return;
-        float r;
+        if (ZLUA_UNLIKELY(nargs != 2 || !ctx->method->klass->cctor_finished_or_no_cctor || !ExtractFloatArg(args[0], a0) || !ExtractFloatArg(args[1], a1))) return;
+        float r = 0.0f;
+        Il2CppException* caught = nullptr;
         try
         {
             StructPayloadCallScope scope;
             r = reinterpret_cast<float (*)(float, float, const MethodInfo*)>(ctx->fastFn)(a0, a1, ctx->method);
         }
-        catch (Il2CppExceptionWrapper& e) { LuaException::CallLuaError(L, e); return; }
+        catch (Il2CppExceptionWrapper& e) { caught = e.ex; }
+        if (ZLUA_UNLIKELY(caught != nullptr)) { LuaException::CallLuaError(L, caught); return; }
         outRes->u.n = static_cast<lua_Number>(r);
         outRes->retTag = 2;
         outRes->status = 1;
@@ -945,14 +1047,16 @@ static void InvokeFastMethodCtx(lua_State* L, const zlua::MethodMarshalCtx* ctx,
     case FastCallSig::Static_F8_F8_RetF8:
     {
         double a0, a1;
-        if (ZLUA_UNLIKELY(nargs != 2 || !ExtractDoubleArg(args[0], a0) || !ExtractDoubleArg(args[1], a1))) return;
-        double r;
+        if (ZLUA_UNLIKELY(nargs != 2 || !ctx->method->klass->cctor_finished_or_no_cctor || !ExtractDoubleArg(args[0], a0) || !ExtractDoubleArg(args[1], a1))) return;
+        double r = 0.0;
+        Il2CppException* caught = nullptr;
         try
         {
             StructPayloadCallScope scope;
             r = reinterpret_cast<double (*)(double, double, const MethodInfo*)>(ctx->fastFn)(a0, a1, ctx->method);
         }
-        catch (Il2CppExceptionWrapper& e) { LuaException::CallLuaError(L, e); return; }
+        catch (Il2CppExceptionWrapper& e) { caught = e.ex; }
+        if (ZLUA_UNLIKELY(caught != nullptr)) { LuaException::CallLuaError(L, caught); return; }
         outRes->u.n = static_cast<lua_Number>(r);
         outRes->retTag = 2;
         outRes->status = 1;
@@ -962,7 +1066,7 @@ static void InvokeFastMethodCtx(lua_State* L, const zlua::MethodMarshalCtx* ctx,
     case FastCallSig::Static_F3_F3_RetF3:
     case FastCallSig::Static_F4S_F4S_RetF4S:
     {
-        if (ZLUA_UNLIKELY(nargs != 2)) return;
+        if (ZLUA_UNLIKELY(nargs != 2 || !ctx->method->klass->cctor_finished_or_no_cctor)) return;
         const size_t expectedSize = (sig == FastCallSig::Static_F3_F3_RetF3) ? sizeof(BlitF3)
             : (sig == FastCallSig::Static_F2_F2_RetF2 ? sizeof(BlitF2) : sizeof(BlitF4));
         const uint8_t* p0 = ExtractBlittablePayload(args[0], ctx->fastArg0Klass, expectedSize);
@@ -970,6 +1074,7 @@ static void InvokeFastMethodCtx(lua_State* L, const zlua::MethodMarshalCtx* ctx,
         if (ZLUA_UNLIKELY(p0 == nullptr || p1 == nullptr)) return;
         const int mtRef = MarshalMeta::TryGetCachedByValMetatableRef(ctx->retMeta);
         if (ZLUA_UNLIKELY(mtRef <= 0)) return;
+        Il2CppException* caught = nullptr;
         try
         {
             StructPayloadCallScope scope;
@@ -992,23 +1097,26 @@ static void InvokeFastMethodCtx(lua_State* L, const zlua::MethodMarshalCtx* ctx,
                 PackBlittableResult(outRes, ctx->fastRetKlass, mtRef, &r, sizeof(BlitF4));
             }
         }
-        catch (Il2CppExceptionWrapper& e) { LuaException::CallLuaError(L, e); return; }
+        catch (Il2CppExceptionWrapper& e) { caught = e.ex; }
+        if (ZLUA_UNLIKELY(caught != nullptr)) { LuaException::CallLuaError(L, caught); return; }
         return;
     }
     case FastCallSig::InstRef_Void_RetVoid:
     {
         if (ZLUA_UNLIKELY(nargs != 1)) return;
-        Il2CppObject* self = ExtractRefSelf(args[0]);
+        Il2CppObject* self = ExtractRefSelf(args[0], ctx->method->klass);
         if (ZLUA_UNLIKELY(self == nullptr)) return;
         const MethodInfo* m;
         Il2CppMethodPointer fn;
         if (ZLUA_UNLIKELY(!ResolveVirtualIfNeeded(self, ctx, m, fn))) return;
+        Il2CppException* caught = nullptr;
         try
         {
             StructPayloadCallScope scope;
             reinterpret_cast<void (*)(void*, const MethodInfo*)>(fn)(self, m);
         }
-        catch (Il2CppExceptionWrapper& e) { LuaException::CallLuaError(L, e); return; }
+        catch (Il2CppExceptionWrapper& e) { caught = e.ex; }
+        if (ZLUA_UNLIKELY(caught != nullptr)) { LuaException::CallLuaError(L, caught); return; }
         outRes->retTag = 0;
         outRes->status = 1;
         return;
@@ -1016,18 +1124,20 @@ static void InvokeFastMethodCtx(lua_State* L, const zlua::MethodMarshalCtx* ctx,
     case FastCallSig::InstRef_Void_RetI4:
     {
         if (ZLUA_UNLIKELY(nargs != 1)) return;
-        Il2CppObject* self = ExtractRefSelf(args[0]);
+        Il2CppObject* self = ExtractRefSelf(args[0], ctx->method->klass);
         if (ZLUA_UNLIKELY(self == nullptr)) return;
         const MethodInfo* m;
         Il2CppMethodPointer fn;
         if (ZLUA_UNLIKELY(!ResolveVirtualIfNeeded(self, ctx, m, fn))) return;
-        int32_t r;
+        int32_t r = 0;
+        Il2CppException* caught = nullptr;
         try
         {
             StructPayloadCallScope scope;
             r = reinterpret_cast<int32_t (*)(void*, const MethodInfo*)>(fn)(self, m);
         }
-        catch (Il2CppExceptionWrapper& e) { LuaException::CallLuaError(L, e); return; }
+        catch (Il2CppExceptionWrapper& e) { caught = e.ex; }
+        if (ZLUA_UNLIKELY(caught != nullptr)) { LuaException::CallLuaError(L, caught); return; }
         outRes->u.i = r;
         outRes->retTag = 1;
         outRes->status = 1;
@@ -1037,17 +1147,19 @@ static void InvokeFastMethodCtx(lua_State* L, const zlua::MethodMarshalCtx* ctx,
     {
         int32_t a0;
         if (ZLUA_UNLIKELY(nargs != 2 || !ExtractInt32Arg(args[1], a0))) return;
-        Il2CppObject* self = ExtractRefSelf(args[0]);
+        Il2CppObject* self = ExtractRefSelf(args[0], ctx->method->klass);
         if (ZLUA_UNLIKELY(self == nullptr)) return;
         const MethodInfo* m;
         Il2CppMethodPointer fn;
         if (ZLUA_UNLIKELY(!ResolveVirtualIfNeeded(self, ctx, m, fn))) return;
+        Il2CppException* caught = nullptr;
         try
         {
             StructPayloadCallScope scope;
             reinterpret_cast<void (*)(void*, int32_t, const MethodInfo*)>(fn)(self, a0, m);
         }
-        catch (Il2CppExceptionWrapper& e) { LuaException::CallLuaError(L, e); return; }
+        catch (Il2CppExceptionWrapper& e) { caught = e.ex; }
+        if (ZLUA_UNLIKELY(caught != nullptr)) { LuaException::CallLuaError(L, caught); return; }
         outRes->retTag = 0;
         outRes->status = 1;
         return;
@@ -1056,18 +1168,20 @@ static void InvokeFastMethodCtx(lua_State* L, const zlua::MethodMarshalCtx* ctx,
     {
         int32_t a0;
         if (ZLUA_UNLIKELY(nargs != 2 || !ExtractInt32Arg(args[1], a0))) return;
-        Il2CppObject* self = ExtractRefSelf(args[0]);
+        Il2CppObject* self = ExtractRefSelf(args[0], ctx->method->klass);
         if (ZLUA_UNLIKELY(self == nullptr)) return;
         const MethodInfo* m;
         Il2CppMethodPointer fn;
         if (ZLUA_UNLIKELY(!ResolveVirtualIfNeeded(self, ctx, m, fn))) return;
-        int32_t r;
+        int32_t r = 0;
+        Il2CppException* caught = nullptr;
         try
         {
             StructPayloadCallScope scope;
             r = reinterpret_cast<int32_t (*)(void*, int32_t, const MethodInfo*)>(fn)(self, a0, m);
         }
-        catch (Il2CppExceptionWrapper& e) { LuaException::CallLuaError(L, e); return; }
+        catch (Il2CppExceptionWrapper& e) { caught = e.ex; }
+        if (ZLUA_UNLIKELY(caught != nullptr)) { LuaException::CallLuaError(L, caught); return; }
         outRes->u.i = r;
         outRes->retTag = 1;
         outRes->status = 1;
@@ -1077,18 +1191,20 @@ static void InvokeFastMethodCtx(lua_State* L, const zlua::MethodMarshalCtx* ctx,
     {
         int32_t a0, a1;
         if (ZLUA_UNLIKELY(nargs != 3 || !ExtractInt32Arg(args[1], a0) || !ExtractInt32Arg(args[2], a1))) return;
-        Il2CppObject* self = ExtractRefSelf(args[0]);
+        Il2CppObject* self = ExtractRefSelf(args[0], ctx->method->klass);
         if (ZLUA_UNLIKELY(self == nullptr)) return;
         const MethodInfo* m;
         Il2CppMethodPointer fn;
         if (ZLUA_UNLIKELY(!ResolveVirtualIfNeeded(self, ctx, m, fn))) return;
-        int32_t r;
+        int32_t r = 0;
+        Il2CppException* caught = nullptr;
         try
         {
             StructPayloadCallScope scope;
             r = reinterpret_cast<int32_t (*)(void*, int32_t, int32_t, const MethodInfo*)>(fn)(self, a0, a1, m);
         }
-        catch (Il2CppExceptionWrapper& e) { LuaException::CallLuaError(L, e); return; }
+        catch (Il2CppExceptionWrapper& e) { caught = e.ex; }
+        if (ZLUA_UNLIKELY(caught != nullptr)) { LuaException::CallLuaError(L, caught); return; }
         outRes->u.i = r;
         outRes->retTag = 1;
         outRes->status = 1;
@@ -1098,17 +1214,19 @@ static void InvokeFastMethodCtx(lua_State* L, const zlua::MethodMarshalCtx* ctx,
     {
         int32_t a0, a1;
         if (ZLUA_UNLIKELY(nargs != 3 || !ExtractInt32Arg(args[1], a0) || !ExtractInt32Arg(args[2], a1))) return;
-        Il2CppObject* self = ExtractRefSelf(args[0]);
+        Il2CppObject* self = ExtractRefSelf(args[0], ctx->method->klass);
         if (ZLUA_UNLIKELY(self == nullptr)) return;
         const MethodInfo* m;
         Il2CppMethodPointer fn;
         if (ZLUA_UNLIKELY(!ResolveVirtualIfNeeded(self, ctx, m, fn))) return;
+        Il2CppException* caught = nullptr;
         try
         {
             StructPayloadCallScope scope;
             reinterpret_cast<void (*)(void*, int32_t, int32_t, const MethodInfo*)>(fn)(self, a0, a1, m);
         }
-        catch (Il2CppExceptionWrapper& e) { LuaException::CallLuaError(L, e); return; }
+        catch (Il2CppExceptionWrapper& e) { caught = e.ex; }
+        if (ZLUA_UNLIKELY(caught != nullptr)) { LuaException::CallLuaError(L, caught); return; }
         outRes->retTag = 0;
         outRes->status = 1;
         return;
@@ -1117,7 +1235,7 @@ static void InvokeFastMethodCtx(lua_State* L, const zlua::MethodMarshalCtx* ctx,
     case FastCallSig::InstRef_Obj_RetVoid:
     {
         if (ZLUA_UNLIKELY(nargs != 2)) return;
-        Il2CppObject* self = ExtractRefSelf(args[0]);
+        Il2CppObject* self = ExtractRefSelf(args[0], ctx->method->klass);
         if (ZLUA_UNLIKELY(self == nullptr)) return;
         Il2CppObject* argObj = nullptr;
         if (ttisfulluserdata(&args[1]))
@@ -1138,15 +1256,17 @@ static void InvokeFastMethodCtx(lua_State* L, const zlua::MethodMarshalCtx* ctx,
         const MethodInfo* m;
         Il2CppMethodPointer fn;
         if (ZLUA_UNLIKELY(!ResolveVirtualIfNeeded(self, ctx, m, fn))) return;
+        Il2CppException* caught = nullptr;
         if (sig == FastCallSig::InstRef_Obj_RetI4)
         {
-            int32_t r;
+            int32_t r = 0;
             try
             {
                 StructPayloadCallScope scope;
                 r = reinterpret_cast<int32_t (*)(void*, Il2CppObject*, const MethodInfo*)>(fn)(self, argObj, m);
             }
-            catch (Il2CppExceptionWrapper& e) { LuaException::CallLuaError(L, e); return; }
+            catch (Il2CppExceptionWrapper& e) { caught = e.ex; }
+            if (ZLUA_UNLIKELY(caught != nullptr)) { LuaException::CallLuaError(L, caught); return; }
             outRes->u.i = r;
             outRes->retTag = 1;
             outRes->status = 1;
@@ -1158,7 +1278,8 @@ static void InvokeFastMethodCtx(lua_State* L, const zlua::MethodMarshalCtx* ctx,
                 StructPayloadCallScope scope;
                 reinterpret_cast<void (*)(void*, Il2CppObject*, const MethodInfo*)>(fn)(self, argObj, m);
             }
-            catch (Il2CppExceptionWrapper& e) { LuaException::CallLuaError(L, e); return; }
+            catch (Il2CppExceptionWrapper& e) { caught = e.ex; }
+            if (ZLUA_UNLIKELY(caught != nullptr)) { LuaException::CallLuaError(L, caught); return; }
             outRes->retTag = 0;
             outRes->status = 1;
         }
@@ -1166,21 +1287,22 @@ static void InvokeFastMethodCtx(lua_State* L, const zlua::MethodMarshalCtx* ctx,
     }
     case FastCallSig::InstRef_Str_RetI4:
     {
-        if (ZLUA_UNLIKELY(nargs != 2)) return;
-        Il2CppObject* self = ExtractRefSelf(args[0]);
+        if (ZLUA_UNLIKELY(nargs != 2 || !CanExtractStringArg(args[1]))) return;
+        Il2CppObject* self = ExtractRefSelf(args[0], ctx->method->klass);
         if (ZLUA_UNLIKELY(self == nullptr)) return;
-        Il2CppString* strObj = nullptr;
-        if (ZLUA_UNLIKELY(!ExtractStringArg(args[1], strObj))) return;
         const MethodInfo* m;
         Il2CppMethodPointer fn;
         if (ZLUA_UNLIKELY(!ResolveVirtualIfNeeded(self, ctx, m, fn))) return;
-        int32_t r;
+        int32_t r = 0;
+        Il2CppException* caught = nullptr;
         try
         {
             StructPayloadCallScope scope;
+            Il2CppString* strObj = ExtractStringArgInTry(args[1]);
             r = reinterpret_cast<int32_t (*)(void*, Il2CppString*, const MethodInfo*)>(fn)(self, strObj, m);
         }
-        catch (Il2CppExceptionWrapper& e) { LuaException::CallLuaError(L, e); return; }
+        catch (Il2CppExceptionWrapper& e) { caught = e.ex; }
+        if (ZLUA_UNLIKELY(caught != nullptr)) { LuaException::CallLuaError(L, caught); return; }
         outRes->u.i = r;
         outRes->retTag = 1;
         outRes->status = 1;
@@ -1189,20 +1311,21 @@ static void InvokeFastMethodCtx(lua_State* L, const zlua::MethodMarshalCtx* ctx,
     case FastCallSig::InstRef_Str_I4_RetVoid:
     {
         int32_t a1;
-        if (ZLUA_UNLIKELY(nargs != 3 || !ExtractInt32Arg(args[2], a1))) return;
-        Il2CppObject* self = ExtractRefSelf(args[0]);
+        if (ZLUA_UNLIKELY(nargs != 3 || !ExtractInt32Arg(args[2], a1) || !CanExtractStringArg(args[1]))) return;
+        Il2CppObject* self = ExtractRefSelf(args[0], ctx->method->klass);
         if (ZLUA_UNLIKELY(self == nullptr)) return;
-        Il2CppString* strObj = nullptr;
-        if (ZLUA_UNLIKELY(!ExtractStringArg(args[1], strObj))) return;
         const MethodInfo* m;
         Il2CppMethodPointer fn;
         if (ZLUA_UNLIKELY(!ResolveVirtualIfNeeded(self, ctx, m, fn))) return;
+        Il2CppException* caught = nullptr;
         try
         {
             StructPayloadCallScope scope;
+            Il2CppString* strObj = ExtractStringArgInTry(args[1]);
             reinterpret_cast<void (*)(void*, Il2CppString*, int32_t, const MethodInfo*)>(fn)(self, strObj, a1, m);
         }
-        catch (Il2CppExceptionWrapper& e) { LuaException::CallLuaError(L, e); return; }
+        catch (Il2CppExceptionWrapper& e) { caught = e.ex; }
+        if (ZLUA_UNLIKELY(caught != nullptr)) { LuaException::CallLuaError(L, caught); return; }
         outRes->retTag = 0;
         outRes->status = 1;
         return;
@@ -1212,7 +1335,7 @@ static void InvokeFastMethodCtx(lua_State* L, const zlua::MethodMarshalCtx* ctx,
     case FastCallSig::InstRef_F4S_RetF4S:
     {
         if (ZLUA_UNLIKELY(nargs != 2)) return;
-        Il2CppObject* self = ExtractRefSelf(args[0]);
+        Il2CppObject* self = ExtractRefSelf(args[0], ctx->method->klass);
         if (ZLUA_UNLIKELY(self == nullptr)) return;
         const size_t expectedSize = (sig == FastCallSig::InstRef_F3_RetF3) ? sizeof(BlitF3)
             : (sig == FastCallSig::InstRef_F2_RetF2 ? sizeof(BlitF2) : sizeof(BlitF4));
@@ -1223,6 +1346,7 @@ static void InvokeFastMethodCtx(lua_State* L, const zlua::MethodMarshalCtx* ctx,
         const MethodInfo* m;
         Il2CppMethodPointer fn;
         if (ZLUA_UNLIKELY(!ResolveVirtualIfNeeded(self, ctx, m, fn))) return;
+        Il2CppException* caught = nullptr;
         try
         {
             StructPayloadCallScope scope;
@@ -1245,7 +1369,8 @@ static void InvokeFastMethodCtx(lua_State* L, const zlua::MethodMarshalCtx* ctx,
                 PackBlittableResult(outRes, ctx->fastRetKlass, mtRef, &r, sizeof(BlitF4));
             }
         }
-        catch (Il2CppExceptionWrapper& e) { LuaException::CallLuaError(L, e); return; }
+        catch (Il2CppExceptionWrapper& e) { caught = e.ex; }
+        if (ZLUA_UNLIKELY(caught != nullptr)) { LuaException::CallLuaError(L, caught); return; }
         return;
     }
     default:
@@ -1293,7 +1418,8 @@ extern "C" LUA_API void zlua_fast_invoke_method(lua_State* L, int callKind, cons
         // ValueType __call constructor: args[0] = typeTable, args[1..] = ctor args.
         const TypeBinding* binding = static_cast<const TypeBinding*>(ctxOrGroups);
         const uint8_t arity = binding->fastStructCtorSig;
-        if (ZLUA_UNLIKELY(arity == 0 || binding->byValMetatableRef <= 0 || nargs != static_cast<int>(arity) + 1))
+        if (ZLUA_UNLIKELY(arity == 0 || binding->byValMetatableRef <= 0 || nargs != static_cast<int>(arity) + 1 ||
+                          !binding->klass->cctor_finished_or_no_cctor))
             return;
         float f0, f1, f2 = 0.0f, f3 = 0.0f;
         if (ZLUA_UNLIKELY(!ExtractFloatArg(args[1], f0) || !ExtractFloatArg(args[2], f1)))
@@ -1310,6 +1436,7 @@ extern "C" LUA_API void zlua_fast_invoke_method(lua_State* L, int callKind, cons
         hdr->klass = binding->klass;
         uint8_t* payload = outRes->u.blit.buf + sizeof(ByValUserDataHeader);
         std::memset(payload, 0, binding->fastStructPayloadSize);
+        Il2CppException* caught = nullptr;
         try
         {
             StructPayloadCallScope scope;
@@ -1320,7 +1447,8 @@ extern "C" LUA_API void zlua_fast_invoke_method(lua_State* L, int callKind, cons
             else
                 reinterpret_cast<void (*)(void*, float, float, float, float, const MethodInfo*)>(binding->fastStructCtorFn)(payload, f0, f1, f2, f3, binding->fastStructCtorMethod);
         }
-        catch (Il2CppExceptionWrapper& e) { LuaException::CallLuaError(L, e); return; }
+        catch (Il2CppExceptionWrapper& e) { caught = e.ex; }
+        if (ZLUA_UNLIKELY(caught != nullptr)) { LuaException::CallLuaError(L, caught); return; }
         outRes->u.blit.totalSize = sizeof(ByValUserDataHeader) + binding->fastStructPayloadSize;
         outRes->u.blit.mtRef = binding->byValMetatableRef;
         outRes->retTag = 5;
@@ -1338,18 +1466,20 @@ extern "C" LUA_API void zlua_fast_invoke_indexer_get(lua_State* L, const void* r
     {
         int32_t a0;
         if (ZLUA_UNLIKELY(!ExtractInt32Arg(*key, a0))) return;
-        Il2CppObject* self = ExtractRefSelf(*obj);
+        Il2CppObject* self = ExtractRefSelf(*obj, ctx->method->klass);
         if (ZLUA_UNLIKELY(self == nullptr)) return;
         const MethodInfo* m;
         Il2CppMethodPointer fn;
         if (ZLUA_UNLIKELY(!ResolveVirtualIfNeeded(self, ctx, m, fn))) return;
-        int32_t r;
+        int32_t r = 0;
+        Il2CppException* caught = nullptr;
         try
         {
             StructPayloadCallScope scope;
             r = reinterpret_cast<int32_t (*)(void*, int32_t, const MethodInfo*)>(fn)(self, a0, m);
         }
-        catch (Il2CppExceptionWrapper& e) { LuaException::CallLuaError(L, e); return; }
+        catch (Il2CppExceptionWrapper& e) { caught = e.ex; }
+        if (ZLUA_UNLIKELY(caught != nullptr)) { LuaException::CallLuaError(L, caught); return; }
         outRes->u.i = r;
         outRes->retTag = 1;
         outRes->status = 1;
@@ -1357,20 +1487,22 @@ extern "C" LUA_API void zlua_fast_invoke_indexer_get(lua_State* L, const void* r
     }
     if (sig == FastCallSig::InstRef_Str_RetI4)
     {
-        Il2CppObject* self = ExtractRefSelf(*obj);
+        if (ZLUA_UNLIKELY(!CanExtractStringArg(*key))) return;
+        Il2CppObject* self = ExtractRefSelf(*obj, ctx->method->klass);
         if (ZLUA_UNLIKELY(self == nullptr)) return;
-        Il2CppString* strObj = nullptr;
-        if (ZLUA_UNLIKELY(!ExtractStringArg(*key, strObj))) return;
         const MethodInfo* m;
         Il2CppMethodPointer fn;
         if (ZLUA_UNLIKELY(!ResolveVirtualIfNeeded(self, ctx, m, fn))) return;
-        int32_t r;
+        int32_t r = 0;
+        Il2CppException* caught = nullptr;
         try
         {
             StructPayloadCallScope scope;
+            Il2CppString* strObj = ExtractStringArgInTry(*key);
             r = reinterpret_cast<int32_t (*)(void*, Il2CppString*, const MethodInfo*)>(fn)(self, strObj, m);
         }
-        catch (Il2CppExceptionWrapper& e) { LuaException::CallLuaError(L, e); return; }
+        catch (Il2CppExceptionWrapper& e) { caught = e.ex; }
+        if (ZLUA_UNLIKELY(caught != nullptr)) { LuaException::CallLuaError(L, caught); return; }
         outRes->u.i = r;
         outRes->retTag = 1;
         outRes->status = 1;
@@ -1388,36 +1520,39 @@ extern "C" LUA_API int zlua_fast_invoke_indexer_set(lua_State* L, const void* ra
     {
         int32_t a0, a1;
         if (ZLUA_UNLIKELY(!ExtractInt32Arg(*key, a0) || !ExtractInt32Arg(*val, a1))) return 0;
-        Il2CppObject* self = ExtractRefSelf(*obj);
+        Il2CppObject* self = ExtractRefSelf(*obj, ctx->method->klass);
         if (ZLUA_UNLIKELY(self == nullptr)) return 0;
         const MethodInfo* m;
         Il2CppMethodPointer fn;
         if (ZLUA_UNLIKELY(!ResolveVirtualIfNeeded(self, ctx, m, fn))) return 0;
+        Il2CppException* caught = nullptr;
         try
         {
             StructPayloadCallScope scope;
             reinterpret_cast<void (*)(void*, int32_t, int32_t, const MethodInfo*)>(fn)(self, a0, a1, m);
         }
-        catch (Il2CppExceptionWrapper& e) { LuaException::CallLuaError(L, e); return 0; }
+        catch (Il2CppExceptionWrapper& e) { caught = e.ex; }
+        if (ZLUA_UNLIKELY(caught != nullptr)) { LuaException::CallLuaError(L, caught); return 0; }
         return 1;
     }
     if (sig == FastCallSig::InstRef_Str_I4_RetVoid)
     {
         int32_t a1;
-        if (ZLUA_UNLIKELY(!ExtractInt32Arg(*val, a1))) return 0;
-        Il2CppObject* self = ExtractRefSelf(*obj);
+        if (ZLUA_UNLIKELY(!ExtractInt32Arg(*val, a1) || !CanExtractStringArg(*key))) return 0;
+        Il2CppObject* self = ExtractRefSelf(*obj, ctx->method->klass);
         if (ZLUA_UNLIKELY(self == nullptr)) return 0;
-        Il2CppString* strObj = nullptr;
-        if (ZLUA_UNLIKELY(!ExtractStringArg(*key, strObj))) return 0;
         const MethodInfo* m;
         Il2CppMethodPointer fn;
         if (ZLUA_UNLIKELY(!ResolveVirtualIfNeeded(self, ctx, m, fn))) return 0;
+        Il2CppException* caught = nullptr;
         try
         {
             StructPayloadCallScope scope;
+            Il2CppString* strObj = ExtractStringArgInTry(*key);
             reinterpret_cast<void (*)(void*, Il2CppString*, int32_t, const MethodInfo*)>(fn)(self, strObj, a1, m);
         }
-        catch (Il2CppExceptionWrapper& e) { LuaException::CallLuaError(L, e); return 0; }
+        catch (Il2CppExceptionWrapper& e) { caught = e.ex; }
+        if (ZLUA_UNLIKELY(caught != nullptr)) { LuaException::CallLuaError(L, caught); return 0; }
         return 1;
     }
     return 0;
@@ -1440,7 +1575,7 @@ extern "C" LUA_API int zlua_index_getter(lua_State* L)
         const MarshalMetaInfo* meta = field->meta;
         FnMarshalCs2Lua writer = meta->cs2luaWriter;
         if (writer == nullptr)
-            return luaL_error(L, "zlua: field is write-only");
+            LuaException::Throw("zlua: field is write-only");
         void* fieldPtr = ResolveFieldAddress(L, 1, ctx);
         IL2CPP_ASSERT(fieldPtr != nullptr);
 #if defined(ZLUA_FASTMT_V2)
@@ -1457,13 +1592,14 @@ extern "C" LUA_API int zlua_index_getter(lua_State* L)
         const PropertyMarshalCtx* property = ctx->info.property;
         FnPropertyGetter getter = property->getter;
         if (getter == nullptr)
-            return luaL_error(L, "zlua: property has no getter");
-        void* target = ResolvePropertyTarget(L, 1, ctx->kind);
+            LuaException::Throw("zlua: property has no getter");
+        void* target = ResolvePropertyTarget(L, 1, ctx);
         PropertyBridge::InvokeGetter(L, target, property);
         return 1;
     }
     default:
-        return luaL_error(L, "zlua: invalid index getter");
+        LuaException::Throw("zlua: invalid index getter");
+        return 0;
     }
     ZLUA_TRY_END(L);
 }
@@ -1482,8 +1618,8 @@ extern "C" LUA_API int zlua_index_setter(lua_State* L)
         const FieldMarshalCtx* field = ctx->info.field;
         const MarshalMetaInfo* meta = field->meta;
         FnMarshalLua2Cs writer = meta->lua2csWriter;
-        if (writer == nullptr)
-            return luaL_error(L, "zlua: field is read-only");
+        if (field->isReadOnly || writer == nullptr)
+            LuaException::Throw("zlua: field is read-only");
         void* fieldPtr = ResolveFieldAddress(L, 1, ctx);
         IL2CPP_ASSERT(fieldPtr != nullptr);
         writer(L, 2, fieldPtr, meta->needsWriteBarrier, meta);
@@ -1494,13 +1630,14 @@ extern "C" LUA_API int zlua_index_setter(lua_State* L)
         const PropertyMarshalCtx* property = ctx->info.property;
         FnPropertySetter setter = property->setter;
         if (setter == nullptr)
-            return luaL_error(L, "zlua: property is read-only");
-        void* target = ResolvePropertyTarget(L, 1, ctx->kind);
+            LuaException::Throw("zlua: property is read-only");
+        void* target = ResolvePropertyTarget(L, 1, ctx);
         PropertyBridge::InvokeSetter(L, target, 2, property);
         return 0;
     }
     default:
-        return luaL_error(L, "zlua: invalid index setter");
+        LuaException::Throw("zlua: invalid index setter");
+        return 0;
     }
     ZLUA_TRY_END(L);
 }
@@ -1523,7 +1660,7 @@ void FastMetatable::FillMemberTables(lua_State* L, TypeBinding* binding, const N
         case MetaKind::Field:
         case MetaKind::Property:
         {
-            const bool hasSetter = (info.kind == MetaKind::Field) ? (info.field->meta != nullptr && info.field->meta->lua2csWriter != nullptr) : (info.property->setter != nullptr);
+            const bool hasSetter = (info.kind == MetaKind::Field) ? (!info.field->isReadOnly && info.field->meta != nullptr && info.field->meta->lua2csWriter != nullptr) : (info.property->setter != nullptr);
             /* Always install getter so write-only members error like Dispatch* (not silent nil). */
             FastMemberCtx* ctx = AllocCtx(binding, kind, info);
             lua_pushlightuserdata(L, ctx);
@@ -1657,7 +1794,7 @@ void FastMetatable::RawSetMemberOnTables(lua_State* L, TypeBinding* binding, boo
     case MetaKind::Field:
     case MetaKind::Property:
     {
-        const bool hasSetter = (info.kind == MetaKind::Field) ? (info.field->meta != nullptr && info.field->meta->lua2csWriter != nullptr)
+        const bool hasSetter = (info.kind == MetaKind::Field) ? (!info.field->isReadOnly && info.field->meta != nullptr && info.field->meta->lua2csWriter != nullptr)
                                                               : (info.property->setter != nullptr);
         FastMemberCtx* ctx = AllocCtx(binding, kind, info);
         lua_pushstring(L, name);

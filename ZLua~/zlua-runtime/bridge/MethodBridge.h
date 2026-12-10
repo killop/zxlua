@@ -23,6 +23,7 @@
 #include "BridgeDefs.h"
 #include "../utils/MetadataUtil.h"
 #include "../utils/LuaException.h"
+#include "vm/Runtime.h"
 
 namespace zlua
 {
@@ -48,7 +49,15 @@ public:
         const int available = top - argStart + 1;
         if (ZLUA_UNLIKELY(available < ctx->minLuaArity))
             ThrowArityMismatch(ctx, available > 0 ? available : 0);
-        const MethodInfo* method = ZLUA_LIKELY(ctx->sealed) ? ctx->method : MetadataUtil::ResolveInvokeMethod(ctx->method, target, false);
+        const MethodInfo* method = ctx->method;
+        if (ZLUA_UNLIKELY(!ctx->sealed))
+        {
+            method = MetadataUtil::ResolveInvokeMethod(ctx->method, target, false);
+            if (ZLUA_UNLIKELY(MetadataUtil::IsValueTypeClass(method->klass)))
+                target = ZLuaObjectUnbox(reinterpret_cast<Il2CppObject*>(target));
+            if (ZLUA_UNLIKELY(!ZLuaCanDirectCallMethodPointer(method)))
+                return SelectDefaultInvoker(method)(L, target, argStart, method, ctx);
+        }
         return ctx->lua2CsInvoker(L, target, argStart, method, ctx);
     }
 
@@ -57,12 +66,24 @@ public:
         const int top = lua_gettop(L);
         if (ZLUA_UNLIKELY(top < ctx->minLuaArity))
             ThrowArityMismatch(ctx, top);
+        if (ZLUA_UNLIKELY(!ctx->method->klass->cctor_finished_or_no_cctor))
+            il2cpp::vm::Runtime::ClassInit(ctx->method->klass);
         return ctx->lua2CsInvoker(L, nullptr, 1, ctx->method, ctx);
     }
 
     static inline int InvokeLua2CsChecked(lua_State* L, void* target, int argStart, const MethodMarshalCtx* ctx)
     {
-        const MethodInfo* method = ZLUA_LIKELY(ctx->sealed) ? ctx->method : MetadataUtil::ResolveInvokeMethod(ctx->method, target, false);
+        const MethodInfo* method = ctx->method;
+        if (ZLUA_UNLIKELY(MetadataUtil::IsStaticMethod(method) && !method->klass->cctor_finished_or_no_cctor))
+            il2cpp::vm::Runtime::ClassInit(method->klass);
+        if (ZLUA_UNLIKELY(!ctx->sealed))
+        {
+            method = MetadataUtil::ResolveInvokeMethod(ctx->method, target, false);
+            if (ZLUA_UNLIKELY(MetadataUtil::IsValueTypeClass(method->klass)))
+                target = ZLuaObjectUnbox(reinterpret_cast<Il2CppObject*>(target));
+            if (ZLUA_UNLIKELY(!ZLuaCanDirectCallMethodPointer(method)))
+                return SelectDefaultInvoker(method)(L, target, argStart, method, ctx);
+        }
         return ctx->lua2CsInvoker(L, target, argStart, method, ctx);
     }
 };
