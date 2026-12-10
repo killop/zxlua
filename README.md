@@ -6,6 +6,8 @@ ZLua是一个针对Il2Cpp极致优化的现代、简洁、易用的Unity Lua脚�
 - Demo：[zlua-demo](https://github.com/focus-creative-games/zlua-demo)
 - 性能基准：[zlua-benchmark](https://github.com/focus-creative-games/zlua-benchmark)
 - 选型长文：[为什么选择 ZLua](https://doc.zlua.cn/docs/concepts/why-zlua)
+- **xLua 兼容层迁移指南**：[XLUA_COMPAT.md](XLUA_COMPAT.md)（支持 `CS.*`、`typeof`、`cast`、`xlua.*`、`uint64.*`、`xlua.util`、运算符/事件/索引器，以及 C# `XLua.LuaEnv`/`LuaTable`/`LuaFunction`/特性，覆盖 Editor Mono 与 Player Il2Cpp）
+- **二次开发与极限性能优化变更日志**：[CHANGELOG.md](CHANGELOG.md)
 
 ---
 
