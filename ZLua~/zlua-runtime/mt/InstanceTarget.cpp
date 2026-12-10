@@ -60,6 +60,7 @@ UserDataInfo InstanceTarget::GetUserDataInfo(lua_State* L, int index)
         return UserDataInfo{UserDataKind::ByObj, ud->viewKlass};
     }
     LuaException::Throw("zlua: userdata must have a valid ZLua header");
+    return UserDataInfo{UserDataKind::Unknown, nullptr};
 }
 
 FnResolveMethodThis InstanceTarget::GetResolveMethodThisFunc(Il2CppClass* klass, bool isStatic, bool isByVal)

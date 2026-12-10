@@ -2119,7 +2119,7 @@ void MetaBinding::EnablePrivateAccessible(lua_State* L, Il2CppClass* klass)
         }
         else if (existing->second.kind == MetaKind::Method && HasAnyNonPublic(overloads))
         {
-            LuaUtil::Unref(L, existing->second.closureRef);
+            luaL_unref(L, LUA_REGISTRYINDEX, existing->second.closureRef);
             RegisterMethodGroup(L, binding, name, overloads, isStatic, groupByVal, map);
             updated.insert(name);
         }
@@ -2133,7 +2133,7 @@ void MetaBinding::EnablePrivateAccessible(lua_State* L, Il2CppClass* klass)
             const int oldRef = (existing != map.end() && existing->second.kind == MetaKind::Method) ? existing->second.closureRef : LUA_NOREF;
             RegisterGenericMethodGroup(L, binding, name, overloads, isStatic, groupByVal, map);
             if (oldRef != LUA_NOREF)
-                LuaUtil::Unref(L, oldRef);
+                luaL_unref(L, LUA_REGISTRYINDEX, oldRef);
             updated.insert(name);
         }
     };
