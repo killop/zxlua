@@ -66,11 +66,54 @@ enum class FastInstanceKind : uint8_t
     ReferenceByObj,
 };
 
+enum class FastDirectKind : uint8_t
+{
+    None = 0,
+    RefObjFieldInt32,
+    RefObjFieldInt64,
+    RefObjFieldFloat,
+    RefObjFieldDouble,
+    RefObjFieldBool,
+    RefObjFieldBlittableStruct,
+    ByValFieldInt32,
+    ByValFieldInt64,
+    ByValFieldFloat,
+    ByValFieldDouble,
+    ByValFieldBool,
+    StaticFieldInt32,
+    StaticFieldInt64,
+    StaticFieldFloat,
+    StaticFieldDouble,
+    StaticFieldBool,
+    RefObjPropInt32,
+    RefObjPropInt64,
+    RefObjPropFloat,
+    RefObjPropDouble,
+    RefObjPropBool,
+    StaticPropInt32,
+    StaticPropInt64,
+    StaticPropFloat,
+    StaticPropDouble,
+    StaticPropBool,
+};
+
 /// Slim ctx for lightuserdata upvalues. Field/Property point at the same heap ctx as NameMetaMap.
 struct FastMemberCtx
 {
     MetaInfo info;
     FastInstanceKind kind;
+    FastDirectKind directKind;
+    bool directGetSealed;
+    bool directSetSealed;
+    int32_t directOffset;
+    uint32_t directStructSize;
+    void* directStaticAddr;
+    Il2CppClass* directStructKlass;
+    mutable int directStructMtRef;
+    const MethodInfo* directGetterMethod;
+    const MethodInfo* directSetterMethod;
+    Il2CppMethodPointer directGetterFn;
+    Il2CppMethodPointer directSetterFn;
 };
 #endif
 
@@ -82,6 +125,11 @@ struct TypeBinding
     mutable NameMetaMap staticMap;
     const MethodMarshalCtx* uniqueCtorMethod;
     const MethodGroups* ctorGroups;
+    int byValMetatableRef;
+    uint8_t fastStructCtorSig; // 0=none, 2=F2(f,f), 3=F3(f,f,f), 4=F4(f,f,f,f)
+    uint16_t fastStructPayloadSize;
+    const MethodInfo* fastStructCtorMethod;
+    Il2CppMethodPointer fastStructCtorFn;
 };
 
 enum class ClosureKind
@@ -111,6 +159,11 @@ class MetaBinding
                                          const Il2CppType* const* typeArgs, uint32_t typeArgCount);
     /// §3.7 full-signature miss: find first matching public method (no ctor/cctor), cache, push closure. Returns 1 or 0.
     static int TryResolveSignatureMethodAndPush(lua_State* L, TypeBinding* binding, const char* signatureKey, bool isStatic, bool isByVal);
+    /// True if instance map contains C# indexer methods (get_Item / set_Item).
+    static bool HasIndexer(const TypeBinding* binding);
+    /// xLua compatibility: expose non-public fields/properties/methods/events on klass.
+    static void EnablePrivateAccessible(lua_State* L, Il2CppClass* klass);
+    static bool IsPrivateAccessible(Il2CppClass* klass);
     /// Drop TypeBindings that embed state-local method closure registry refs so EnsureBinding
     /// rebuilds closures for the next lua_State. Call from LuaEnv::Shutdown (Reset path).
     ///
