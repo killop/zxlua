@@ -328,6 +328,42 @@ namespace ZLua.Emit
 
             LuaDataType luaType = LuaDll.lua_type(L, index);
 
+            // XLua.RawObject (XLua.Cast.*) disambiguates overloads by its wrapped Target runtime type.
+            if (luaType == LuaDataType.UserData
+                && !typeof(XLua.RawObject).IsAssignableFrom(declaredType)
+                && declaredType != typeof(XLua.LuaUserData)
+                && declaredType != typeof(XLua.LuaBase)
+                && ObjectRegistry.TryGetObject(L, index, out object rawObjCandidate)
+                && rawObjCandidate is XLua.RawObject rawObject)
+            {
+                object target = rawObject.Target;
+                if (target == null)
+                {
+                    if (!declaredType.IsValueType)
+                    {
+                        score = 1;
+                        return true;
+                    }
+
+                    return false;
+                }
+
+                Type targetType = target.GetType();
+                if (targetType == declaredType)
+                {
+                    score = 20;
+                    return true;
+                }
+
+                if (declaredType.IsAssignableFrom(targetType))
+                {
+                    score = declaredType == typeof(object) ? 2 : 10;
+                    return true;
+                }
+
+                return false;
+            }
+
             if (declaredType == typeof(string))
             {
                 if (luaType == LuaDataType.String)
@@ -405,15 +441,37 @@ namespace ZLua.Emit
                 // I1–U4 + lua integer → Identity; I8/U8 → ImplicitExtendedInteger (worse).
                 // R4/R8 + lua integer → ImplicitNumeric; otherwise Identity.
                 bool isLuaInteger = LuaDll.lua_isinteger(L, index) != 0;
-                if (declaredType == typeof(long) || declaredType == typeof(ulong))
-                {
-                    score = 8; // ImplicitExtendedInteger
-                    return true;
-                }
-
                 if (declaredType == typeof(float) || declaredType == typeof(double))
                 {
                     score = isLuaInteger ? 14 : 20; // ImplicitNumeric vs Identity
+                    return true;
+                }
+
+                // Non-integer floats must be finite and within range to match integral overloads.
+                if (!isLuaInteger)
+                {
+                    double dv = LuaDll.lua_tonumber(L, index);
+                    if (double.IsNaN(dv) || double.IsInfinity(dv))
+                    {
+                        return false;
+                    }
+
+                    if (declaredType == typeof(ulong))
+                    {
+                        if (dv < 0.0 || dv >= 18446744073709551616.0)
+                        {
+                            return false;
+                        }
+                    }
+                    else if (dv < -9223372036854775808.0 || dv >= 9223372036854775808.0)
+                    {
+                        return false;
+                    }
+                }
+
+                if (declaredType == typeof(long) || declaredType == typeof(ulong))
+                {
+                    score = 8; // ImplicitExtendedInteger
                     return true;
                 }
 
@@ -561,7 +619,7 @@ namespace ZLua.Emit
                 return false;
             }
 
-            if (declaredType.IsArray && declaredType.GetArrayRank() == 1)
+            if (declaredType.IsArray && declaredType.GetArrayRank() == 1 && declaredType.IsSZArray)
             {
                 if (luaType == LuaDataType.String && declaredType == typeof(byte[]))
                 {
@@ -657,7 +715,7 @@ namespace ZLua.Emit
                     return true;
                 }
 
-                if (declaredType.IsArray)
+                if (declaredType.IsArray && declaredType.GetArrayRank() == 1 && declaredType.IsSZArray)
                 {
                     score = 5;
                     return true;

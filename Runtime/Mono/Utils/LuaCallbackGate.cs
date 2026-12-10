@@ -165,18 +165,100 @@ namespace ZLua.Utils
             }
 #elif UNITY_EDITOR_OSX || UNITY_STANDALONE_OSX
             private static readonly IntPtr RTLD_DEFAULT = (IntPtr)(-2);
+            private const int RTLD_LAZY = 0x1;
+            private const int RTLD_NOLOAD = 0x10;
+
+            [DllImport("libdl.dylib", EntryPoint = "dlopen")]
+            private static extern IntPtr dlopen(string filename, int flags);
 
             [DllImport("libdl.dylib", EntryPoint = "dlsym")]
             private static extern IntPtr dlsym(IntPtr handle, string symbol);
 
-            internal static IntPtr Find(string symbol) => dlsym(RTLD_DEFAULT, symbol);
+            [DllImport("libdl.dylib", EntryPoint = "dlclose")]
+            private static extern int dlclose(IntPtr handle);
+
+            internal static IntPtr Find(string symbol)
+            {
+                IntPtr proc = dlsym(RTLD_DEFAULT, symbol);
+                if (proc != IntPtr.Zero)
+                {
+                    return proc;
+                }
+
+                string baseName = LuaDll.LUA_DLL;
+                string[] candidates =
+                {
+                    "lib" + baseName + ".dylib",
+                    baseName + ".dylib",
+                    "lib" + baseName + ".bundle",
+                    baseName + ".bundle",
+                    baseName,
+                };
+                for (int i = 0; i < candidates.Length; i++)
+                {
+                    IntPtr handle = dlopen(candidates[i], RTLD_LAZY | RTLD_NOLOAD);
+                    if (handle == IntPtr.Zero)
+                    {
+                        continue;
+                    }
+
+                    proc = dlsym(handle, symbol);
+                    dlclose(handle);
+                    if (proc != IntPtr.Zero)
+                    {
+                        return proc;
+                    }
+                }
+
+                return IntPtr.Zero;
+            }
 #else
             private static readonly IntPtr RTLD_DEFAULT = IntPtr.Zero;
+            private const int RTLD_LAZY = 0x1;
+            private const int RTLD_NOLOAD = 0x4;
+
+            [DllImport("libdl.so.2", EntryPoint = "dlopen")]
+            private static extern IntPtr dlopen(string filename, int flags);
 
             [DllImport("libdl.so.2", EntryPoint = "dlsym")]
             private static extern IntPtr dlsym(IntPtr handle, string symbol);
 
-            internal static IntPtr Find(string symbol) => dlsym(RTLD_DEFAULT, symbol);
+            [DllImport("libdl.so.2", EntryPoint = "dlclose")]
+            private static extern int dlclose(IntPtr handle);
+
+            internal static IntPtr Find(string symbol)
+            {
+                IntPtr proc = dlsym(RTLD_DEFAULT, symbol);
+                if (proc != IntPtr.Zero)
+                {
+                    return proc;
+                }
+
+                string baseName = LuaDll.LUA_DLL;
+                string[] candidates =
+                {
+                    "lib" + baseName + ".so",
+                    baseName + ".so",
+                    baseName,
+                };
+                for (int i = 0; i < candidates.Length; i++)
+                {
+                    IntPtr handle = dlopen(candidates[i], RTLD_LAZY | RTLD_NOLOAD);
+                    if (handle == IntPtr.Zero)
+                    {
+                        continue;
+                    }
+
+                    proc = dlsym(handle, symbol);
+                    dlclose(handle);
+                    if (proc != IntPtr.Zero)
+                    {
+                        return proc;
+                    }
+                }
+
+                return IntPtr.Zero;
+            }
 #endif
         }
     }

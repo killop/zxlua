@@ -47,10 +47,44 @@ namespace ZLua.Marshaling
 
         private static readonly Dictionary<DelegateCacheKey, WeakReference<Delegate>> s_luaFuncDelegateCache =
             new Dictionary<DelegateCacheKey, WeakReference<Delegate>>();
+        private static int s_insertCountSinceSweep;
 
         internal static void Shutdown()
         {
             s_luaFuncDelegateCache.Clear();
+            s_insertCountSinceSweep = 0;
+        }
+
+        private static void PruneDeadEntriesIfNeeded()
+        {
+            s_insertCountSinceSweep++;
+            if (s_insertCountSinceSweep < 256 || s_luaFuncDelegateCache.Count < 256)
+            {
+                return;
+            }
+
+            s_insertCountSinceSweep = 0;
+            List<DelegateCacheKey> dead = null;
+            foreach (KeyValuePair<DelegateCacheKey, WeakReference<Delegate>> kv in s_luaFuncDelegateCache)
+            {
+                if (!kv.Value.TryGetTarget(out _))
+                {
+                    if (dead == null)
+                    {
+                        dead = new List<DelegateCacheKey>();
+                    }
+
+                    dead.Add(kv.Key);
+                }
+            }
+
+            if (dead != null)
+            {
+                for (int i = 0; i < dead.Count; i++)
+                {
+                    s_luaFuncDelegateCache.Remove(dead[i]);
+                }
+            }
         }
 
         internal static void Push(IntPtr L, Delegate del, Type viewType = null)
@@ -122,9 +156,24 @@ namespace ZLua.Marshaling
                 }
 
                 int funcRef = LuaDelegateBinder.CreateFunctionRef(L, absIndex);
-                Delegate created = LuaDelegateBinder.Create(env, delegateType, funcRef);
+                Delegate created;
+                try
+                {
+                    created = LuaDelegateBinder.Create(env, delegateType, funcRef);
+                }
+                catch
+                {
+                    if (funcRef != LuaConsts.LuaNoRef)
+                    {
+                        LuaDll.luaL_unref(L, LuaConsts.LuaRegistryIndex, funcRef);
+                    }
+
+                    throw;
+                }
+
                 if (funcPtr != IntPtr.Zero)
                 {
+                    PruneDeadEntriesIfNeeded();
                     s_luaFuncDelegateCache[cacheKey] = new WeakReference<Delegate>(created);
                 }
 

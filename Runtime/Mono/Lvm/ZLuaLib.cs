@@ -164,7 +164,8 @@ namespace ZLua.Lvm
                 }
 
                 string typeName = LuaDllExtension.tostring(L, 1);
-                Type type = TypeRegistry.ResolveTypeFromName(typeName);
+                Type type = TypeRegistry.ResolveTypeFromName(typeName)
+                    ?? XLuaCompatLib.FindTypeAcrossAssemblies(typeName);
                 if (type == null)
                 {
                     LuaCallbackBoundary.Throw($"zlua.get_type_from_name: type not found: {typeName}");

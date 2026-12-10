@@ -59,7 +59,8 @@ namespace ZLua.Utils
 
         internal static int ToLuaError(IntPtr luaState, Exception ex)
         {
-            ResetDepth();
+            // Do not zero s_callbackDepth: LuaCallbackGate returns ErrorSentinel cleanly so
+            // the enclosing finally { Leave(); } decrements only this frame without corrupting outer frames.
             return LuaDllExtension.error(luaState, FormatMessage(ex));
         }
 

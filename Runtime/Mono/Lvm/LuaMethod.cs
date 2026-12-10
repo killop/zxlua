@@ -19,13 +19,14 @@
 // SOFTWARE.
 
 using System;
+using System.Threading;
 using ZLua.Lvm;
 
 namespace ZLua
 {
     public sealed class LuaMethod : IDisposable
     {
-        private bool _disposed;
+        private int _disposed;
         private readonly LuaEnv _env;
 
         public IntPtr LuaState
@@ -74,12 +75,11 @@ namespace ZLua
 
         private void Dispose(bool disposing)
         {
-            if (_disposed)
+            if (Interlocked.Exchange(ref _disposed, 1) != 0)
             {
                 return;
             }
 
-            _disposed = true;
             if (_env != null && _env.IsAlive)
             {
                 _env.AddPendingRef(RefIndex);

@@ -129,6 +129,10 @@ function typeof(t)
             end
         end
     elseif tp == 'string' then
+        local resolved = import_type(t)
+        if resolved ~= nil then
+            return __zlua_typeof(resolved)
+        end
         return __zlua_typeof(__zlua_get_type_from_name(t))
     elseif tp == 'userdata' then
         return t
