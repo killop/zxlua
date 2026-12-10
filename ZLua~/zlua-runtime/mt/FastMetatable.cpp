@@ -178,18 +178,34 @@ static void PopulateDirectFastInfo(FastMemberCtx* ctx, TypeBinding* binding)
 
         if (ctx->kind == FastInstanceKind::ReferenceByObj)
         {
-            // Auto-property fast path: non-virtual property with Roslyn compiler-generated
-            // '<PropName>k__BackingField' of the exact same primitive type maps directly to a field load/store.
+            // Auto-property fast path: strictly compiler-generated, public, sealed, non-init-only
+            // '<PropName>k__BackingField' on the exact owner class and exact same type.
             if (ctx->ownerKlass != nullptr && prop->property->name != nullptr && prop->getter != nullptr && prop->setter != nullptr)
             {
-                const bool getOk = (gm != nullptr && (gm->flags & METHOD_ATTRIBUTE_VIRTUAL) == 0 && gm->klass == ctx->ownerKlass);
-                const bool setOk = (sm != nullptr && (sm->flags & METHOD_ATTRIBUTE_VIRTUAL) == 0 && sm->klass == ctx->ownerKlass);
+                const bool getOk = (gm != nullptr &&
+                                    MetadataUtil::IsPublicMethod(gm) &&
+                                    MetadataUtil::IsMethodSealed(gm, false) &&
+                                    gm->klass == ctx->ownerKlass &&
+                                    MetadataUtil::HasCompilerGeneratedAttribute(gm));
+                const bool setOk = (sm != nullptr &&
+                                    MetadataUtil::IsPublicMethod(sm) &&
+                                    MetadataUtil::IsMethodSealed(sm, false) &&
+                                    sm->klass == ctx->ownerKlass &&
+                                    sm->return_type != nullptr &&
+                                    sm->return_type->num_mods == 0 &&
+                                    MetadataUtil::HasCompilerGeneratedAttribute(sm));
                 if (getOk && setOk)
                 {
                     std::string backingName = std::string("<") + prop->property->name + ">k__BackingField";
                     FieldInfo* backing = il2cpp::vm::Class::GetFieldFromName(ctx->ownerKlass, backingName.c_str());
-                    if (backing != nullptr && il2cpp::vm::Field::IsInstance(backing) &&
-                        backing->type != nullptr && !backing->type->byref && backing->type->type == pt->type)
+                    if (backing != nullptr &&
+                        backing->parent == ctx->ownerKlass &&
+                        il2cpp::vm::Field::IsInstance(backing) &&
+                        (il2cpp::vm::Field::GetFlags(backing) & (FIELD_ATTRIBUTE_INIT_ONLY | FIELD_ATTRIBUTE_LITERAL)) == 0 &&
+                        backing->type != nullptr && !backing->type->byref &&
+                        backing->type->type == pt->type &&
+                        il2cpp::vm::Class::FromIl2CppType(backing->type) == pklass &&
+                        MetadataUtil::HasCompilerGeneratedAttribute(backing))
                     {
                         ctx->directOffset = backing->offset;
                         switch (te)
@@ -1653,20 +1669,19 @@ extern "C" LUA_API void zlua_fast_invoke_method(lua_State* L, int callKind, cons
             accessor = il2cpp::vm::Object::GetVirtualMethod(self, accessor);
         if (ZLUA_UNLIKELY(accessor == nullptr || !ZLuaCanDirectCallMethodPointer(accessor) || MetadataUtil::IsValueTypeClass(accessor->klass)))
             return;
-        Il2CppDelegate* handler = nullptr;
-        if (ZLUA_LIKELY(ttisfunction(&args[2])))
-        {
-            handler = DelegateMarshal::TryGetCachedDelegateFromTValue(L, &args[2], evCtx->handlerKlass);
-            if (ZLUA_UNLIKELY(handler == nullptr))
-                return;
-        }
-        else if (!ttisnil(&args[2]))
-        {
+        const bool isFuncArg = ttisfunction(&args[2]);
+        if (!isFuncArg && !ttisnil(&args[2]))
             return;
-        }
         Il2CppException* caught = nullptr;
         try
         {
+            Il2CppDelegate* handler = nullptr;
+            if (ZLUA_LIKELY(isFuncArg))
+            {
+                handler = DelegateMarshal::TryGetCachedDelegateFromTValue(L, &args[2], evCtx->handlerKlass);
+                if (ZLUA_UNLIKELY(handler == nullptr))
+                    return;
+            }
             StructPayloadCallScope scope;
             typedef void (*FnInstanceEvent)(void*, Il2CppDelegate*, const MethodInfo*);
             reinterpret_cast<FnInstanceEvent>(accessor->methodPointer)(self, handler, accessor);
@@ -1783,8 +1798,10 @@ extern "C" LUA_API int zlua_fast_invoke_indexer_set(lua_State* L, const void* ra
 }
 
 #if defined(ZLUA_VM)
-static bool TryPopulateListIC(const Table* mt, Il2CppClass* klass, ZLuaICSlot* outSlot)
+static bool TryPopulateListIC(const Table* mt, const zlua::ZLuaObjectUserData* ud, Il2CppClass* klass, ZLuaICSlot* outSlot)
 {
+    if (ud == nullptr || ud->viewKlass != klass)
+        return false;
     if (klass == nullptr || klass->namespaze == nullptr || klass->name == nullptr || klass->generic_class == nullptr)
         return false;
     if (std::strcmp(klass->namespaze, "System.Collections.Generic") != 0 || std::strcmp(klass->name, "List`1") != 0)
@@ -1803,14 +1820,26 @@ static bool TryPopulateListIC(const Table* mt, Il2CppClass* klass, ZLuaICSlot* o
     FieldInfo* itemsField = il2cpp::vm::Class::GetFieldFromName(klass, "_items");
     FieldInfo* sizeField = il2cpp::vm::Class::GetFieldFromName(klass, "_size");
     FieldInfo* verField = il2cpp::vm::Class::GetFieldFromName(klass, "_version");
-    if (itemsField == nullptr || sizeField == nullptr || itemsField->offset < 0 || sizeField->offset < 0)
+    if (itemsField == nullptr || sizeField == nullptr ||
+        !il2cpp::vm::Field::IsInstance(itemsField) || !il2cpp::vm::Field::IsInstance(sizeField) ||
+        itemsField->offset < 0 || sizeField->offset < 0 ||
+        itemsField->type == nullptr || itemsField->type->type != IL2CPP_TYPE_SZARRAY ||
+        sizeField->type == nullptr || sizeField->type->type != IL2CPP_TYPE_I4)
         return false;
+    uint16_t verOff = 0;
+    if (verField != nullptr && il2cpp::vm::Field::IsInstance(verField) &&
+        verField->type != nullptr && verField->type->type == IL2CPP_TYPE_I4 &&
+        verField->offset >= 0 && verField->offset <= UINT16_MAX)
+    {
+        verOff = static_cast<uint16_t>(verField->offset);
+    }
     outSlot->kind = static_cast<uint8_t>(kind);
     outSlot->flags = 1;
     outSlot->ptrA = mt;
+    outSlot->ptrF = klass;
     outSlot->u32A = static_cast<uint32_t>(itemsField->offset);
     outSlot->u32B = static_cast<uint32_t>(sizeField->offset);
-    outSlot->aux16 = (verField != nullptr && verField->offset >= 0) ? static_cast<uint16_t>(verField->offset) : 0;
+    outSlot->aux16 = verOff;
     return true;
 }
 
@@ -1898,7 +1927,7 @@ extern "C" LUA_API int zlua_rt_populate_get_ic(lua_State* L, const void* mtOrTab
         }
         if (mt->zlua_mt_kind == 2)
         {
-            return TryPopulateListIC(mt, klass, outSlot) ? 1 : 0;
+            return TryPopulateListIC(mt, ud, klass, outSlot) ? 1 : 0;
         }
         return 0;
     }
@@ -2014,7 +2043,7 @@ extern "C" LUA_API int zlua_rt_populate_set_ic(lua_State* L, const void* mtOrTab
         }
         if (mt->zlua_mt_kind == 2)
         {
-            return TryPopulateListIC(mt, klass, outSlot) ? 1 : 0;
+            return TryPopulateListIC(mt, ud, klass, outSlot) ? 1 : 0;
         }
         return 0;
     }
@@ -2124,6 +2153,7 @@ extern "C" LUA_API int zlua_rt_populate_call_ic(lua_State* L, const void* rawClo
                             outSlot->ptrC = accessor;
                             outSlot->ptrD = uvalue(&args[0])->metatable;
                             outSlot->ptrE = evCtx->handlerKlass;
+                            outSlot->ptrF = self->klass;
                             return 1;
                         }
                     }
@@ -2138,17 +2168,16 @@ extern "C" LUA_API int zlua_rt_populate_call_ic(lua_State* L, const void* rawClo
         {
             const TypeBinding* binding = static_cast<const TypeBinding*>(pvalue(&cl->upvalue[0]));
             if (binding != nullptr && binding->fastStructCtorSig == 3 &&
-                nargs == 4 && binding->klass->cctor_finished_or_no_cctor)
+                nargs == 4 && ttistable(&args[0]) &&
+                binding->byValMetatableRef > 0 && binding->klass->cctor_finished_or_no_cctor)
             {
 #if ZLUA_VM_INLINE_VEC
-                const int mtRef = (binding->byValMetatableRef > 0)
-                                      ? binding->byValMetatableRef
-                                      : MetaTableCache::GetOrCreateByValMetatableRef(L, binding->klass);
-                const int fullTt = StructMarshal::TryGetOrRegisterInlineVecTag(L, binding->klass, mtRef);
+                /* Strictly non-allocating: wait until the first regular call caches the inline vec tag. */
+                const int fullTt = StructMarshal::TryGetCachedInlineVecTag(binding->klass);
                 if (fullTt > 0 && (fullTt & 0xFF) == LUA_TZVEC3_TAG)
                 {
                     outSlot->kind = ZLUA_IC_CALL_CTOR_F3;
-                    outSlot->flags = 0;
+                    outSlot->flags = 4; /* tableCallOnly: only valid via typeTable.__call */
                     outSlot->aux16 = static_cast<uint16_t>(zlua_vtype_get_flags(L, fullTt));
                     outSlot->ptrB = reinterpret_cast<const void*>(binding->fastStructCtorFn);
                     outSlot->ptrC = binding->fastStructCtorMethod;
@@ -2195,6 +2224,7 @@ extern "C" LUA_API int zlua_rt_populate_call_ic(lua_State* L, const void* rawClo
         outSlot->ptrB = reinterpret_cast<const void*>(fn);
         outSlot->ptrC = m;
         outSlot->ptrD = selfMt;
+        outSlot->ptrF = self->klass;
         return 1;
     }
     if (mctx->fastSig == FastCallSig::InstRef_I4_RetI4 && nargs == 2)
@@ -2204,19 +2234,31 @@ extern "C" LUA_API int zlua_rt_populate_call_ic(lua_State* L, const void* rawClo
         outSlot->ptrB = reinterpret_cast<const void*>(fn);
         outSlot->ptrC = m;
         outSlot->ptrD = selfMt;
+        outSlot->ptrF = self->klass;
         return 1;
     }
     if (mctx->fastSig == FastCallSig::InstRef_Obj_RetI4 && nargs == 2 && ttisfulluserdata(&args[1]))
     {
-        Il2CppObject* arg0 = ExtractRefSelf(args[1], mctx->fastArg0Klass);
-        if (arg0 == nullptr || MetadataUtil::IsXLuaRawObject(arg0))
+        const Udata* argU = uvalue(&args[1]);
+        if (argU->len < sizeof(ZLuaObjectUserData))
+            return 0;
+        const ZLuaObjectUserData* argUd = reinterpret_cast<const ZLuaObjectUserData*>(getudatamem(argU));
+        if (!argUd->header.IsByObj() || argUd->obj == nullptr || argUd->viewKlass == nullptr)
+            return 0;
+        if (argUd->viewKlass == il2cpp_defaults.object_class ||
+            !il2cpp::vm::Class::IsAssignableFrom(mctx->fastArg0Klass, argUd->viewKlass))
+            return 0;
+        Il2CppClass* rawObjKlass = MetadataUtil::GetXLuaRawObjectClass();
+        if (MetadataUtil::IsXLuaRawObject(argUd->obj) ||
+            (rawObjKlass != nullptr && il2cpp::vm::Class::IsAssignableFrom(rawObjKlass, argUd->viewKlass)))
             return 0;
         outSlot->kind = ZLUA_IC_CALL_INST_OBJ_R4;
         outSlot->flags = 0;
         outSlot->ptrB = reinterpret_cast<const void*>(fn);
         outSlot->ptrC = m;
         outSlot->ptrD = selfMt;
-        outSlot->ptrE = uvalue(&args[1])->metatable;
+        outSlot->ptrE = argU->metatable;
+        outSlot->ptrF = self->klass;
         return 1;
     }
     if (mctx->fastSig == FastCallSig::InstRef_Str_RetI4 && nargs == 2 && ttisshrstring(&args[1]))
@@ -2227,16 +2269,20 @@ extern "C" LUA_API int zlua_rt_populate_call_ic(lua_State* L, const void* rawClo
         outSlot->ptrC = m;
         outSlot->ptrD = selfMt;
         outSlot->ptrE = tsvalue(&args[1]);
+        outSlot->ptrF = self->klass;
         return 1;
     }
 #if ZLUA_VM_INLINE_VEC
     if (mctx->fastSig == FastCallSig::InstRef_F3_RetF3 && nargs == 2 && ttis_zvec3(&args[1]))
     {
-        uint16_t argVid = zvec_id(&args[1]);
+        const uint32_t argFullTt = static_cast<uint32_t>(rttype(&args[1]));
+        const uint16_t argVid = zvec_id(&args[1]);
         if (argVid == 0 || argVid >= G(L)->zlua_vtype_count || G(L)->zlua_vtypes[argVid].klass != mctx->fastArg0Klass)
             return 0;
-        const int retMtRef = MarshalMeta::EnsureByValMetatableRef(L, mctx->retMeta);
-        const int retFullTt = StructMarshal::TryGetOrRegisterInlineVecTag(L, mctx->fastRetKlass, retMtRef);
+        /* Strictly non-allocating: wait until the first regular call initializes retMeta & inline tag. */
+        if (MarshalMeta::TryGetCachedByValMetatableRef(mctx->retMeta) <= 0)
+            return 0;
+        const int retFullTt = StructMarshal::TryGetCachedInlineVecTag(mctx->fastRetKlass);
         if (retFullTt <= 0 || (retFullTt & 0xFF) != LUA_TZVEC3_TAG)
             return 0;
         outSlot->kind = ZLUA_IC_CALL_INST_V3_RV3;
@@ -2244,7 +2290,8 @@ extern "C" LUA_API int zlua_rt_populate_call_ic(lua_State* L, const void* rawClo
         outSlot->ptrB = reinterpret_cast<const void*>(fn);
         outSlot->ptrC = m;
         outSlot->ptrD = selfMt;
-        outSlot->u32A = static_cast<uint32_t>(rttype(&args[1]));
+        outSlot->ptrF = self->klass;
+        outSlot->u32A = argFullTt;
         outSlot->u32B = static_cast<uint32_t>(retFullTt);
         return 1;
     }
@@ -2404,6 +2451,11 @@ extern "C" LUA_API int zlua_jit_tramp_inst_i4_i4_r4(const void* fnPtr, const voi
         *outExc = e.ex;
         return 1;
     }
+    catch (...)
+    {
+        *outExc = nullptr;
+        return -1;
+    }
 }
 
 extern "C" LUA_API int zlua_jit_tramp_inst_obj_r4(const void* fnPtr, const void* methodInfo,
@@ -2421,6 +2473,11 @@ extern "C" LUA_API int zlua_jit_tramp_inst_obj_r4(const void* fnPtr, const void*
     {
         *outExc = e.ex;
         return 1;
+    }
+    catch (...)
+    {
+        *outExc = nullptr;
+        return -1;
     }
 }
 
@@ -2440,6 +2497,11 @@ extern "C" LUA_API int zlua_jit_tramp_inst_i4_r4(const void* fnPtr, const void* 
         *outExc = e.ex;
         return 1;
     }
+    catch (...)
+    {
+        *outExc = nullptr;
+        return -1;
+    }
 }
 
 extern "C" LUA_API int zlua_jit_tramp_static_i4_i4_r4(const void* fnPtr, const void* methodInfo,
@@ -2457,6 +2519,11 @@ extern "C" LUA_API int zlua_jit_tramp_static_i4_i4_r4(const void* fnPtr, const v
     {
         *outExc = e.ex;
         return 1;
+    }
+    catch (...)
+    {
+        *outExc = nullptr;
+        return -1;
     }
 }
 
@@ -2480,6 +2547,11 @@ extern "C" LUA_API int zlua_jit_tramp_inst_v3_rv3(const void* fnPtr, const void*
         *outExc = e.ex;
         return 1;
     }
+    catch (...)
+    {
+        *outExc = nullptr;
+        return -1;
+    }
 }
 
 extern "C" LUA_API int zlua_jit_tramp_inst_str_r4(const void* fnPtr, const void* methodInfo,
@@ -2500,6 +2572,11 @@ extern "C" LUA_API int zlua_jit_tramp_inst_str_r4(const void* fnPtr, const void*
         *outExc = e.ex;
         return 1;
     }
+    catch (...)
+    {
+        *outExc = nullptr;
+        return -1;
+    }
 }
 
 extern "C" LUA_API int zlua_jit_tramp_event(lua_State* L, const void* accessorFn, const void* accessorMethod,
@@ -2510,12 +2587,12 @@ extern "C" LUA_API int zlua_jit_tramp_event(lua_State* L, const void* accessorFn
     const TValue* cb = static_cast<const TValue*>(cbTv);
     if (ZLUA_UNLIKELY(!ttisfunction(cb)))
         return -1; /* deopt to Lua path */
-    Il2CppDelegate* handler = DelegateMarshal::TryGetCachedDelegateFromTValue(
-        L, cb, static_cast<Il2CppClass*>(handlerKlass));
-    if (ZLUA_UNLIKELY(handler == nullptr))
-        return -1; /* deopt so full DelegateMarshal::Pop creates and caches it */
     try
     {
+        Il2CppDelegate* handler = DelegateMarshal::TryGetCachedDelegateFromTValue(
+            L, cb, static_cast<Il2CppClass*>(handlerKlass));
+        if (ZLUA_UNLIKELY(handler == nullptr))
+            return -1; /* deopt so full DelegateMarshal::Pop creates and caches it */
         StructPayloadCallScope scope;
         typedef void (*FnInstanceEvent)(void*, Il2CppDelegate*, const MethodInfo*);
         reinterpret_cast<FnInstanceEvent>(accessorFn)(self, handler, static_cast<const MethodInfo*>(accessorMethod));
@@ -2525,6 +2602,11 @@ extern "C" LUA_API int zlua_jit_tramp_event(lua_State* L, const void* accessorFn
     {
         *outExc = e.ex;
         return 1;
+    }
+    catch (...)
+    {
+        *outExc = nullptr;
+        return -1;
     }
 }
 #endif /* ZLUA_VM */
@@ -2704,6 +2786,9 @@ void FastMetatable::RawSetMethodOnIndexTable(lua_State* L, Il2CppClass* klass, b
     lua_pushstring(L, aliasName);
     lua_pushvalue(L, closureStackIndex);
     lua_rawset(L, -3);
+#if defined(ZLUA_VM)
+    zlua_ic_invalidate_all(L);
+#endif
     lua_settop(L, top);
 }
 
@@ -2785,6 +2870,9 @@ void FastMetatable::RawSetMemberOnTables(lua_State* L, TypeBinding* binding, boo
         break;
     }
 
+#if defined(ZLUA_VM)
+    zlua_ic_invalidate_all(L);
+#endif
     lua_settop(L, top);
 }
 

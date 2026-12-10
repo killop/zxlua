@@ -18,6 +18,9 @@
 #include "../utils/LuaStackGuard.h"
 #include "../utils/LuaUtil.h"
 #include "../utils/MetadataUtil.h"
+#if defined(ZLUA_VM) && ZLUA_FAST_METATABLE
+#include "lua/zlua_ic.h"
+#endif
 
 #include "gc/GarbageCollector.h"
 #include "metadata/GenericMetadata.h"
@@ -148,11 +151,19 @@ static int XLuaCast(lua_State* L)
     }
 
     ByValUserDataHeader* byVal = StructMarshal::GetByValHeader(L, 1);
-    if (byVal != nullptr && byVal->klass != nullptr && il2cpp::vm::Class::IsAssignableFrom(targetKlass, byVal->klass))
+    if (byVal != nullptr && byVal->klass != nullptr)
     {
-        Il2CppObject* boxed = il2cpp::vm::Object::Box(byVal->klass, byVal->Payload());
-        ObjectMarshal::Push(L, boxed, targetKlass);
-        return 1;
+        if (targetKlass == byVal->klass)
+        {
+            lua_pushvalue(L, 1);
+            return 1;
+        }
+        if (il2cpp::vm::Class::IsAssignableFrom(targetKlass, byVal->klass))
+        {
+            Il2CppObject* boxed = il2cpp::vm::Object::Box(byVal->klass, byVal->Payload());
+            ObjectMarshal::Push(L, boxed, targetKlass);
+            return 1;
+        }
     }
 #if defined(ZLUA_VM) && ZLUA_VM_INLINE_VEC
     {
@@ -161,6 +172,11 @@ static int XLuaCast(lua_State* L)
         if (zlua_try_read_zvec_any(L, 1, &rawKlass, f, nullptr) && rawKlass != nullptr)
         {
             Il2CppClass* vKlass = static_cast<Il2CppClass*>(rawKlass);
+            if (targetKlass == vKlass)
+            {
+                lua_pushvalue(L, 1);
+                return 1;
+            }
             if (il2cpp::vm::Class::IsAssignableFrom(targetKlass, vKlass))
             {
                 Il2CppObject* boxed = il2cpp::vm::Object::Box(vKlass, f);
@@ -248,6 +264,10 @@ static int XLuaAccess(lua_State* L)
     else if (firstType == LUA_TUSERDATA)
     {
 #if defined(ZLUA_VM) && ZLUA_VM_INLINE_VEC
+        if (top > 2 && zlua_get_zvec_klass(L, 1) != nullptr)
+        {
+            LuaException::Throw("xlua.access: cannot mutate inline value-type struct in place (pass a boxed/struct instance or write via property)");
+        }
         StructMarshal::MaterializeInlineVecIfNeeded(L, 1);
 #endif
         ByValUserDataHeader* byVal = StructMarshal::GetByValHeader(L, 1);
@@ -560,6 +580,19 @@ static int XLuaMetatableOperation(lua_State* L)
             MetaTableCache::PushByValMetatable(L, klass);
         else
             MetaTableCache::PushByObjMetatable(L, klass);
+        if (lua_istable(L, -1))
+        {
+            /* Returning a mutable metatable: disable cached fast-path shortcuts so direct Lua edits take effect. */
+#if defined(ZLUA_VM) && ZLUA_VM_INLINE_VEC
+            zlua_vtype_clear_flags_for_mt(L, -1, ZLUA_VTYPE_COMP_ADD | ZLUA_VTYPE_COMP_SUB | ZLUA_VTYPE_COMP_NEG | ZLUA_VTYPE_TRIVIAL_CTOR);
+#endif
+#if defined(ZLUA_MT_HAS_UNSEAL)
+            zlua_mt_unseal(L, -1);
+#endif
+#if defined(ZLUA_VM) && ZLUA_FAST_METATABLE
+            zlua_ic_invalidate_all(L);
+#endif
+        }
         return 1;
     }
 
@@ -581,24 +614,47 @@ static int XLuaMetatableOperation(lua_State* L)
         }
 
         bool touchFastIndex = false;
+        unsigned int clearVecFlags = 0;
         lua_pushnil(L);
         while (lua_next(L, 2) != 0)
         {
             if (lua_type(L, -2) == LUA_TSTRING)
             {
                 const char* k = lua_tostring(L, -2);
-                if (k != nullptr && (std::strcmp(k, "__index") == 0 || std::strcmp(k, "__newindex") == 0))
-                    touchFastIndex = true;
+                if (k != nullptr)
+                {
+                    if (std::strcmp(k, "__index") == 0 || std::strcmp(k, "__newindex") == 0)
+                        touchFastIndex = true;
+#if defined(ZLUA_VM) && ZLUA_VM_INLINE_VEC
+                    else if (std::strcmp(k, "__add") == 0)
+                        clearVecFlags |= ZLUA_VTYPE_COMP_ADD;
+                    else if (std::strcmp(k, "__sub") == 0)
+                        clearVecFlags |= ZLUA_VTYPE_COMP_SUB;
+                    else if (std::strcmp(k, "__unm") == 0)
+                        clearVecFlags |= ZLUA_VTYPE_COMP_NEG;
+                    else if (std::strcmp(k, "__call") == 0)
+                        clearVecFlags |= ZLUA_VTYPE_TRIVIAL_CTOR;
+#endif
+                }
             }
             lua_pushvalue(L, -2);
             lua_insert(L, -2);
             lua_rawset(L, targetMt);
         }
+#if defined(ZLUA_VM) && ZLUA_VM_INLINE_VEC
+        if (clearVecFlags != 0)
+            zlua_vtype_clear_flags_for_mt(L, targetMt, clearVecFlags);
+#else
+        (void)clearVecFlags;
+#endif
 #if defined(ZLUA_MT_HAS_UNSEAL)
         if (touchFastIndex)
             zlua_mt_unseal(L, targetMt);
 #else
         (void)touchFastIndex;
+#endif
+#if defined(ZLUA_VM) && ZLUA_FAST_METATABLE
+        zlua_ic_invalidate_all(L);
 #endif
         lua_pop(L, 1);
         return 0;

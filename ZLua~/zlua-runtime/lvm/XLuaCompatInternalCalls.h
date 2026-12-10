@@ -8,5 +8,6 @@ class XLuaCompatInternalCalls
 {
 public:
     static void Register();
+    static void ShutdownState();
 };
 } // namespace zlua

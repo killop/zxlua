@@ -753,7 +753,13 @@ static void ResetTblKeyCache(lua_State* L, uintptr_t curDomain)
             s_tblKeyLuaStrs[i] = nullptr;
         }
     }
-    lua_newtable(L);
+    if (!lua_checkstack(L, 2))
+    {
+        s_tblKeyLuaRootsRef = LUA_NOREF;
+        s_tblKeyDomainId = 0;
+        return;
+    }
+    lua_createtable(L, static_cast<int>(kTblKeyCacheSize), 0);
     s_tblKeyLuaRootsRef = luaL_ref(L, LUA_REGISTRYINDEX);
     s_tblKeyDomainId = curDomain;
 }
@@ -766,7 +772,7 @@ static inline const void* TryGetCachedLuaShortStr(lua_State* L, Il2CppString* ke
     if (ZLUA_UNLIKELY(s_tblKeyDomainId != curDomain || s_tblKeyCsRoots == nullptr || s_tblKeyLuaRootsRef == LUA_NOREF))
     {
         ResetTblKeyCache(L, curDomain);
-        if (s_tblKeyCsRoots == nullptr)
+        if (s_tblKeyCsRoots == nullptr || s_tblKeyLuaRootsRef == LUA_NOREF)
             return nullptr;
     }
     const uint32_t slot = static_cast<uint32_t>((reinterpret_cast<uintptr_t>(key) >> 4) & (kTblKeyCacheSize - 1));
@@ -786,6 +792,26 @@ static inline const void* TryGetCachedLuaShortStr(lua_State* L, Il2CppString* ke
     return ts;
 }
 #endif
+
+void XLuaCompatInternalCalls::ShutdownState()
+{
+#if defined(ZLUA_VM) && defined(ZLUA_FASTMT_V3)
+    if (s_tblKeyCsRoots != nullptr)
+    {
+        for (uint32_t i = 0; i < kTblKeyCacheSize; ++i)
+        {
+            il2cpp::gc::WriteBarrier::GenericStoreNull(&s_tblKeyCsRoots[i]);
+            s_tblKeyLuaStrs[i] = nullptr;
+        }
+    }
+    else
+    {
+        std::memset(s_tblKeyLuaStrs, 0, sizeof(s_tblKeyLuaStrs));
+    }
+    s_tblKeyLuaRootsRef = LUA_NOREF;
+    s_tblKeyDomainId = 0;
+#endif
+}
 
 static bool LuaIl2CppAppDomain_TableTryGetIntByStringInternal(int32_t tableRef, Il2CppString* key, int32_t* value)
 {
@@ -911,6 +937,20 @@ static bool LuaIl2CppAppDomain_TableTryGetLongByStringInternal(int32_t tableRef,
             return true;
         }
     }
+#if ZLUA_USE_LUAJIT || (ZLUA_LUA_API_FAMILY < 503)
+    else if (lua_type(L, -1) == LUA_TUSERDATA)
+    {
+        try
+        {
+            *value = PrimitiveMarshal::PopInt64(L, -1);
+            lua_pop(L, 2);
+            return true;
+        }
+        catch (...)
+        {
+        }
+    }
+#endif
     lua_pop(L, 2);
     *value = 0;
     return false;

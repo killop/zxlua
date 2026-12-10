@@ -91,9 +91,20 @@ static inline Il2CppDelegate* UnwrapWeakRefDelegate(Il2CppObject* weakRefObj)
 {
     if (ZLUA_LIKELY(s_weakRefDirectGetTarget != nullptr && weakRefObj->klass == s_weakRefDirectKlass))
     {
-        typedef Il2CppObject* (*FnGetTarget)(Il2CppObject*, const MethodInfo*);
-        Il2CppObject* target = reinterpret_cast<FnGetTarget>(s_weakRefDirectGetTarget->methodPointer)(weakRefObj, s_weakRefDirectGetTarget);
-        return reinterpret_cast<Il2CppDelegate*>(target);
+        try
+        {
+            typedef Il2CppObject* (*FnGetTarget)(Il2CppObject*, const MethodInfo*);
+            Il2CppObject* target = reinterpret_cast<FnGetTarget>(s_weakRefDirectGetTarget->methodPointer)(weakRefObj, s_weakRefDirectGetTarget);
+            return reinterpret_cast<Il2CppDelegate*>(target);
+        }
+        catch (Il2CppExceptionWrapper&)
+        {
+            return nullptr;
+        }
+        catch (...)
+        {
+            return nullptr;
+        }
     }
 
     const MethodInfo* getTarget = MetadataUtil::GetWeakReferenceGetTarget();
@@ -109,9 +120,20 @@ static inline Il2CppDelegate* UnwrapWeakRefDelegate(Il2CppObject* weakRefObj)
         {
             s_weakRefDirectKlass = weakRefObj->klass;
             s_weakRefDirectGetTarget = resolved;
-            typedef Il2CppObject* (*FnGetTarget)(Il2CppObject*, const MethodInfo*);
-            Il2CppObject* target = reinterpret_cast<FnGetTarget>(resolved->methodPointer)(weakRefObj, resolved);
-            return reinterpret_cast<Il2CppDelegate*>(target);
+            try
+            {
+                typedef Il2CppObject* (*FnGetTarget)(Il2CppObject*, const MethodInfo*);
+                Il2CppObject* target = reinterpret_cast<FnGetTarget>(resolved->methodPointer)(weakRefObj, resolved);
+                return reinterpret_cast<Il2CppDelegate*>(target);
+            }
+            catch (Il2CppExceptionWrapper&)
+            {
+                return nullptr;
+            }
+            catch (...)
+            {
+                return nullptr;
+            }
         }
     }
 

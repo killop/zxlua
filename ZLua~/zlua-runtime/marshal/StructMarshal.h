@@ -69,6 +69,7 @@ class StructMarshal
 
 #if defined(ZLUA_VM) && ZLUA_VM_INLINE_VEC
     static void ShutdownState();
+    static int TryGetCachedInlineVecTag(Il2CppClass* klass);
     static int TryGetOrRegisterInlineVecTag(lua_State* L, Il2CppClass* klass, int metatableRefIndex = LUA_NOREF);
     static ByValUserDataHeader* MaterializeInlineVecIfNeeded(lua_State* L, int index);
 #endif

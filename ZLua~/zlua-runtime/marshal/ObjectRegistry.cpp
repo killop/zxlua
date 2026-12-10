@@ -450,6 +450,10 @@ int ObjectRegistry::OnReleaseObjectUserData(lua_State* L)
     ud->slotIndex = kInvalidSlotIndex;
     ud->obj = nullptr;
     RemoveFromObjectCache(L, obj, viewKlass, ud);
+#if defined(ZLUA_VM) && ZLUA_FAST_METATABLE
+    if (L != nullptr)
+        zlua_ic_invalidate_all(L);
+#endif
     return 0;
 }
 } // namespace zlua
