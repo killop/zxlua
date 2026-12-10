@@ -36,6 +36,10 @@ namespace ZLua.Emit
     {
         private static readonly Dictionary<MethodInfo, Func<IntPtr, int, object[], object>> s_blittableInvokers =
             new Dictionary<MethodInfo, Func<IntPtr, int, object[], object>>();
+        private static readonly Dictionary<FieldInfo, Func<IntPtr, object>> s_blittableFieldGetters =
+            new Dictionary<FieldInfo, Func<IntPtr, object>>();
+        private static readonly Dictionary<FieldInfo, Action<IntPtr, object>> s_blittableFieldSetters =
+            new Dictionary<FieldInfo, Action<IntPtr, object>>();
 
         private static readonly MethodInfo AsRefOpen =
             typeof(StructMarshal).GetMethod(
@@ -62,20 +66,18 @@ namespace ZLua.Emit
                 return field.GetValue(StructMarshal.GetCompanionBoxed(L, index, structType));
             }
 
-            unsafe
+            IntPtr data = StructMarshal.GetDataPointer(L, index, structType);
+            Func<IntPtr, object> getter;
+            lock (s_blittableFieldGetters)
             {
-                IntPtr data = StructMarshal.GetDataPointer(L, index, structType);
-                IntPtr fieldPtr = (IntPtr)((byte*)data + UnsafeUtility.GetFieldOffset(field));
-                Type fieldType = field.FieldType;
-                if (fieldType.IsEnum)
+                if (!s_blittableFieldGetters.TryGetValue(field, out getter))
                 {
-                    Type underlying = Enum.GetUnderlyingType(fieldType);
-                    object raw = StructMarshal.ReadBlittablePtrToBoxed(fieldPtr, underlying);
-                    return Enum.ToObject(fieldType, raw);
+                    getter = CreateBlittableFieldGetter(field);
+                    s_blittableFieldGetters[field] = getter;
                 }
-
-                return StructMarshal.ReadBlittablePtrToBoxed(fieldPtr, fieldType);
             }
+
+            return getter(data);
         }
 
         internal static void SetField(IntPtr L, int index, Type structType, FieldInfo field, object value)
@@ -86,30 +88,75 @@ namespace ZLua.Emit
                 return;
             }
 
-            unsafe
+            IntPtr data = StructMarshal.GetDataPointer(L, index, structType);
+            Type fieldType = field.FieldType;
+            if (value == null)
             {
-                IntPtr data = StructMarshal.GetDataPointer(L, index, structType);
-                IntPtr fieldPtr = (IntPtr)((byte*)data + UnsafeUtility.GetFieldOffset(field));
-                Type fieldType = field.FieldType;
-                if (value == null)
-                {
-                    value = Activator.CreateInstance(fieldType);
-                }
-                else if (fieldType.IsEnum)
-                {
-                    value = Enum.ToObject(fieldType, value);
-                    Type underlying = Enum.GetUnderlyingType(fieldType);
-                    value = Convert.ChangeType(value, underlying);
-                    StructMarshal.WriteBoxedToBlittablePtr(value, fieldPtr, underlying);
-                    return;
-                }
-                else if (value.GetType() != fieldType)
-                {
-                    value = Convert.ChangeType(value, fieldType);
-                }
-
-                StructMarshal.WriteBoxedToBlittablePtr(value, fieldPtr, fieldType);
+                value = Activator.CreateInstance(fieldType);
             }
+            else if (fieldType.IsEnum)
+            {
+                value = Enum.ToObject(fieldType, value);
+            }
+            else if (value.GetType() != fieldType)
+            {
+                value = Convert.ChangeType(value, fieldType, System.Globalization.CultureInfo.InvariantCulture);
+            }
+
+            Action<IntPtr, object> setter;
+            lock (s_blittableFieldSetters)
+            {
+                if (!s_blittableFieldSetters.TryGetValue(field, out setter))
+                {
+                    setter = CreateBlittableFieldSetter(field);
+                    s_blittableFieldSetters[field] = setter;
+                }
+            }
+
+            setter(data, value);
+        }
+
+        private static Func<IntPtr, object> CreateBlittableFieldGetter(FieldInfo field)
+        {
+            var dm = new DynamicMethod(
+                $"zlua_byval_get_{field.DeclaringType?.Name}_{field.Name}",
+                typeof(object),
+                new[] { typeof(IntPtr) },
+                typeof(ByValInstanceOps).Module,
+                skipVisibility: true);
+            ILGenerator il = dm.GetILGenerator();
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Ldfld, field);
+            if (field.FieldType.IsValueType)
+            {
+                il.Emit(OpCodes.Box, field.FieldType);
+            }
+            il.Emit(OpCodes.Ret);
+            return (Func<IntPtr, object>)dm.CreateDelegate(typeof(Func<IntPtr, object>));
+        }
+
+        private static Action<IntPtr, object> CreateBlittableFieldSetter(FieldInfo field)
+        {
+            var dm = new DynamicMethod(
+                $"zlua_byval_set_{field.DeclaringType?.Name}_{field.Name}",
+                typeof(void),
+                new[] { typeof(IntPtr), typeof(object) },
+                typeof(ByValInstanceOps).Module,
+                skipVisibility: true);
+            ILGenerator il = dm.GetILGenerator();
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Ldarg_1);
+            if (field.FieldType.IsValueType)
+            {
+                il.Emit(OpCodes.Unbox_Any, field.FieldType);
+            }
+            else
+            {
+                il.Emit(OpCodes.Castclass, field.FieldType);
+            }
+            il.Emit(OpCodes.Stfld, field);
+            il.Emit(OpCodes.Ret);
+            return (Action<IntPtr, object>)dm.CreateDelegate(typeof(Action<IntPtr, object>));
         }
 
         internal static object InvokeInstance(IntPtr L, int index, Type structType, MethodInfo method, object[] args)

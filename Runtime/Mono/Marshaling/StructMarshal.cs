@@ -38,6 +38,8 @@ namespace ZLua.Marshaling
             new Dictionary<Type, Action<object, IntPtr>>();
         private static readonly Dictionary<Type, Func<IntPtr, object>> s_readPtrCache =
             new Dictionary<Type, Func<IntPtr, object>>();
+        private static readonly Dictionary<Type, int> s_sizeCache =
+            new Dictionary<Type, int>();
 
         internal static bool IsStructType(Type type)
         {
@@ -422,7 +424,32 @@ namespace ZLua.Marshaling
                 return 0;
             }
 
-            return UnsafeUtility.SizeOf(structType);
+            return GetValueTypeSize(structType);
+        }
+
+        internal static int GetValueTypeSize(Type valueType)
+        {
+            lock (s_sizeCache)
+            {
+                if (s_sizeCache.TryGetValue(valueType, out int cached))
+                {
+                    return cached;
+                }
+
+                // IL sizeof works for ALL CLR value types including generic & AutoLayout structs.
+                var dm = new DynamicMethod(
+                    $"zlua_sizeof_{valueType.Name}",
+                    typeof(int),
+                    Type.EmptyTypes,
+                    typeof(StructMarshal).Module,
+                    skipVisibility: true);
+                ILGenerator il = dm.GetILGenerator();
+                il.Emit(OpCodes.Sizeof, valueType);
+                il.Emit(OpCodes.Ret);
+                int size = ((Func<int>)dm.CreateDelegate(typeof(Func<int>)))();
+                s_sizeCache[valueType] = size;
+                return size;
+            }
         }
 
         private static object CopyValue(object value, Type structType)
