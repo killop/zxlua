@@ -26,6 +26,8 @@
 #include <vector>
 
 #include "StructMarshal.h"
+#include "ObjectRegistry.h"
+#include "PrimitiveMarshal.h"
 #include "StructRegistry.h"
 #include "TypedMarshal.h"
 
@@ -49,31 +51,65 @@ namespace zlua
 #if defined(ZLUA_VM) && ZLUA_VM_INLINE_VEC
 static std::unordered_map<Il2CppClass*, int> s_inlineVecTags;
 
-// Strict allowlist of pure standard math vector types whose component-wise
-// +, -, unary -, and (float, float[, float]) constructors are guaranteed side-effect free.
-// Never speculatively invoke arbitrary user struct constructors/operators.
+struct CanonicalInlineVecClasses
+{
+    Il2CppClass* unityVec2 = nullptr;
+    Il2CppClass* unityVec3 = nullptr;
+    Il2CppClass* sysNumVec2 = nullptr;
+    Il2CppClass* sysNumVec3 = nullptr;
+    Il2CppClass* unityMathFloat2 = nullptr;
+    Il2CppClass* unityMathFloat3 = nullptr;
+};
+static CanonicalInlineVecClasses s_canonicalVecClasses;
+
+static Il2CppClass* ResolveFromCanonicalAssemblies(Il2CppClass*& slot, const char* ns, const char* name, const char* const* assemblies, size_t count)
+{
+    if (slot != nullptr)
+        return slot;
+    for (size_t i = 0; i < count; ++i)
+    {
+        const Il2CppAssembly* asmRef = MetadataUtil::ResolveAssembly(assemblies[i]);
+        if (asmRef == nullptr || asmRef->image == nullptr)
+            continue;
+        Il2CppClass* found = il2cpp::vm::Class::FromName(asmRef->image, ns, name);
+        if (found != nullptr)
+        {
+            slot = found;
+            return found;
+        }
+    }
+    return nullptr;
+}
+
+// Strict identity allowlist of pure standard math vector types resolved from their
+// canonical assemblies, whose component-wise +, -, unary -, and (float, float[, float])
+// constructors are guaranteed side-effect free. Never inline same-named types from other assemblies.
 static bool IsAllowedInlineVecClass(const Il2CppClass* klass, int dims)
 {
     if (klass == nullptr || klass->namespaze == nullptr || klass->name == nullptr)
         return false;
+    static const char* const kUnityEngineAsms[] = { "UnityEngine.CoreModule", "UnityEngine" };
+    static const char* const kSysNumericsAsms[] = { "System.Numerics.Vectors", "System.Numerics", "mscorlib", "System.Private.CoreLib", "netstandard" };
+    static const char* const kUnityMathAsms[] = { "Unity.Mathematics" };
+
     if (dims == 3)
     {
         if (std::strcmp(klass->namespaze, "UnityEngine") == 0 && std::strcmp(klass->name, "Vector3") == 0)
-            return true;
+            return klass == ResolveFromCanonicalAssemblies(s_canonicalVecClasses.unityVec3, "UnityEngine", "Vector3", kUnityEngineAsms, 2);
         if (std::strcmp(klass->namespaze, "System.Numerics") == 0 && std::strcmp(klass->name, "Vector3") == 0)
-            return true;
+            return klass == ResolveFromCanonicalAssemblies(s_canonicalVecClasses.sysNumVec3, "System.Numerics", "Vector3", kSysNumericsAsms, 5);
         if (std::strcmp(klass->namespaze, "Unity.Mathematics") == 0 && std::strcmp(klass->name, "float3") == 0)
-            return true;
+            return klass == ResolveFromCanonicalAssemblies(s_canonicalVecClasses.unityMathFloat3, "Unity.Mathematics", "float3", kUnityMathAsms, 1);
         return false;
     }
     if (dims == 2)
     {
         if (std::strcmp(klass->namespaze, "UnityEngine") == 0 && std::strcmp(klass->name, "Vector2") == 0)
-            return true;
+            return klass == ResolveFromCanonicalAssemblies(s_canonicalVecClasses.unityVec2, "UnityEngine", "Vector2", kUnityEngineAsms, 2);
         if (std::strcmp(klass->namespaze, "System.Numerics") == 0 && std::strcmp(klass->name, "Vector2") == 0)
-            return true;
+            return klass == ResolveFromCanonicalAssemblies(s_canonicalVecClasses.sysNumVec2, "System.Numerics", "Vector2", kSysNumericsAsms, 5);
         if (std::strcmp(klass->namespaze, "Unity.Mathematics") == 0 && std::strcmp(klass->name, "float2") == 0)
-            return true;
+            return klass == ResolveFromCanonicalAssemblies(s_canonicalVecClasses.unityMathFloat2, "Unity.Mathematics", "float2", kUnityMathAsms, 1);
         return false;
     }
     return false;
@@ -130,6 +166,7 @@ static unsigned int InspectInlineVecFlags(Il2CppClass* klass, int dims)
 void StructMarshal::ShutdownState()
 {
     s_inlineVecTags.clear();
+    s_canonicalVecClasses = {};
 }
 
 int StructMarshal::TryGetCachedInlineVecTag(Il2CppClass* klass)
@@ -282,6 +319,11 @@ static ByValUserDataHeader* CreateByValUserDataHeader(lua_State* L, Il2CppClass*
 
 void StructMarshal::PushValue(lua_State* L, void* dataAddr, Il2CppClass* klass, int metatableRefIndex)
 {
+    if (ZLUA_UNLIKELY(MetadataUtil::IsSystemDecimalClass(klass)))
+    {
+        PrimitiveMarshal::PushDecimal(L, dataAddr);
+        return;
+    }
 #if defined(ZLUA_VM) && ZLUA_VM_INLINE_VEC
     if (ZLUA_LIKELY(!klass->has_references))
     {
@@ -373,7 +415,8 @@ void StructMarshal::PopFromLuaTable(lua_State* L, int index, Il2CppClass* klass,
         lua_pop(L, 1);
     }
 
-    std::vector<uint8_t> propScratch;
+    uint64_t stackBuf[16];
+    std::vector<uint8_t> podScratch;
     void* propIter = nullptr;
     while (const PropertyInfo* prop = il2cpp::vm::Class::GetProperties(klass, &propIter))
     {
@@ -388,13 +431,38 @@ void StructMarshal::PopFromLuaTable(lua_State* L, int index, Il2CppClass* klass,
             const Il2CppType* valType = prop->set->parameters[0];
             const int32_t valSize = MetadataUtil::GetValueSize(valType);
             const size_t allocSize = valSize > 0 ? static_cast<size_t>(valSize) : sizeof(void*);
-            propScratch.assign(allocSize, 0);
-            void* valStorage = propScratch.data();
-            TypedMarshal::PopByType(L, -1, valStorage, valType);
-            void* argPtr = MetadataUtil::IsReferenceType(valType) ? *(void**)valStorage : valStorage;
+            Il2CppObject* gcTemp = nullptr;
+            void* valStorage = nullptr;
+            bool needsWriteBarrier = false;
+            if (allocSize <= sizeof(stackBuf))
+            {
+                std::memset(stackBuf, 0, allocSize);
+                valStorage = stackBuf;
+            }
+            else
+            {
+                Il2CppClass* valKlass = il2cpp::vm::Class::FromIl2CppType(valType);
+                if (valKlass != nullptr && MetadataUtil::IsValueTypeClass(valKlass) && valKlass->has_references)
+                {
+                    // Keep managed references inside a GC-scanned heap object rather than native ::operator new memory.
+                    gcTemp = il2cpp::vm::Object::New(valKlass);
+                    valStorage = ZLuaObjectUnbox(gcTemp);
+                    needsWriteBarrier = true;
+                }
+                else
+                {
+                    podScratch.assign(allocSize, 0);
+                    valStorage = podScratch.data();
+                }
+            }
+            TypedMarshal::PopByType(L, -1, valStorage, valType, needsWriteBarrier);
+            void* argPtr = (MetadataUtil::IsReferenceType(valType) || MetadataUtil::IsPointerType(valType))
+                               ? *reinterpret_cast<void**>(valStorage)
+                               : valStorage;
             void* params[1] = { argPtr };
             Il2CppException* exc = nullptr;
             il2cpp::vm::Runtime::Invoke(prop->set, outDataAddr, params, &exc);
+            (void)gcTemp;
             if (exc != nullptr)
                 LuaException::Throw(exc);
         }
@@ -411,7 +479,8 @@ void StructMarshal::PopulateObjectFromLuaTable(lua_State* L, int index, Il2CppOb
     const int absIdx = lua_absindex(L, index);
     std::unordered_set<std::string> visitedFields;
     std::unordered_set<std::string> visitedProps;
-    std::vector<uint8_t> propScratch;
+    uint64_t stackBuf[16];
+    std::vector<uint8_t> podScratch;
     for (Il2CppClass* walk = obj->klass; walk != nullptr && walk != il2cpp_defaults.object_class; walk = walk->parent)
     {
         MetadataUtil::EnsureFields(walk);
@@ -453,14 +522,38 @@ void StructMarshal::PopulateObjectFromLuaTable(lua_State* L, int index, Il2CppOb
                 const Il2CppType* valType = prop->set->parameters[0];
                 const int32_t valSize = MetadataUtil::GetValueSize(valType);
                 const size_t allocSize = valSize > 0 ? static_cast<size_t>(valSize) : sizeof(void*);
-                propScratch.assign(allocSize, 0);
-                void* valStorage = propScratch.data();
-                TypedMarshal::PopByType(L, -1, valStorage, valType);
-                void* argPtr = MetadataUtil::IsReferenceType(valType) ? *(void**)valStorage : valStorage;
+                Il2CppObject* gcTemp = nullptr;
+                void* valStorage = nullptr;
+                bool needsWriteBarrier = false;
+                if (allocSize <= sizeof(stackBuf))
+                {
+                    std::memset(stackBuf, 0, allocSize);
+                    valStorage = stackBuf;
+                }
+                else
+                {
+                    Il2CppClass* valKlass = il2cpp::vm::Class::FromIl2CppType(valType);
+                    if (valKlass != nullptr && MetadataUtil::IsValueTypeClass(valKlass) && valKlass->has_references)
+                    {
+                        gcTemp = il2cpp::vm::Object::New(valKlass);
+                        valStorage = ZLuaObjectUnbox(gcTemp);
+                        needsWriteBarrier = true;
+                    }
+                    else
+                    {
+                        podScratch.assign(allocSize, 0);
+                        valStorage = podScratch.data();
+                    }
+                }
+                TypedMarshal::PopByType(L, -1, valStorage, valType, needsWriteBarrier);
+                void* argPtr = (MetadataUtil::IsReferenceType(valType) || MetadataUtil::IsPointerType(valType))
+                                   ? *reinterpret_cast<void**>(valStorage)
+                                   : valStorage;
                 void* params[1] = { argPtr };
                 const MethodInfo* setter = il2cpp::vm::Object::GetVirtualMethod(obj, prop->set);
                 Il2CppException* exc = nullptr;
                 il2cpp::vm::Runtime::Invoke(setter, obj, params, &exc);
+                (void)gcTemp;
                 if (exc != nullptr)
                     LuaException::Throw(exc);
             }
@@ -472,6 +565,11 @@ void StructMarshal::PopulateObjectFromLuaTable(lua_State* L, int index, Il2CppOb
 void StructMarshal::PopValue(lua_State* L, int index, Il2CppClass* klass, void* outDataAddr, bool needsWriteBarrierOnWriteReference)
 {
     IL2CPP_ASSERT(!klass->enumtype && !klass->nullabletype);
+    if (ZLUA_UNLIKELY(MetadataUtil::IsSystemDecimalClass(klass)))
+    {
+        PrimitiveMarshal::PopDecimal(L, index, outDataAddr);
+        return;
+    }
 #if defined(ZLUA_VM) && ZLUA_VM_INLINE_VEC
     {
         float f[3];
@@ -507,6 +605,20 @@ void StructMarshal::PopValue(lua_State* L, int index, Il2CppClass* klass, void* 
         return;
     }
 
+    if (ZLuaObjectUserData* objUd = ObjectRegistry::TryGetUserData(L, index))
+    {
+        if (objUd->obj != nullptr && objUd->obj->klass == klass)
+        {
+            const size_t payloadSize = MetadataUtil::GetInstanceSizeWithoutHeader(klass);
+            std::memcpy(outDataAddr, ZLuaObjectUnbox(objUd->obj), payloadSize);
+            if (ZLUA_UNLIKELY(klass->has_references && needsWriteBarrierOnWriteReference))
+            {
+                il2cpp::gc::GarbageCollector::SetWriteBarrier((void**)outDataAddr, payloadSize);
+            }
+            return;
+        }
+    }
+
     if (lua_istable(L, index))
     {
         PopFromLuaTable(L, index, klass, outDataAddr, needsWriteBarrierOnWriteReference);
@@ -514,6 +626,35 @@ void StructMarshal::PopValue(lua_State* L, int index, Il2CppClass* klass, void* 
     }
 
     LuaException::ThrowFormat("zlua argument mismatch: cannot convert non-by-val userdata to struct: %s.%s", klass->namespaze, klass->name);
+}
+
+bool StructMarshal::TryWriteBackByVal(lua_State* L, int index, Il2CppClass* klass, const void* dataAddr)
+{
+    if (klass == nullptr || dataAddr == nullptr)
+        return false;
+    ByValUserDataHeader* header = GetByValHeader(L, index);
+    if (header != nullptr && header->klass == klass)
+    {
+        const size_t payloadSize = static_cast<size_t>(MetadataUtil::GetInstanceSizeWithoutHeader(klass));
+        void* dst = header->Payload();
+        std::memcpy(dst, dataAddr, payloadSize);
+        if (klass->has_references)
+            il2cpp::gc::GarbageCollector::SetWriteBarrier(reinterpret_cast<void**>(dst), payloadSize);
+        return true;
+    }
+    if (ZLuaObjectUserData* objUd = ObjectRegistry::TryGetUserData(L, index))
+    {
+        if (objUd->obj != nullptr && objUd->obj->klass == klass)
+        {
+            const size_t payloadSize = static_cast<size_t>(MetadataUtil::GetInstanceSizeWithoutHeader(klass));
+            void* dst = ZLuaObjectUnbox(objUd->obj);
+            std::memcpy(dst, dataAddr, payloadSize);
+            if (klass->has_references)
+                il2cpp::gc::GarbageCollector::SetWriteBarrier(reinterpret_cast<void**>(dst), payloadSize);
+            return true;
+        }
+    }
+    return false;
 }
 
 void StructMarshal::PushNullableValue(lua_State* L, void* dataAddr, Il2CppClass* klass, int metatableRefIndex)

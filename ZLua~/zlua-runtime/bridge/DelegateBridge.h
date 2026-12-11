@@ -24,6 +24,7 @@
 
 namespace zlua
 {
+struct MarshalMetaInfo;
 struct MethodMarshalCtx;
 
 class DelegateBridge
@@ -34,5 +35,7 @@ public:
     static const MethodMarshalCtx* GetOrCreateMethodMarshalCtx(lua_State* L, const MethodInfo* method);
     /// Cached Invoke MethodMarshalCtx keyed by delegate klass (avoids GetDelegateInvoke per __call).
     static const MethodMarshalCtx* GetOrCreateInvokeMarshalCtx(lua_State* L, Il2CppClass* delegateClass);
+    static void PopDelegateReturn(lua_State* L, int slot, void* outAddr, const MarshalMetaInfo* retMeta, bool nilIsDefault);
+    static void PopDelegateByRefOut(lua_State* L, int slot, void* outAddr, const MarshalMetaInfo* paramMeta);
 };
 } // namespace zlua

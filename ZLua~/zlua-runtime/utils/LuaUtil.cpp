@@ -19,6 +19,7 @@
 // SOFTWARE.
 
 #include <cmath>
+#include <limits>
 #include <string>
 
 #include "LuaUtil.h"
@@ -52,15 +53,20 @@ bool LuaUtil::IsStrictLuaInteger(lua_State* L, int index, lua_Integer& value)
         value = lua_tointeger(L, index);
         return true;
     }
-    if (!lua_isnumber(L, index))
+    if (lua_type(L, index) != LUA_TNUMBER)
         return false;
 
     const lua_Number number = lua_tonumber(L, index);
+    if (!std::isfinite(number))
+        return false;
     lua_Number intPart = 0.0;
     if (std::modf(number, &intPart) != 0.0)
         return false;
+    const double minInt = static_cast<double>(std::numeric_limits<lua_Integer>::min());
+    if (intPart < minInt || intPart >= -minInt)
+        return false;
 
-    value = (lua_Integer)intPart;
+    value = static_cast<lua_Integer>(intPart);
     return true;
 }
 

@@ -32,11 +32,14 @@
 
 #include "../generated/DelegateBridgeStub.h"
 
+#include "gc/GarbageCollector.h"
+#include "gc/WriteBarrier.h"
 #include "metadata/Il2CppTypeCompare.h"
 #include "vm/Runtime.h"
 
 #include "vm/Exception.h"
 
+#include <cstring>
 #include <unordered_map>
 
 namespace zlua
@@ -112,5 +115,36 @@ const MethodMarshalCtx* DelegateBridge::GetOrCreateInvokeMarshalCtx(lua_State* L
     const MethodMarshalCtx* ctx = GetOrCreateMethodMarshalCtx(L, invokeMethod);
     s_delegateKlassToInvokeCtx.insert({delegateClass, ctx});
     return ctx;
+}
+
+void DelegateBridge::PopDelegateReturn(lua_State* L, int slot, void* outAddr, const MarshalMetaInfo* retMeta, bool nilIsDefault)
+{
+    IL2CPP_ASSERT(outAddr != nullptr && retMeta != nullptr);
+    if (ZLUA_UNLIKELY(nilIsDefault && retMeta->stackSlots <= 1 && lua_isnoneornil(L, slot)))
+    {
+        std::memset(outAddr, 0, static_cast<size_t>(retMeta->size));
+        return;
+    }
+    retMeta->lua2csWriter(L, slot, outAddr, false, retMeta);
+}
+
+void DelegateBridge::PopDelegateByRefOut(lua_State* L, int slot, void* outAddr, const MarshalMetaInfo* paramMeta)
+{
+    IL2CPP_ASSERT(outAddr != nullptr && paramMeta != nullptr);
+    if (paramMeta->stackSlots <= 1 && lua_isnoneornil(L, slot))
+    {
+        if (paramMeta->typeKlass != nullptr && MetadataUtil::IsReferenceType(&paramMeta->typeKlass->byval_arg))
+        {
+            il2cpp::gc::WriteBarrier::GenericStoreNull(reinterpret_cast<Il2CppObject**>(outAddr));
+        }
+        else
+        {
+            std::memset(outAddr, 0, static_cast<size_t>(paramMeta->size));
+            if (paramMeta->needsWriteBarrier)
+                il2cpp::gc::GarbageCollector::SetWriteBarrier(reinterpret_cast<void**>(outAddr), static_cast<size_t>(paramMeta->size));
+        }
+        return;
+    }
+    paramMeta->lua2csWriter(L, slot, outAddr, paramMeta->needsWriteBarrier, paramMeta);
 }
 } // namespace zlua

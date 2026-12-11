@@ -22,13 +22,17 @@
 
 #include "ObjectMarshal.h"
 #include "ObjectRegistry.h"
+#include "StructMarshal.h"
 #include "../utils/LuaException.h"
 #include "../utils/MetadataUtil.h"
 
+#include "vm/Class.h"
 #include "vm/Object.h"
+#include "vm/Runtime.h"
 
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 
 namespace zlua
 {
@@ -49,7 +53,7 @@ static bool TryReadBoxedNumeric(Il2CppObject* obj, int64_t* outI64, uint64_t* ou
 {
     if (obj == nullptr || obj->klass == nullptr)
         return false;
-    void* data = il2cpp::vm::Object::Unbox(obj);
+    void* data = ZLuaObjectUnbox(obj);
     *outIsU64 = false;
     *outIsF64 = false;
     switch (obj->klass->byval_arg.type)
@@ -65,6 +69,22 @@ static bool TryReadBoxedNumeric(Il2CppObject* obj, int64_t* outI64, uint64_t* ou
     case IL2CPP_TYPE_U8: *outU64 = *static_cast<uint64_t*>(data); *outIsU64 = true; return true;
     case IL2CPP_TYPE_R4: *outF64 = *static_cast<float*>(data); *outIsF64 = true; return true;
     case IL2CPP_TYPE_R8: *outF64 = *static_cast<double*>(data); *outIsF64 = true; return true;
+    case IL2CPP_TYPE_VALUETYPE:
+        if (MetadataUtil::IsSystemDecimalClass(obj->klass))
+        {
+            const MethodInfo* toDouble = MetadataUtil::GetDecimalToDouble();
+            if (toDouble != nullptr)
+            {
+                ZLuaEnsureInvokable(toDouble);
+                void* params[1] = { data };
+                double dv = 0.0;
+                toDouble->invoker_method(toDouble->methodPointer, toDouble, nullptr, params, &dv);
+                *outF64 = dv;
+                *outIsF64 = true;
+                return true;
+            }
+        }
+        return false;
     default: return false;
     }
 }
@@ -99,7 +119,7 @@ IL2CPP_NO_INLINE bool PrimitiveMarshal::PopBoolSlow(lua_State* L, int idx)
 {
     Il2CppObject* obj = TryGetUnwrappedUserDataObject(L, idx);
     if (obj != nullptr && obj->klass == il2cpp_defaults.boolean_class)
-        return *static_cast<uint8_t*>(il2cpp::vm::Object::Unbox(obj)) != 0;
+        return *static_cast<uint8_t*>(ZLuaObjectUnbox(obj)) != 0;
     ThrowTypeMismatch(idx, "boolean");
 }
 
@@ -201,5 +221,74 @@ void* PrimitiveMarshal::PopPointer(lua_State* L, int idx)
     }
     LuaException::ThrowFormat("zlua argument mismatch: expected lightuserdata or nil for pointer at index %d", idx);
     return nullptr;
+}
+
+void PrimitiveMarshal::PushDecimal(lua_State* L, const void* decAddr)
+{
+    const MethodInfo* toDouble = MetadataUtil::GetDecimalToDouble();
+    if (ZLUA_UNLIKELY(toDouble == nullptr))
+        LuaException::Throw("zlua: System.Decimal.ToDouble metadata not available");
+    ZLuaEnsureInvokable(toDouble);
+    void* params[1] = { const_cast<void*>(decAddr) };
+    double dv = 0.0;
+    toDouble->invoker_method(toDouble->methodPointer, toDouble, nullptr, params, &dv);
+    lua_pushnumber(L, static_cast<lua_Number>(dv));
+}
+
+static void ConstructDecimalFromDouble(int idx, double value, void* outDecAddr)
+{
+    if (!std::isfinite(value))
+        PrimitiveMarshal::ThrowNumberOutOfRange(idx, value, "System.Decimal");
+    Il2CppClass* decKlass = MetadataUtil::GetDecimalClass();
+    const MethodInfo* ctor = MetadataUtil::GetDecimalCtorDouble();
+    if (ZLUA_UNLIKELY(decKlass == nullptr || ctor == nullptr))
+        LuaException::Throw("zlua: System.Decimal(double) constructor metadata not available");
+    std::memset(outDecAddr, 0, static_cast<size_t>(MetadataUtil::GetInstanceSizeWithoutHeader(decKlass)));
+    void* params[1] = { &value };
+    Il2CppException* exc = nullptr;
+    il2cpp::vm::Runtime::Invoke(ctor, outDecAddr, params, &exc);
+    if (exc != nullptr)
+        LuaException::Throw(exc);
+}
+
+void PrimitiveMarshal::PopDecimal(lua_State* L, int idx, void* outDecAddr)
+{
+    const int luaType = lua_type(L, idx);
+    if (ZLUA_LIKELY(luaType == LUA_TNUMBER))
+    {
+        ConstructDecimalFromDouble(idx, static_cast<double>(lua_tonumber(L, idx)), outDecAddr);
+        return;
+    }
+
+    Il2CppClass* decKlass = MetadataUtil::GetDecimalClass();
+    if (luaType == LUA_TUSERDATA && decKlass != nullptr)
+    {
+        const size_t decSize = static_cast<size_t>(MetadataUtil::GetInstanceSizeWithoutHeader(decKlass));
+        ByValUserDataHeader* byVal = StructMarshal::GetByValHeader(L, idx);
+        if (byVal != nullptr && byVal->klass == decKlass)
+        {
+            std::memcpy(outDecAddr, byVal->Payload(), decSize);
+            return;
+        }
+        Il2CppObject* obj = TryGetUnwrappedUserDataObject(L, idx);
+        if (obj != nullptr && obj->klass == decKlass)
+        {
+            std::memcpy(outDecAddr, ZLuaObjectUnbox(obj), decSize);
+            return;
+        }
+        int64_t i64 = 0;
+        uint64_t u64 = 0;
+        double f64 = 0.0;
+        bool isU64 = false;
+        bool isF64 = false;
+        if (TryReadBoxedNumeric(obj, &i64, &u64, &f64, &isU64, &isF64))
+        {
+            double dv = isF64 ? f64 : (isU64 ? static_cast<double>(u64) : static_cast<double>(i64));
+            ConstructDecimalFromDouble(idx, dv, outDecAddr);
+            return;
+        }
+    }
+
+    ThrowTypeMismatch(idx, "System.Decimal");
 }
 } // namespace zlua

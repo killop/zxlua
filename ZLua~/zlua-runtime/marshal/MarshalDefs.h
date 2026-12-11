@@ -178,6 +178,13 @@ struct MethodMarshalCtx
     int32_t minLuaArity;               // Precomputed minimum Lua argument count (avoids defaults/params check on hot path)
     /* CLR param index of params T[], or -1. Bind-time only; hot path never re-queries attributes. */
     int32_t paramsParamIndex;
+    /* Number of CLR `out` parameters (excluding extension `this`), for trailing xLua out placeholders. */
+    uint8_t outParamCount;
+    /* Bind-time precomputed byref layout (eliminates per-call custom-attribute metadata lookups). */
+    uint64_t outParamMask;        // bit i set iff param i (i < 64) is C# `out`
+    uint64_t byRefOutParamMask;   // bit i set iff param i (i < 64) pushes back after Invoke (`out` or non-`in` `ref`, excluding ext `this` & explicit OpaqueValue)
+    uint16_t outPushTotalSlots;   // precomputed return + out slot count for pure-`out` fast path (!hasRefParam)
+    bool hasRefParam;             // true iff any parameter is `ref`/`in` (byref && !out)
     bool byVal;
     /* Precomputed: true when method is effectively sealed (non-virtual, method final, klass sealed, or byVal). */
     bool sealed;
@@ -209,7 +216,7 @@ static inline int OutPushSlotCount(const MarshalMetaInfo* paramMeta)
 
 static inline int32_t GetMaxLuaArity(const MethodMarshalCtx* ctx)
 {
-    return HasParamsArray(ctx) ? INT32_MAX : ctx->luaArity;
+    return HasParamsArray(ctx) ? INT32_MAX : (ctx->luaArity + static_cast<int32_t>(ctx->outParamCount));
 }
 
 static inline int32_t GetMinLuaArity(const MethodMarshalCtx* ctx)
@@ -367,6 +374,7 @@ struct LuaMethod : Il2CppObject
     const MethodMarshalCtx* methodMarshalCtx;
     int32_t funcRef;
     int32_t disposed; // Matches managed LuaMethod._disposed (int, Interlocked).
+    uintptr_t flags;  // Matches managed LuaMethod._flags (IntPtr); bit 0 = nil return yields default(T) for value types.
 };
 
 } // namespace zlua

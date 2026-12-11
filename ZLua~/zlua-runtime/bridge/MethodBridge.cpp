@@ -23,6 +23,8 @@
 #include "../generated/MethodBridgeStub.h"
 #include "../marshal/ArrayMarshal.h"
 #include "../marshal/MarshalAsXmlTable.h"
+#include "../marshal/OpaqueValueMarshal.h"
+#include "../marshal/StructMarshal.h"
 #include "../marshal/TypedMarshal.h"
 #include "../utils/CsStringHash.h"
 #include "../utils/MetadataUtil.h"
@@ -112,21 +114,45 @@ static void PushLuaMethodResultSlot(lua_State* L, void* storage, const MarshalMe
     meta->cs2luaWriter(L, storage, meta);
 }
 
+static void PushLuaOutParamSlot(lua_State* L, void* storage, const MarshalMetaInfo* meta)
+{
+    if (ZLUA_UNLIKELY(meta->marshalType == LuaMarshalType::OpaqueValue))
+    {
+        Il2CppType bare = *meta->type;
+        bare.byref = false;
+        TypedMarshal::PushByType(L, storage, &bare);
+        return;
+    }
+    meta->cs2luaWriter(L, storage, meta);
+}
+
 template <bool containsOutParam>
 int MethodBridge::DefaultInvokeLuaMethod(lua_State* L, void* target, int argStart, const MethodInfo* method, const MethodMarshalCtx* ctx)
 {
-    void** params = (void**)alloca(method->parameters_count * sizeof(void*));
+    const uint8_t paramCount = method->parameters_count;
+    void** params = (void**)alloca(paramCount * sizeof(void*));
+    const bool useFastPureOut = containsOutParam && !ctx->hasRefParam && paramCount <= 64;
+    int* refSlots = nullptr;
+    bool* isOpaqueRef = nullptr;
+    if (containsOutParam && !useFastPureOut && paramCount > 0)
+    {
+        refSlots = (int*)alloca(paramCount * sizeof(int));
+        isOpaqueRef = (bool*)alloca(paramCount * sizeof(bool));
+        std::memset(refSlots, 0, paramCount * sizeof(int));
+        std::memset(isOpaqueRef, 0, paramCount * sizeof(bool));
+    }
     const int top = lua_gettop(L);
     int slot = argStart;
 
-    for (uint8_t i = 0; i < method->parameters_count; i++)
+    for (uint8_t i = 0; i < paramCount; i++)
     {
         const MarshalMetaInfo* paramMeta = ctx->paramsMeta[i];
 
-        if (containsOutParam)
+        if (containsOutParam && paramMeta->type->byref)
         {
+            const bool isOut = (i < 64) ? ((ctx->outParamMask & (1ULL << i)) != 0) : MetadataUtil::IsOutParameter(method, i);
             // out A: no Lua slot; alloca default(A), pass address (spec 03-BYREF §5).
-            if (MetadataUtil::IsOutParameter(method, i))
+            if (isOut)
             {
                 IL2CPP_ASSERT(paramMeta->stackSlots == 0);
                 IL2CPP_ASSERT(!paramMeta->passByValue);
@@ -135,6 +161,39 @@ int MethodBridge::DefaultInvokeLuaMethod(lua_State* L, void* target, int argStar
                 params[i] = outStorage;
                 continue;
             }
+
+            // ref / in A:
+            // Preserve explicit OpaqueValue handles (lightuserdata), otherwise pop element value
+            // into element storage and return updated `ref` values after Invoke.
+            const int available = top >= slot ? top - slot + 1 : 0;
+            if (paramMeta->marshalType == LuaMarshalType::OpaqueValue ||
+                (available >= 1 && lua_type(L, slot) == LUA_TLIGHTUSERDATA &&
+                 (paramMeta->typeKlass == nullptr || !MetadataUtil::IsPointerType(&paramMeta->typeKlass->byval_arg))))
+            {
+                void* opaqueAddr = nullptr;
+                OpaqueValueMarshal::Pop(L, slot, &opaqueAddr, paramMeta->type);
+                params[i] = opaqueAddr;
+                isOpaqueRef[i] = true;
+                slot += 1;
+                continue;
+            }
+
+            void* refStorage = alloca(static_cast<size_t>(paramMeta->size));
+            std::memset(refStorage, 0, static_cast<size_t>(paramMeta->size));
+            const int need = paramMeta->stackSlots > 0 ? paramMeta->stackSlots : 1;
+            if (available >= need)
+            {
+                paramMeta->lua2csWriter(L, slot, refStorage, false, paramMeta);
+                refSlots[i] = slot;
+                params[i] = refStorage;
+                slot += need;
+            }
+            else
+            {
+                void* tempStorage = nullptr;
+                FillDefaultParam(ctx, i, &params[i], refStorage, &tempStorage);
+            }
+            continue;
         }
 
         IL2CPP_ASSERT(!paramMeta->passByValue || paramMeta->size == sizeof(void*));
@@ -187,26 +246,96 @@ int MethodBridge::DefaultInvokeLuaMethod(lua_State* L, void* target, int argStar
 
     if (containsOutParam)
     {
+        if (ZLUA_LIKELY(useFastPureOut))
+        {
+            const int totalPushSlots = static_cast<int>(ctx->outPushTotalSlots);
+            int pushed = 0;
+            if (ctx->retMeta != nullptr)
+            {
+                void* ret = alloca(ctx->retMeta->size);
+                method->invoker_method(method->methodPointer, method, target, params, ret);
+                if (totalPushSlots > 4 && ZLUA_UNLIKELY(!lua_checkstack(L, totalPushSlots + 2)))
+                    LuaException::Throw("zlua: Lua stack overflow for return/out values");
+                PushLuaMethodResultSlot(L, ret, ctx->retMeta);
+                pushed += ctx->retMeta->stackSlots > 0 ? ctx->retMeta->stackSlots : 1;
+            }
+            else
+            {
+                method->invoker_method(method->methodPointer, method, target, params, nullptr);
+                if (totalPushSlots > 4 && ZLUA_UNLIKELY(!lua_checkstack(L, totalPushSlots + 2)))
+                    LuaException::Throw("zlua: Lua stack overflow for out values");
+            }
+
+            uint64_t mask = ctx->byRefOutParamMask;
+            for (uint8_t i = 0; mask != 0 && i < paramCount; i++, mask >>= 1)
+            {
+                if ((mask & 1ULL) == 0)
+                    continue;
+                const MarshalMetaInfo* paramMeta = ctx->paramsMeta[i];
+                PushLuaOutParamSlot(L, params[i], paramMeta);
+                pushed += OutPushSlotCount(paramMeta);
+            }
+            return pushed;
+        }
+
+        int totalPushSlots = 0;
+        if (ctx->retMeta != nullptr)
+            totalPushSlots += ctx->retMeta->stackSlots > 0 ? ctx->retMeta->stackSlots : 1;
+        for (uint8_t i = 0; i < paramCount; i++)
+        {
+            if (isOpaqueRef[i] || (ctx->isExtension && i == 0))
+                continue;
+            const bool isOutPush = (i < 64) ? ((ctx->byRefOutParamMask & (1ULL << i)) != 0) : MetadataUtil::IsByRefOutputParameter(method, i);
+            if (isOutPush)
+                totalPushSlots += OutPushSlotCount(ctx->paramsMeta[i]);
+        }
+
         int pushed = 0;
         if (ctx->retMeta != nullptr)
         {
             void* ret = alloca(ctx->retMeta->size);
             method->invoker_method(method->methodPointer, method, target, params, ret);
+            if (totalPushSlots > 0 && ZLUA_UNLIKELY(!lua_checkstack(L, totalPushSlots + 2)))
+                LuaException::Throw("zlua: Lua stack overflow for return/out values");
             PushLuaMethodResultSlot(L, ret, ctx->retMeta);
             pushed += ctx->retMeta->stackSlots > 0 ? ctx->retMeta->stackSlots : 1;
         }
         else
         {
             method->invoker_method(method->methodPointer, method, target, params, nullptr);
+            if (totalPushSlots > 0 && ZLUA_UNLIKELY(!lua_checkstack(L, totalPushSlots + 2)))
+                LuaException::Throw("zlua: Lua stack overflow for out values");
         }
 
-        // Push outs in declaration order after return (spec 03-BYREF §5).
-        for (uint8_t i = 0; i < method->parameters_count; i++)
+        // Write back updated ByVal/boxed struct values for `ref` struct arguments.
+        for (uint8_t i = 0; i < paramCount; i++)
         {
-            if (!MetadataUtil::IsOutParameter(method, i))
+            if (refSlots[i] > 0 && !isOpaqueRef[i])
+            {
+                const bool isOutPush = (i < 64) ? ((ctx->byRefOutParamMask & (1ULL << i)) != 0) : MetadataUtil::IsByRefOutputParameter(method, i);
+                if (isOutPush)
+                {
+                    const MarshalMetaInfo* paramMeta = ctx->paramsMeta[i];
+                    if (paramMeta->typeKlass != nullptr && MetadataUtil::IsValueTypeClass(paramMeta->typeKlass) &&
+                        !paramMeta->typeKlass->enumtype && !paramMeta->typeKlass->nullabletype &&
+                        !MetadataUtil::IsSystemDecimalClass(paramMeta->typeKlass))
+                    {
+                        StructMarshal::TryWriteBackByVal(L, refSlots[i], paramMeta->typeKlass, params[i]);
+                    }
+                }
+            }
+        }
+
+        // Push outs and refs (excluding `in` and OpaqueValue) in declaration order after return.
+        for (uint8_t i = 0; i < paramCount; i++)
+        {
+            if (isOpaqueRef[i] || (ctx->isExtension && i == 0))
+                continue;
+            const bool isOutPush = (i < 64) ? ((ctx->byRefOutParamMask & (1ULL << i)) != 0) : MetadataUtil::IsByRefOutputParameter(method, i);
+            if (!isOutPush)
                 continue;
             const MarshalMetaInfo* paramMeta = ctx->paramsMeta[i];
-            PushLuaMethodResultSlot(L, params[i], paramMeta);
+            PushLuaOutParamSlot(L, params[i], paramMeta);
             pushed += OutPushSlotCount(paramMeta);
         }
 
@@ -218,8 +347,11 @@ int MethodBridge::DefaultInvokeLuaMethod(lua_State* L, void* target, int argStar
         {
             void* ret = alloca(ctx->retMeta->size);
             method->invoker_method(method->methodPointer, method, target, params, ret);
+            const int retSlots = ctx->retMeta->stackSlots > 0 ? ctx->retMeta->stackSlots : 1;
+            if (retSlots > 1 && ZLUA_UNLIKELY(!lua_checkstack(L, retSlots + 2)))
+                LuaException::Throw("zlua: Lua stack overflow for return values");
             PushLuaMethodResultSlot(L, ret, ctx->retMeta);
-            return ctx->retMeta->stackSlots > 0 ? ctx->retMeta->stackSlots : 1;
+            return retSlots;
         }
 
         method->invoker_method(method->methodPointer, method, target, params, nullptr);
@@ -234,7 +366,7 @@ FnLua2CsInvoker MethodBridge::SelectDefaultInvoker(const MethodInfo* method)
 {
     for (uint8_t i = 0; i < method->parameters_count; i++)
     {
-        if (MetadataUtil::IsOutParameter(method, i))
+        if (method->parameters[i]->byref)
             return &DefaultInvokeLuaMethod<true>;
     }
     return &DefaultInvokeLuaMethod<false>;
@@ -304,6 +436,19 @@ FnLua2CsInvoker MethodBridge::ResolveMethodInvoker(const MethodInfo* method)
         DoesAnyParameterOrReturnTypeHaveNotDefaultMarshal(method))
     {
         return SelectDefaultInvoker(method);
+    }
+    if (method->return_type != nullptr && method->return_type->type == IL2CPP_TYPE_VALUETYPE &&
+        MetadataUtil::IsSystemDecimalClass(il2cpp::vm::Class::FromIl2CppType(method->return_type, false)))
+    {
+        return SelectDefaultInvoker(method);
+    }
+    for (uint8_t i = 0; i < method->parameters_count; i++)
+    {
+        if (method->parameters[i]->byref)
+            return SelectDefaultInvoker(method);
+        if (method->parameters[i]->type == IL2CPP_TYPE_VALUETYPE &&
+            MetadataUtil::IsSystemDecimalClass(il2cpp::vm::Class::FromIl2CppType(method->parameters[i], false)))
+            return SelectDefaultInvoker(method);
     }
     s_methodNameCache.clear();
     MetadataUtil::CreateStubName(method, s_methodNameCache);

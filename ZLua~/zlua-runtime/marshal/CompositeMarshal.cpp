@@ -134,9 +134,11 @@ void PopOneMember(lua_State* L, int valueIdx, void* structAddress, const Composi
 {
     const MarshalMetaInfo* memberMeta = member.memberMeta;
     void* tempStorage = nullptr;
-    uint64_t inlineBuf[8];
+    uint64_t inlineBuf[16];
     std::vector<uint8_t> heapBuf;
+    Il2CppObject* gcTemp = nullptr;
     void* storage = &tempStorage;
+    bool storageNeedsBarrier = false;
     if (!memberMeta->passByValue)
     {
         const size_t sz = memberMeta->size > 0 ? static_cast<size_t>(memberMeta->size) : sizeof(void*);
@@ -144,6 +146,13 @@ void PopOneMember(lua_State* L, int valueIdx, void* structAddress, const Composi
         {
             std::memset(inlineBuf, 0, sz);
             storage = inlineBuf;
+        }
+        else if (memberMeta->typeKlass != nullptr && MetadataUtil::IsValueTypeClass(memberMeta->typeKlass) && memberMeta->typeKlass->has_references)
+        {
+            // Keep managed references inside a GC-scanned heap object rather than native ::operator new memory.
+            gcTemp = il2cpp::vm::Object::New(memberMeta->typeKlass);
+            storage = ZLuaObjectUnbox(gcTemp);
+            storageNeedsBarrier = true;
         }
         else
         {
@@ -151,17 +160,20 @@ void PopOneMember(lua_State* L, int valueIdx, void* structAddress, const Composi
             storage = heapBuf.data();
         }
     }
-    memberMeta->lua2csWriter(L, valueIdx, storage, false, memberMeta);
+    memberMeta->lua2csWriter(L, valueIdx, storage, storageNeedsBarrier, memberMeta);
     WriteMember(structAddress, member, storage, needsWriteBarrierOnWriteReference);
+    (void)gcTemp;
 }
 
 void PushOneMember(lua_State* L, void* structAddress, const CompositeMember& member)
 {
     const MarshalMetaInfo* memberMeta = member.memberMeta;
     void* tempStorage = nullptr;
-    uint64_t inlineBuf[8];
+    uint64_t inlineBuf[16];
     std::vector<uint8_t> heapBuf;
+    Il2CppObject* gcTemp = nullptr;
     void* storage = &tempStorage;
+    size_t gcTempSize = 0;
     if (!memberMeta->passByValue)
     {
         const size_t sz = memberMeta->size > 0 ? static_cast<size_t>(memberMeta->size) : sizeof(void*);
@@ -169,6 +181,12 @@ void PushOneMember(lua_State* L, void* structAddress, const CompositeMember& mem
         {
             std::memset(inlineBuf, 0, sz);
             storage = inlineBuf;
+        }
+        else if (memberMeta->typeKlass != nullptr && MetadataUtil::IsValueTypeClass(memberMeta->typeKlass) && memberMeta->typeKlass->has_references)
+        {
+            gcTemp = il2cpp::vm::Object::New(memberMeta->typeKlass);
+            storage = ZLuaObjectUnbox(gcTemp);
+            gcTempSize = sz;
         }
         else
         {
@@ -177,7 +195,12 @@ void PushOneMember(lua_State* L, void* structAddress, const CompositeMember& mem
         }
     }
     ReadMember(structAddress, member, storage);
+    if (gcTemp != nullptr && gcTempSize > 0)
+    {
+        il2cpp::gc::GarbageCollector::SetWriteBarrier(reinterpret_cast<void**>(storage), gcTempSize);
+    }
     memberMeta->cs2luaWriter(L, storage, memberMeta);
+    (void)gcTemp;
 }
 
 void PopTableIntoStruct(lua_State* L, int valueIdx, void* address, Il2CppClass* structKlass, bool needsWriteBarrierOnWriteReference,

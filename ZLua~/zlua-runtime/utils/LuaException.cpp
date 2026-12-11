@@ -95,13 +95,13 @@ int LuaException::CallLuaError(lua_State* L, Il2CppException* ex)
 {
     if (ex == nullptr)
     {
+        (void)lua_checkstack(L, 1);
         lua_pushliteral(L, "lua error: unknown exception");
         return lua_error(L);
     }
 
     char stackBuf[2048];
     size_t stackLen = 0;
-    bool pushed = false;
     {
         std::string message("lua error: ");
         message.append(il2cpp::vm::Type::GetName(&ex->klass->byval_arg, Il2CppTypeNameFormat::IL2CPP_TYPE_NAME_FORMAT_IL));
@@ -118,15 +118,16 @@ int LuaException::CallLuaError(lua_State* L, Il2CppException* ex)
         }
         else
         {
-            lua_pushlstring(L, message.data(), message.size());
-            pushed = true;
+            static constexpr const char kEllipsis[] = "...";
+            const size_t copyLen = sizeof(stackBuf) - sizeof(kEllipsis);
+            std::memcpy(stackBuf, message.data(), copyLen);
+            std::memcpy(stackBuf + copyLen, kEllipsis, sizeof(kEllipsis) - 1);
+            stackLen = copyLen + (sizeof(kEllipsis) - 1);
         }
     }
-    // std::string is already destroyed before lua_pushlstring / lua_error longjmps.
-    if (!pushed)
-    {
-        lua_pushlstring(L, stackBuf, stackLen);
-    }
+    // std::string is already destroyed before lua_checkstack / lua_pushlstring / lua_error can longjmp.
+    (void)lua_checkstack(L, 1);
+    lua_pushlstring(L, stackBuf, stackLen);
     return lua_error(L);
 }
 

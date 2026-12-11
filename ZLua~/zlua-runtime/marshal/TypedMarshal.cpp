@@ -123,6 +123,11 @@ restart:
             StructMarshal::PushNullableValue(L, ptr, klass, LUA_NOREF);
             break;
         }
+        if (MetadataUtil::IsSystemDecimalClass(klass))
+        {
+            PrimitiveMarshal::PushDecimal(L, ptr);
+            break;
+        }
         if (il2cpp::vm::Class::IsValuetype(klass))
         {
             StructMarshal::PushValue(L, ptr, klass);
@@ -237,6 +242,10 @@ restart:
             if (klass->nullabletype)
             {
                 StructMarshal::PopNullableValue(L, idx, klass, ptr);
+            }
+            else if (MetadataUtil::IsSystemDecimalClass(klass))
+            {
+                PrimitiveMarshal::PopDecimal(L, idx, ptr);
             }
             else
             {

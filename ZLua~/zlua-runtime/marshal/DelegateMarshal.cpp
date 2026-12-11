@@ -296,7 +296,14 @@ void FullGenericSharingReflectionInvoke(Il2CppMethodPointer, const MethodInfo* m
     const MethodMarshalCtx* ctx = luaMethod->methodMarshalCtx;
     LuaStackGuard guard(L);
     const uint8_t paramCount = method->parameters_count;
-    if (ZLUA_UNLIKELY(!lua_checkstack(L, static_cast<int>(paramCount) + 8)))
+    int totalArgSlots = 0;
+    for (uint8_t i = 0; i < paramCount; i++)
+    {
+        const Il2CppType* paramType = method->parameters[i];
+        const MarshalMetaInfo* paramMeta = ctx->paramsMeta[i];
+        totalArgSlots += paramType->byref ? 1 : (paramMeta->stackSlots > 0 ? paramMeta->stackSlots : 1);
+    }
+    if (ZLUA_UNLIKELY(!lua_checkstack(L, totalArgSlots + 8)))
     {
         LuaException::Throw("zlua: Lua stack overflow in FGS delegate invoke");
     }
@@ -308,10 +315,6 @@ void FullGenericSharingReflectionInvoke(Il2CppMethodPointer, const MethodInfo* m
     {
         const Il2CppType* paramType = method->parameters[i];
         const MarshalMetaInfo* paramMeta = ctx->paramsMeta[i];
-        if (paramMeta->stackSlots > 1 && ZLUA_UNLIKELY(!lua_checkstack(L, paramMeta->stackSlots + 4)))
-        {
-            LuaException::Throw("zlua: Lua stack overflow pushing FGS delegate argument");
-        }
         if (paramType->byref)
         {
             // All C#->Lua delegate byref params (ref/in/out) pass caller pointer slot via OpaqueValue handle.
@@ -337,7 +340,15 @@ void FullGenericSharingReflectionInvoke(Il2CppMethodPointer, const MethodInfo* m
     LuaUtil::PCall(L, nargs, nrets, errfunc);
     if (hasRet)
     {
-        ctx->retMeta->lua2csWriter(L, -nrets, __ret, false, ctx->retMeta);
+        if (ZLUA_UNLIKELY((luaMethod->flags & 1u) != 0 && nrets == 1 && lua_isnil(L, -1)))
+        {
+            if (__ret != nullptr && ctx->retMeta->size > 0)
+                std::memset(__ret, 0, static_cast<size_t>(ctx->retMeta->size));
+        }
+        else
+        {
+            ctx->retMeta->lua2csWriter(L, -nrets, __ret, false, ctx->retMeta);
+        }
     }
 }
 
@@ -406,8 +417,17 @@ void DelegateMarshal::Push(lua_State* L, Il2CppDelegate* delegate, int metatable
         return;
     }
 
+    bool isMulticastChain = false;
+    if (il2cpp_defaults.multicastdelegate_class != nullptr &&
+        il2cpp::vm::Class::IsAssignableFrom(il2cpp_defaults.multicastdelegate_class, delegate->object.klass))
+    {
+        Il2CppMulticastDelegate* md = reinterpret_cast<Il2CppMulticastDelegate*>(delegate);
+        if (md->delegates != nullptr && md->delegates->max_length > 1)
+            isMulticastChain = true;
+    }
+
     Il2CppObject* target = delegate->target;
-    if (target != nullptr && target->klass == MetadataUtil::GetLuaMethodClass())
+    if (!isMulticastChain && target != nullptr && target->klass == MetadataUtil::GetLuaMethodClass())
     {
         LuaMethod* luaMethod = (LuaMethod*)target;
         LuaEnv::GetStateForInvoke(target);
@@ -432,16 +452,19 @@ inline void ConstructDelegate(const MethodInfo* ctor, Il2CppDelegate* delegate, 
     // target); delegate->method = method; delegate->invoke_impl = methodPointer;
 }
 
-Il2CppDelegate* DelegateMarshal::CreateFromFuncRef(lua_State* L, Il2CppClass* delegateClass, int funcRef)
+Il2CppDelegate* DelegateMarshal::CreateFromFuncRef(lua_State* L, Il2CppClass* delegateClass, int funcRef, bool allowNilValueReturn)
 {
     const LuaDelegateCtorCache* ctor = GetOrCreateLuaDelegateCtor(L, delegateClass);
 
     Il2CppClass* luaMethodClass = MetadataUtil::GetLuaMethodClass();
     LuaMethod* target = reinterpret_cast<LuaMethod*>(il2cpp::vm::Object::New(luaMethodClass));
-    target->disposed = false;
+    // Keep finalizer disarmed until delegate construction succeeds so caller RefGuard
+    // can safely unref funcRef on failure without a second unref from ~LuaMethod().
+    target->disposed = 1;
     target->domainId = LuaEnv::GetDomainId();
     target->funcRef = funcRef;
     target->methodMarshalCtx = ctor->marshalCtx;
+    target->flags = allowNilValueReturn ? 1u : 0u;
 
     Il2CppDelegate* delegate = reinterpret_cast<Il2CppDelegate*>(il2cpp::vm::Object::New(delegateClass));
     if (ctor->useFgsConstruct)
@@ -452,6 +475,7 @@ Il2CppDelegate* DelegateMarshal::CreateFromFuncRef(lua_State* L, Il2CppClass* de
     {
         il2cpp::vm::Type::ConstructClosedDelegate(delegate, reinterpret_cast<Il2CppObject*>(target), ctor->invokeImpl, ctor->finalInvokeImpl);
     }
+    target->disposed = 0;
     return delegate;
 }
 

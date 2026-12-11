@@ -90,6 +90,12 @@ public:
     static Il2CppClass* GetXLuaFunctionClass();
     static Il2CppClass* GetXLuaUserDataClass();
     static Il2CppClass* GetXLuaRawObjectClass();
+    static Il2CppClass* GetXLuaTableProxyClass();
+    static Il2CppClass* GetDecimalClass();
+    static bool IsSystemDecimalClass(Il2CppClass* klass);
+    static const MethodInfo* GetDecimalCtorDouble();
+    static const MethodInfo* GetDecimalToDouble();
+    static const std::vector<Il2CppClass*>& GetXLuaExtensionClasses();
     static Il2CppClass* GetIEnumerableClass();
     static Il2CppClass* GetWeakReferenceClass();
     static const MethodInfo* GetWeakReferenceCtor();
@@ -104,6 +110,7 @@ public:
     static Il2CppObject* CreateXLuaUserData(int32_t luaRef);
     static bool IsXLuaRawObject(Il2CppObject* obj);
     static Il2CppObject* UnwrapXLuaRawObject(Il2CppObject* obj);
+    static bool TryGetXLuaTableProxyRef(Il2CppObject* obj, int32_t* outLuaRef);
 
     static Il2CppClass* FindTypeAcrossAssemblies(const char* className);
     static void RegisterTypeAlias(Il2CppClass* klass, const char* aliasTypeName);
@@ -122,7 +129,19 @@ public:
     static bool IsOutParameter(const MethodInfo* method, uint8_t paramIndex)
     {
         const Il2CppType* type = method->parameters[paramIndex];
-        return type->byref && (type->attrs & PARAM_ATTRIBUTE_OUT) != 0;
+        return type->byref && (type->attrs & PARAM_ATTRIBUTE_OUT) != 0 && (type->attrs & PARAM_ATTRIBUTE_IN) == 0;
+    }
+    /// C# `in T` (readonly byref): takes 1 Lua input slot, NOT pushed as multi-return.
+    static bool IsReadOnlyInParameter(const MethodInfo* method, uint8_t paramIndex)
+    {
+        const Il2CppType* type = method->parameters[paramIndex];
+        return type->byref && (type->attrs & PARAM_ATTRIBUTE_IN) != 0 && (type->attrs & PARAM_ATTRIBUTE_OUT) == 0;
+    }
+    /// Any byref parameter that returns its updated value to Lua (both `out` and `ref`, excluding `in`).
+    static bool IsByRefOutputParameter(const MethodInfo* method, uint8_t paramIndex)
+    {
+        const Il2CppType* type = method->parameters[paramIndex];
+        return type->byref && !IsReadOnlyInParameter(method, paramIndex);
     }
     static bool IsDelegateClass(Il2CppClass* klass);
 

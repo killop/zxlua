@@ -26,6 +26,7 @@
 #include "MarshalAsXmlTable.h"
 #include "IntrinsicTypes.h"
 #include "ObjectMarshal.h"
+#include "ObjectRegistry.h"
 #include "OpaqueValueMarshal.h"
 #include "StringMarshal.h"
 #include "StructMarshal.h"
@@ -217,6 +218,19 @@ static void CS2LuaMarshalDouble(lua_State* L, void* address, const MarshalMetaIn
     PrimitiveMarshal::PushDouble(L, *(double*)address);
 }
 
+static void Lua2CSMarshalDecimal(lua_State* L, int valueIdx, void* address, bool needsWriteBarrierOnWriteReference, const MarshalMetaInfo* ctx)
+{
+    (void)needsWriteBarrierOnWriteReference;
+    (void)ctx;
+    PrimitiveMarshal::PopDecimal(L, valueIdx, address);
+}
+
+static void CS2LuaMarshalDecimal(lua_State* L, void* address, const MarshalMetaInfo* ctx)
+{
+    (void)ctx;
+    PrimitiveMarshal::PushDecimal(L, address);
+}
+
 static void Lua2CSMarshalIntPtr(lua_State* L, int valueIdx, void* address, bool needsWriteBarrierOnWriteReference, const MarshalMetaInfo* ctx)
 {
     (void)needsWriteBarrierOnWriteReference;
@@ -328,12 +342,23 @@ static void Lua2CSMarshalUnityVector2(lua_State* L, int valueIdx, void* address,
         return;
     }
     ByValUserDataHeader* header = StructMarshal::GetByValHeader(L, valueIdx);
-    if (header == nullptr)
-        LuaException::ThrowFormat("zlua argument mismatch: cannot convert non-by-val userdata to struct: %s.%s", ctx->typeKlass->namespaze, ctx->typeKlass->name);
-    if (header->klass != ctx->typeKlass)
-        LuaException::ThrowFormat("zlua argument mismatch: cannot convert userdata %s.%s to struct: %s.%s", header->klass->namespaze, header->klass->name,
-                                  ctx->typeKlass->namespaze, ctx->typeKlass->name);
-    *reinterpret_cast<UnityVector2*>(address) = *reinterpret_cast<const UnityVector2*>(header->InlinePayload());
+    if (header != nullptr)
+    {
+        if (header->klass != ctx->typeKlass)
+            LuaException::ThrowFormat("zlua argument mismatch: cannot convert userdata %s.%s to struct: %s.%s", header->klass->namespaze, header->klass->name,
+                                      ctx->typeKlass->namespaze, ctx->typeKlass->name);
+        *reinterpret_cast<UnityVector2*>(address) = *reinterpret_cast<const UnityVector2*>(header->InlinePayload());
+        return;
+    }
+    if (ZLuaObjectUserData* objUd = ObjectRegistry::TryGetUserData(L, valueIdx))
+    {
+        if (objUd->obj != nullptr && objUd->obj->klass == ctx->typeKlass)
+        {
+            *reinterpret_cast<UnityVector2*>(address) = *reinterpret_cast<const UnityVector2*>(ZLuaObjectUnbox(objUd->obj));
+            return;
+        }
+    }
+    LuaException::ThrowFormat("zlua argument mismatch: cannot convert non-by-val userdata to struct: %s.%s", ctx->typeKlass->namespaze, ctx->typeKlass->name);
 }
 
 static void CS2LuaMarshalUnityVector2(lua_State* L, void* address, const MarshalMetaInfo* ctx)
@@ -366,12 +391,23 @@ static void Lua2CSMarshalUnityVector3(lua_State* L, int valueIdx, void* address,
         return;
     }
     ByValUserDataHeader* header = StructMarshal::GetByValHeader(L, valueIdx);
-    if (header == nullptr)
-        LuaException::ThrowFormat("zlua argument mismatch: cannot convert non-by-val userdata to struct: %s.%s", ctx->typeKlass->namespaze, ctx->typeKlass->name);
-    if (header->klass != ctx->typeKlass)
-        LuaException::ThrowFormat("zlua argument mismatch: cannot convert userdata %s.%s to struct: %s.%s", header->klass->namespaze, header->klass->name,
-                                  ctx->typeKlass->namespaze, ctx->typeKlass->name);
-    *reinterpret_cast<UnityVector3*>(address) = *reinterpret_cast<const UnityVector3*>(header->InlinePayload());
+    if (header != nullptr)
+    {
+        if (header->klass != ctx->typeKlass)
+            LuaException::ThrowFormat("zlua argument mismatch: cannot convert userdata %s.%s to struct: %s.%s", header->klass->namespaze, header->klass->name,
+                                      ctx->typeKlass->namespaze, ctx->typeKlass->name);
+        *reinterpret_cast<UnityVector3*>(address) = *reinterpret_cast<const UnityVector3*>(header->InlinePayload());
+        return;
+    }
+    if (ZLuaObjectUserData* objUd = ObjectRegistry::TryGetUserData(L, valueIdx))
+    {
+        if (objUd->obj != nullptr && objUd->obj->klass == ctx->typeKlass)
+        {
+            *reinterpret_cast<UnityVector3*>(address) = *reinterpret_cast<const UnityVector3*>(ZLuaObjectUnbox(objUd->obj));
+            return;
+        }
+    }
+    LuaException::ThrowFormat("zlua argument mismatch: cannot convert non-by-val userdata to struct: %s.%s", ctx->typeKlass->namespaze, ctx->typeKlass->name);
 }
 
 static void CS2LuaMarshalUnityVector3(lua_State* L, void* address, const MarshalMetaInfo* ctx)
@@ -388,12 +424,23 @@ static void Lua2CSMarshalUnityVector4(lua_State* L, int valueIdx, void* address,
         return;
     }
     ByValUserDataHeader* header = StructMarshal::GetByValHeader(L, valueIdx);
-    if (header == nullptr)
-        LuaException::ThrowFormat("zlua argument mismatch: cannot convert non-by-val userdata to struct: %s.%s", ctx->typeKlass->namespaze, ctx->typeKlass->name);
-    if (header->klass != ctx->typeKlass)
-        LuaException::ThrowFormat("zlua argument mismatch: cannot convert userdata %s.%s to struct: %s.%s", header->klass->namespaze, header->klass->name,
-                                  ctx->typeKlass->namespaze, ctx->typeKlass->name);
-    *reinterpret_cast<UnityVector4*>(address) = *reinterpret_cast<const UnityVector4*>(header->InlinePayload());
+    if (header != nullptr)
+    {
+        if (header->klass != ctx->typeKlass)
+            LuaException::ThrowFormat("zlua argument mismatch: cannot convert userdata %s.%s to struct: %s.%s", header->klass->namespaze, header->klass->name,
+                                      ctx->typeKlass->namespaze, ctx->typeKlass->name);
+        *reinterpret_cast<UnityVector4*>(address) = *reinterpret_cast<const UnityVector4*>(header->InlinePayload());
+        return;
+    }
+    if (ZLuaObjectUserData* objUd = ObjectRegistry::TryGetUserData(L, valueIdx))
+    {
+        if (objUd->obj != nullptr && objUd->obj->klass == ctx->typeKlass)
+        {
+            *reinterpret_cast<UnityVector4*>(address) = *reinterpret_cast<const UnityVector4*>(ZLuaObjectUnbox(objUd->obj));
+            return;
+        }
+    }
+    LuaException::ThrowFormat("zlua argument mismatch: cannot convert non-by-val userdata to struct: %s.%s", ctx->typeKlass->namespaze, ctx->typeKlass->name);
 }
 
 static void CS2LuaMarshalUnityVector4(lua_State* L, void* address, const MarshalMetaInfo* ctx)
@@ -959,6 +1006,11 @@ restart:
             meta->lua2csWriter = Lua2CSMarshalNullable;
             meta->cs2luaWriter = CS2LuaMarshalNullable;
         }
+        else if (MetadataUtil::IsSystemDecimalClass(klass))
+        {
+            meta->lua2csWriter = Lua2CSMarshalDecimal;
+            meta->cs2luaWriter = CS2LuaMarshalDecimal;
+        }
         else
         {
             switch (GetIntrinsicType(klass->namespaze, klass->name))
@@ -1326,11 +1378,15 @@ static MarshalMetaInfo* CreateForValueType(const Il2CppType* type, Il2CppClass**
     return meta;
 }
 
-/// Lua→C# <c>out A</c>: exclusive meta (not interned). stackSlots=0; storage is A; Push uses A writers.
-static MarshalMetaInfo* CreateOutParamMeta(const MethodInfo* method, int argIndex)
+/// Lua→C# / C#→Lua byref parameter (`out` / `ref` / `in`): exclusive meta (not interned).
+/// Explicit `[LuaMarshalAs(OpaqueValue)]` stays OpaqueValue; otherwise element writers with
+/// passByValue=false (invoker receives address of element buffer; `out` has stackSlots=0).
+static MarshalMetaInfo* CreateByRefParamMeta(const MethodInfo* method, int argIndex)
 {
     const Il2CppType* byrefType = method->parameters[argIndex];
-    IL2CPP_ASSERT(byrefType->byref && (byrefType->attrs & PARAM_ATTRIBUTE_OUT) != 0);
+    IL2CPP_ASSERT(byrefType->byref);
+    const bool isOut = MetadataUtil::IsOutParameter(method, static_cast<uint8_t>(argIndex));
+    const bool isByRefOut = MetadataUtil::IsByRefOutputParameter(method, static_cast<uint8_t>(argIndex));
 
     Il2CppType bare = *byrefType;
     bare.byref = false;
@@ -1342,14 +1398,19 @@ static MarshalMetaInfo* CreateOutParamMeta(const MethodInfo* method, int argInde
     const uint32_t token = MetadataUtil::GetParameterToken(method, argIndex);
     LuaMarshalAsResolveKind resolveKind = TryResolveLuaMarshalAsDataForMethodSlot(method->klass->image, token, method, argIndex, klass, marshalAs);
 
+    if (!isOut && resolveKind != LuaMarshalAsResolveKind::None && marshalAs.marshalType == LuaMarshalType::OpaqueValue)
+    {
+        return CreateByRefOpaqueMeta(byrefType);
+    }
+
     MarshalMetaInfo* meta = AllocMarshalMeta(byrefType);
     ApplySizeAndPassByValueAndKlass(meta, &klass->byval_arg, klass);
     ApplyResolvedOrDefaultWriters(meta, &klass->byval_arg, klass, resolveKind, marshalAs,
-                                  /*requireWrite*/ false, /*requireRead*/ true, /*allowUnpacked*/ true);
-    // Out: no Lua arity slot; invoker receives address of element alloca buffer.
-    // Re-apply after writers (Table/Unpacked may set stackSlots to memberCount).
+                                  /*requireWrite*/ !isOut, /*requireRead*/ isByRefOut, /*allowUnpacked*/ true);
+    // ByRef invoker always passes address of element storage.
     meta->passByValue = false;
-    meta->stackSlots = 0;
+    if (isOut)
+        meta->stackSlots = 0;
     return meta;
 }
 
@@ -1359,9 +1420,8 @@ MarshalMetaInfo* MarshalMeta::Create(lua_State* L, const MethodInfo* method, int
     const Il2CppType* type = argIndex >= 0 ? method->parameters[argIndex] : method->return_type;
     if (type->byref)
     {
-        // out → multi-return (spec 03-BYREF §5). ref/in stay OpaqueValue.
-        if (argIndex >= 0 && (type->attrs & PARAM_ATTRIBUTE_OUT) != 0)
-            return CreateOutParamMeta(method, argIndex);
+        if (argIndex >= 0)
+            return CreateByRefParamMeta(method, argIndex);
         return GetOrCreateDefaultMarshalMeta(type);
     }
 

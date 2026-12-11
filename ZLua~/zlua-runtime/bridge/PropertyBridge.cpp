@@ -1002,6 +1002,12 @@ restart:
                 type = &klass->element_class->byval_arg;
                 goto restart;
             }
+            if (MetadataUtil::IsSystemDecimalClass(klass))
+            {
+                accessor.getter = isStatic ? PropertyStaticGetterInvokerBuf<PropPushConfiguredValue> : PropertyInstanceGetterInvokerBuf<PropPushConfiguredValue>;
+                accessor.setter = isStatic ? PropertyStaticSetterInvokerBuf<PropPopConfiguredValue> : PropertyInstanceSetterInvokerBuf<PropPopConfiguredValue>;
+                break;
+            }
             const PropertyBridgeEntry* bridge = GetPropertyBridgeEntry(klass);
             if (bridge != nullptr)
             {

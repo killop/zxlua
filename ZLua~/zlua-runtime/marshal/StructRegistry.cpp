@@ -151,7 +151,12 @@ void StructRegistry::Shutdown(lua_State* L)
 
 int StructRegistry::OnReleaseByValUserData(lua_State* L)
 {
-    Unregister(StructMarshal::GetByValHeaderUnchecked(L, 1));
+    ZLUA_TRY_BEGIN()
+    ByValUserDataHeader* hdr = StructMarshal::GetByValHeader(L, 1);
+    if (hdr == nullptr)
+        return 0;
+    Unregister(hdr);
     return 0;
+    ZLUA_TRY_END(L)
 }
 } // namespace zlua

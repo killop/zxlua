@@ -32,6 +32,12 @@
 #include <memory>
 #include <utility>
 // utf8::* comes from Il2CppCompatible.h (via ZLuaCommon.h) using ZLUA_UNITY_VERSION.
+#if defined(ZLUA_VM) && ZLUA_FAST_METATABLE
+extern "C"
+{
+#include "lua/zlua_fastmt.h"
+}
+#endif
 
 namespace zlua
 {
@@ -58,6 +64,38 @@ struct ShortStringCacheSlot
 
 static ShortStringCacheSlot s_shortStrSlots[kShortStrCacheSize];
 static Il2CppString** s_shortStrRoots = nullptr;
+
+#if defined(ZLUA_VM) && ZLUA_FAST_METATABLE
+static constexpr size_t kPushStrCacheSize = 64;
+static constexpr size_t kPushStrMaxLen = 128;
+static Il2CppString** s_pushStrRoots = nullptr;
+
+static Il2CppString** EnsurePushStrRoots()
+{
+    if (ZLUA_UNLIKELY(s_pushStrRoots == nullptr))
+    {
+        s_pushStrRoots = static_cast<Il2CppString**>(
+            il2cpp::gc::GarbageCollector::AllocateFixed(kPushStrCacheSize * sizeof(Il2CppString*), nullptr));
+        if (s_pushStrRoots != nullptr)
+            std::memset(s_pushStrRoots, 0, kPushStrCacheSize * sizeof(Il2CppString*));
+    }
+    return s_pushStrRoots;
+}
+
+static inline void StorePushStrCacheTop(lua_State* L, Il2CppString* str, size_t len)
+{
+    if (ZLUA_LIKELY(len <= kPushStrMaxLen))
+    {
+        Il2CppString** roots = EnsurePushStrRoots();
+        if (ZLUA_LIKELY(roots != nullptr))
+        {
+            const size_t slot = ((reinterpret_cast<uintptr_t>(str) >> 4) ^ (reinterpret_cast<uintptr_t>(str) >> 10)) & (kPushStrCacheSize - 1);
+            il2cpp::gc::WriteBarrier::GenericStore(&roots[slot], str);
+            zlua_fast_store_cs_str_top(L, str);
+        }
+    }
+}
+#endif
 
 static Il2CppString** EnsureShortStrRoots()
 {
@@ -136,6 +174,15 @@ void StringMarshal::ClearScratch()
             il2cpp::gc::WriteBarrier::GenericStoreNull(&s_shortStrRoots[i]);
         }
     }
+#if defined(ZLUA_VM) && ZLUA_FAST_METATABLE
+    if (s_pushStrRoots != nullptr)
+    {
+        for (size_t i = 0; i < kPushStrCacheSize; ++i)
+        {
+            il2cpp::gc::WriteBarrier::GenericStoreNull(&s_pushStrRoots[i]);
+        }
+    }
+#endif
 }
 
 void StringMarshal::Push(lua_State* L, Il2CppString* str)
@@ -145,6 +192,10 @@ void StringMarshal::Push(lua_State* L, Il2CppString* str)
         lua_pushnil(L);
         return;
     }
+#if defined(ZLUA_VM) && ZLUA_FAST_METATABLE
+    if (ZLUA_LIKELY(zlua_fast_try_push_cs_str(L, str)))
+        return;
+#endif
     const size_t len = static_cast<size_t>(str->length);
     if (len == 0)
     {
@@ -162,6 +213,9 @@ void StringMarshal::Push(lua_State* L, Il2CppString* str)
     if (asciiLength == len)
     {
         lua_pushlstring(L, output, len);
+#if defined(ZLUA_VM) && ZLUA_FAST_METATABLE
+        StorePushStrCacheTop(L, str, len);
+#endif
         return;
     }
 
@@ -226,6 +280,9 @@ void StringMarshal::Push(lua_State* L, Il2CppString* str)
         }
     }
     lua_pushlstring(L, output, static_cast<size_t>(dst - output));
+#if defined(ZLUA_VM) && ZLUA_FAST_METATABLE
+    StorePushStrCacheTop(L, str, len);
+#endif
 }
 
 Il2CppString* StringMarshal::PopFromRawUtf8(const char* str, size_t len, uint32_t luaHash)

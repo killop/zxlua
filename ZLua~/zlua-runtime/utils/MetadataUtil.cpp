@@ -63,11 +63,18 @@ static Il2CppClass* s_xluaTableClass = nullptr;
 static Il2CppClass* s_xluaFunctionClass = nullptr;
 static Il2CppClass* s_xluaUserDataClass = nullptr;
 static Il2CppClass* s_xluaRawObjectClass = nullptr;
+static Il2CppClass* s_xluaTableProxyClass = nullptr;
+static Il2CppClass* s_xluaLuaCallCSharpAttrClass = nullptr;
+static Il2CppClass* s_xluaReflectionUseAttrClass = nullptr;
+static Il2CppClass* s_decimalClass = nullptr;
+static const MethodInfo* s_decimalCtorDouble = nullptr;
+static const MethodInfo* s_decimalToDouble = nullptr;
 static FieldInfo* s_xluaBaseLuaRefField = nullptr;
 static const MethodInfo* s_xluaCreateTableMethod = nullptr;
 static const MethodInfo* s_xluaCreateFunctionMethod = nullptr;
 static const MethodInfo* s_xluaCreateUserDataMethod = nullptr;
 static const MethodInfo* s_xluaRawObjectGetTargetMethod = nullptr;
+static const MethodInfo* s_xluaTableProxyGetTableMethod = nullptr;
 static Il2CppClass* s_iEnumerableClass = nullptr;
 static Il2CppClass* s_weakReferenceClass = nullptr;
 static const MethodInfo* s_weakReferenceCtor = nullptr;
@@ -76,6 +83,8 @@ static const MethodInfo* s_delegateCombineMethod = nullptr;
 static const MethodInfo* s_delegateRemoveMethod = nullptr;
 static std::unordered_map<std::string, Il2CppClass*> s_xluaTypeCache;
 static std::unordered_map<std::string, Il2CppClass*> s_xluaAliasTypes;
+static bool s_xluaExtensionClassesInited = false;
+static std::vector<Il2CppClass*> s_xluaExtensionClasses;
 
 static void ResolveParamArrayAttributeClass()
 {
@@ -131,6 +140,9 @@ static void ResolveXLuaCompatClasses()
         s_xluaFunctionClass = il2cpp::vm::Class::FromName(commonAsm->image, "XLua", "LuaFunction");
         s_xluaUserDataClass = il2cpp::vm::Class::FromName(commonAsm->image, "XLua", "LuaUserData");
         s_xluaRawObjectClass = il2cpp::vm::Class::FromName(commonAsm->image, "XLua", "RawObject");
+        s_xluaTableProxyClass = il2cpp::vm::Class::FromName(commonAsm->image, "XLua", "IXLuaTableProxy");
+        s_xluaLuaCallCSharpAttrClass = il2cpp::vm::Class::FromName(commonAsm->image, "XLua", "LuaCallCSharpAttribute");
+        s_xluaReflectionUseAttrClass = il2cpp::vm::Class::FromName(commonAsm->image, "XLua", "ReflectionUseAttribute");
 
         if (s_xluaBaseClass != nullptr)
         {
@@ -146,11 +158,41 @@ static void ResolveXLuaCompatClasses()
             il2cpp::vm::Class::Init(s_xluaRawObjectClass);
             s_xluaRawObjectGetTargetMethod = MetadataUtil::FindMethod(s_xluaRawObjectClass, "get_Target", 0, false);
         }
+
+        if (s_xluaTableProxyClass != nullptr)
+        {
+            il2cpp::vm::Class::Init(s_xluaTableProxyClass);
+            s_xluaTableProxyGetTableMethod = MetadataUtil::FindMethod(s_xluaTableProxyClass, "get_UnderlyingTable", 0, false);
+        }
     }
 
     const Il2CppImage* corlib = il2cpp::vm::Image::GetCorlib();
     if (corlib != nullptr)
     {
+        s_decimalClass = il2cpp::vm::Class::FromName(corlib, "System", "Decimal");
+        if (s_decimalClass != nullptr)
+        {
+            il2cpp::vm::Class::Init(s_decimalClass);
+            MetadataUtil::EnsureMethods(s_decimalClass);
+            for (uint16_t i = 0; i < s_decimalClass->method_count; ++i)
+            {
+                const MethodInfo* m = s_decimalClass->methods[i];
+                if (m == nullptr || m->name == nullptr)
+                    continue;
+                if (s_decimalCtorDouble == nullptr && !MetadataUtil::IsStaticMethod(m) &&
+                    std::strcmp(m->name, ".ctor") == 0 && m->parameters_count == 1 &&
+                    !m->parameters[0]->byref && m->parameters[0]->type == IL2CPP_TYPE_R8)
+                {
+                    s_decimalCtorDouble = m;
+                }
+                else if (s_decimalToDouble == nullptr && MetadataUtil::IsStaticMethod(m) &&
+                         std::strcmp(m->name, "ToDouble") == 0 && m->parameters_count == 1 &&
+                         !m->parameters[0]->byref)
+                {
+                    s_decimalToDouble = m;
+                }
+            }
+        }
         s_iEnumerableClass = il2cpp::vm::Class::FromName(corlib, "System.Collections", "IEnumerable");
         s_weakReferenceClass = il2cpp::vm::Class::FromName(corlib, "System", "WeakReference");
         if (s_weakReferenceClass != nullptr)
@@ -173,6 +215,18 @@ Il2CppClass* MetadataUtil::GetXLuaTableClass() { return s_xluaTableClass; }
 Il2CppClass* MetadataUtil::GetXLuaFunctionClass() { return s_xluaFunctionClass; }
 Il2CppClass* MetadataUtil::GetXLuaUserDataClass() { return s_xluaUserDataClass; }
 Il2CppClass* MetadataUtil::GetXLuaRawObjectClass() { return s_xluaRawObjectClass; }
+Il2CppClass* MetadataUtil::GetXLuaTableProxyClass() { return s_xluaTableProxyClass; }
+Il2CppClass* MetadataUtil::GetDecimalClass() { return s_decimalClass; }
+bool MetadataUtil::IsSystemDecimalClass(Il2CppClass* klass)
+{
+    if (klass == nullptr)
+        return false;
+    if (s_decimalClass != nullptr)
+        return klass == s_decimalClass;
+    return klass->image == il2cpp_defaults.corlib && std::strcmp(klass->namespaze, "System") == 0 && std::strcmp(klass->name, "Decimal") == 0;
+}
+const MethodInfo* MetadataUtil::GetDecimalCtorDouble() { return s_decimalCtorDouble; }
+const MethodInfo* MetadataUtil::GetDecimalToDouble() { return s_decimalToDouble; }
 Il2CppClass* MetadataUtil::GetIEnumerableClass() { return s_iEnumerableClass; }
 Il2CppClass* MetadataUtil::GetWeakReferenceClass() { return s_weakReferenceClass; }
 const MethodInfo* MetadataUtil::GetWeakReferenceCtor() { return s_weakReferenceCtor; }
@@ -192,9 +246,7 @@ int32_t MetadataUtil::GetXLuaBaseLuaReference(Il2CppObject* obj)
 {
     if (!IsXLuaBaseObject(obj) || s_xluaBaseLuaRefField == nullptr)
         return -1;
-    int32_t luaRef = -1;
-    il2cpp::vm::Field::GetValue(obj, s_xluaBaseLuaRefField, &luaRef);
-    return luaRef;
+    return *reinterpret_cast<const int32_t*>(reinterpret_cast<const uint8_t*>(obj) + s_xluaBaseLuaRefField->offset);
 }
 
 Il2CppObject* MetadataUtil::CreateXLuaTable(int32_t luaRef)
@@ -252,6 +304,88 @@ Il2CppObject* MetadataUtil::UnwrapXLuaRawObject(Il2CppObject* obj)
     return target;
 }
 
+bool MetadataUtil::TryGetXLuaTableProxyRef(Il2CppObject* obj, int32_t* outLuaRef)
+{
+    if (outLuaRef != nullptr)
+        *outLuaRef = -1;
+    if (ZLUA_LIKELY(obj == nullptr || s_xluaTableProxyClass == nullptr || s_xluaTableProxyGetTableMethod == nullptr ||
+                    obj->klass->interface_offsets_count == 0))
+    {
+        return false;
+    }
+    if (!il2cpp::vm::Class::IsAssignableFrom(s_xluaTableProxyClass, obj->klass))
+        return false;
+    const MethodInfo* getter = il2cpp::vm::Object::GetVirtualMethod(obj, s_xluaTableProxyGetTableMethod);
+    Il2CppException* exc = nullptr;
+    Il2CppObject* tblObj = il2cpp::vm::Runtime::Invoke(getter, obj, nullptr, &exc);
+    if (exc != nullptr)
+        il2cpp::vm::Exception::Raise(exc);
+    if (outLuaRef != nullptr)
+        *outLuaRef = (tblObj != nullptr) ? GetXLuaBaseLuaReference(tblObj) : -1;
+    return true;
+}
+
+static bool ShouldSkipAssemblyForXLuaExtensionScan(const char* name)
+{
+    if (name == nullptr || name[0] == '\0')
+        return true;
+    return std::strcmp(name, "mscorlib") == 0 ||
+           std::strcmp(name, "netstandard") == 0 ||
+           std::strcmp(name, "System") == 0 ||
+           std::strncmp(name, "System.", 7) == 0 ||
+           std::strncmp(name, "Microsoft.", 10) == 0 ||
+           std::strncmp(name, "Mono.", 5) == 0 ||
+           std::strcmp(name, "UnityEngine") == 0 ||
+           std::strncmp(name, "UnityEngine.", 12) == 0 ||
+           std::strncmp(name, "Unity.", 6) == 0 ||
+           std::strncmp(name, "ZLua.", 5) == 0;
+}
+
+const std::vector<Il2CppClass*>& MetadataUtil::GetXLuaExtensionClasses()
+{
+    if (s_xluaExtensionClassesInited)
+        return s_xluaExtensionClasses;
+    s_xluaExtensionClassesInited = true;
+    s_xluaExtensionClasses.clear();
+
+    if (s_extensionAttributeClass == nullptr ||
+        (s_xluaLuaCallCSharpAttrClass == nullptr && s_xluaReflectionUseAttrClass == nullptr))
+    {
+        return s_xluaExtensionClasses;
+    }
+
+    const il2cpp::vm::AssemblyVector* assemblies = il2cpp::vm::Assembly::GetAllAssemblies();
+    if (assemblies == nullptr)
+        return s_xluaExtensionClasses;
+
+    for (const Il2CppAssembly* assembly : *assemblies)
+    {
+        if (assembly == nullptr || assembly->image == nullptr)
+            continue;
+        if (ShouldSkipAssemblyForXLuaExtensionScan(assembly->aname.name))
+            continue;
+
+        const Il2CppImage* image = assembly->image;
+        const uint32_t typeCount = il2cpp::vm::Image::GetNumTypes(image);
+        for (uint32_t ti = 0; ti < typeCount; ++ti)
+        {
+            Il2CppClass* k = const_cast<Il2CppClass*>(il2cpp::vm::Image::GetType(image, static_cast<AssemblyTypeIndex>(ti)));
+            if (k == nullptr || k->is_generic || il2cpp::metadata::GenericMetadata::ContainsGenericParameters(k))
+                continue;
+            // Static class in CLR is abstract + sealed.
+            if ((k->flags & (TYPE_ATTRIBUTE_ABSTRACT | TYPE_ATTRIBUTE_SEALED)) != (TYPE_ATTRIBUTE_ABSTRACT | TYPE_ATTRIBUTE_SEALED))
+                continue;
+            if (!il2cpp::vm::Class::HasAttribute(k, s_extensionAttributeClass))
+                continue;
+            bool hasXLuaAttr = (s_xluaLuaCallCSharpAttrClass != nullptr && il2cpp::vm::Class::HasAttribute(k, s_xluaLuaCallCSharpAttrClass)) ||
+                               (s_xluaReflectionUseAttrClass != nullptr && il2cpp::vm::Class::HasAttribute(k, s_xluaReflectionUseAttrClass));
+            if (hasXLuaAttr)
+                s_xluaExtensionClasses.push_back(k);
+        }
+    }
+    return s_xluaExtensionClasses;
+}
+
 void MetadataUtil::RegisterTypeAlias(Il2CppClass* klass, const char* aliasTypeName)
 {
     if (klass == nullptr || aliasTypeName == nullptr || aliasTypeName[0] == '\0')
@@ -270,6 +404,8 @@ void MetadataUtil::ClearXLuaTypeCaches()
 {
     s_xluaTypeCache.clear();
     s_xluaAliasTypes.clear();
+    s_xluaExtensionClassesInited = false;
+    s_xluaExtensionClasses.clear();
 }
 
 static Il2CppClass* FindSimpleTypeAcrossAllAssemblies(const char* name)
@@ -1644,6 +1780,9 @@ static bool IsByRefLikeClass(Il2CppClass* klass)
     if (klass == nullptr || !klass->byval_arg.valuetype)
         return false;
 
+    if (klass->is_byref_like)
+        return true;
+
     const char* fullName = MetadataUtil::GetTypeFullName(klass);
     if (fullName == nullptr)
         return false;
@@ -1651,17 +1790,12 @@ static bool IsByRefLikeClass(Il2CppClass* klass)
     return strncmp(fullName, "System.Span`", 12) == 0 || strncmp(fullName, "System.ReadOnlySpan`", 20) == 0;
 }
 
-static bool IsSystemDecimal(Il2CppClass* klass)
-{
-    return (klass->image == il2cpp_defaults.corlib && strcmp(klass->namespaze, "System") == 0 && strcmp(klass->name, "Decimal") == 0);
-}
-
 bool MetadataUtil::IsUnsupportedMarshalType(Il2CppClass* klass)
 {
     if (klass == nullptr)
         return false;
 
-    if (klass == il2cpp_defaults.typed_reference_class || IsSystemDecimal(klass))
+    if (klass == il2cpp_defaults.typed_reference_class)
         return true;
 
     return IsByRefLikeClass(klass);

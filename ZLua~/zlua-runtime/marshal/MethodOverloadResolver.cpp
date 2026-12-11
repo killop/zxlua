@@ -34,9 +34,27 @@
 #include "il2cpp-class-internals.h"
 
 #include <climits>
+#include <cmath>
 
 namespace zlua
 {
+
+static int GetIntegerTieBreaker(const Il2CppType* paramType)
+{
+    if (paramType == nullptr)
+        return 0;
+    switch (paramType->type)
+    {
+    case IL2CPP_TYPE_I4: return 0;
+    case IL2CPP_TYPE_U4: return 1;
+    case IL2CPP_TYPE_I2:
+    case IL2CPP_TYPE_U2: return 2;
+    case IL2CPP_TYPE_I1:
+    case IL2CPP_TYPE_U1:
+    case IL2CPP_TYPE_CHAR: return 3;
+    default: return 0;
+    }
+}
 
 static ConversionKind GetConversionKind(lua_State* L, int index, const MarshalMetaInfo* paramMeta)
 {
@@ -44,10 +62,17 @@ static ConversionKind GetConversionKind(lua_State* L, int index, const MarshalMe
     const Il2CppType* paramType = paramMeta->type;
     if (paramType->byref)
     {
-        // Lua→C# non-out byref (ref/in T) exclusively accepts an OpaqueValue lightuserdata handle.
-        // Do not score plain Lua values/ByVal userdata as convertible or ref overloads will steal
-        // valid by-value overloads and fail in OpaqueValueMarshal::Pop.
-        return luaType == LUA_TLIGHTUSERDATA ? ConversionKind::Identity : ConversionKind::NotConvertible;
+        if (luaType == LUA_TLIGHTUSERDATA)
+            return ConversionKind::Identity;
+        if (paramMeta->marshalType == LuaMarshalType::OpaqueValue)
+            return ConversionKind::NotConvertible;
+        Il2CppType bare = *paramType;
+        bare.byref = false;
+        MarshalMetaInfo bareMeta = *paramMeta;
+        bareMeta.type = &bare;
+        if (bareMeta.typeKlass == nullptr)
+            bareMeta.typeKlass = il2cpp::vm::Class::FromIl2CppType(&bare);
+        return GetConversionKind(L, index, &bareMeta);
     }
     // XLua.RawObject (XLua.Cast.*) disambiguates overloads by its wrapped Target runtime class.
     if (luaType == LUA_TUSERDATA)
@@ -94,6 +119,15 @@ static ConversionKind GetConversionKind(lua_State* L, int index, const MarshalMe
         {
             return ConversionKind::Identity;
         }
+        if (luaType == LUA_TUSERDATA)
+        {
+            UserDataInfo udInfo{};
+            if (InstanceTarget::TryGetUserDataInfo(L, index, udInfo) && udInfo.kind == UserDataKind::ByObj &&
+                udInfo.klass == il2cpp_defaults.boolean_class)
+            {
+                return ConversionKind::Identity;
+            }
+        }
         break;
     }
     case IL2CPP_TYPE_CHAR:
@@ -106,7 +140,21 @@ static ConversionKind GetConversionKind(lua_State* L, int index, const MarshalMe
     {
         if (luaType == LUA_TNUMBER)
         {
-            return lua_isinteger(L, index) ? ConversionKind::Identity : ConversionKind::ImplicitNumeric;
+            if (lua_isinteger(L, index))
+                return ConversionKind::Identity;
+            double dv = static_cast<double>(lua_tonumber(L, index));
+            if (!std::isfinite(dv) || dv < -9223372036854775808.0 || dv >= 9223372036854775808.0)
+                return ConversionKind::NotConvertible;
+            return ConversionKind::ImplicitNumeric;
+        }
+        if (luaType == LUA_TUSERDATA)
+        {
+            UserDataInfo udInfo{};
+            if (InstanceTarget::TryGetUserDataInfo(L, index, udInfo) && udInfo.kind == UserDataKind::ByObj &&
+                udInfo.klass == paramMeta->typeKlass)
+            {
+                return ConversionKind::Identity;
+            }
         }
         break;
     }
@@ -117,7 +165,31 @@ static ConversionKind GetConversionKind(lua_State* L, int index, const MarshalMe
     {
         if (luaType == LUA_TNUMBER)
         {
+            if (!lua_isinteger(L, index))
+            {
+                double dv = static_cast<double>(lua_tonumber(L, index));
+                if (!std::isfinite(dv))
+                    return ConversionKind::NotConvertible;
+                if (paramType->type == IL2CPP_TYPE_U8 || paramType->type == IL2CPP_TYPE_U)
+                {
+                    if (dv < 0.0 || dv >= 18446744073709551616.0)
+                        return ConversionKind::NotConvertible;
+                }
+                else if (dv < -9223372036854775808.0 || dv >= 9223372036854775808.0)
+                {
+                    return ConversionKind::NotConvertible;
+                }
+            }
             return ConversionKind::ImplicitExtendedInteger;
+        }
+        if (luaType == LUA_TUSERDATA)
+        {
+            UserDataInfo udInfo{};
+            if (InstanceTarget::TryGetUserDataInfo(L, index, udInfo) && udInfo.kind == UserDataKind::ByObj &&
+                udInfo.klass == paramMeta->typeKlass)
+            {
+                return ConversionKind::Identity;
+            }
         }
         break;
     }
@@ -127,6 +199,15 @@ static ConversionKind GetConversionKind(lua_State* L, int index, const MarshalMe
         if (luaType == LUA_TNUMBER)
         {
             return lua_isinteger(L, index) ? ConversionKind::ImplicitNumeric : ConversionKind::Identity;
+        }
+        if (luaType == LUA_TUSERDATA)
+        {
+            UserDataInfo udInfo{};
+            if (InstanceTarget::TryGetUserDataInfo(L, index, udInfo) && udInfo.kind == UserDataKind::ByObj &&
+                udInfo.klass == paramMeta->typeKlass)
+            {
+                return ConversionKind::Identity;
+            }
         }
         break;
     }
@@ -291,6 +372,28 @@ static ConversionKind GetConversionKind(lua_State* L, int index, const MarshalMe
             {
                 return ConversionKind::ImplicitEnum;
             }
+            if (luaType == LUA_TUSERDATA)
+            {
+                UserDataInfo userDataInfo{};
+                if (InstanceTarget::TryGetUserDataInfo(L, index, userDataInfo) && userDataInfo.klass == klass)
+                    return ConversionKind::Identity;
+            }
+            break;
+        }
+        else if (MetadataUtil::IsSystemDecimalClass(klass))
+        {
+            if (luaType == LUA_TNUMBER)
+            {
+                double dv = static_cast<double>(lua_tonumber(L, index));
+                return std::isfinite(dv) ? ConversionKind::ImplicitNumeric : ConversionKind::NotConvertible;
+            }
+            if (luaType == LUA_TUSERDATA)
+            {
+                UserDataInfo userDataInfo{};
+                if (InstanceTarget::TryGetUserDataInfo(L, index, userDataInfo) && userDataInfo.klass == klass)
+                    return ConversionKind::Identity;
+            }
+            break;
         }
         else if (klass->nullabletype)
         {
@@ -368,6 +471,7 @@ struct ConversionScore
 {
     ConversionKind kind;
     int score;
+    int tieBreaker;
 };
 
 static ConversionKind GetCompositeConversionKind(lua_State* L, int32_t slot, const MarshalMetaInfo* paramMeta)
@@ -414,9 +518,10 @@ static MarshalMetaInfo MakeElementMeta(const MarshalMetaInfo* arrayMeta)
 static ConversionScore ComputeMethodConversionScore(lua_State* L, int32_t argStart, int32_t argCount, const MethodMarshalCtx* method,
                                                     int* outOptionalUsed, int* outParamsExpanded, int* outParamsKind)
 {
-    ConversionScore bestConversionScore = {ConversionKind::Identity, 0};
+    ConversionScore bestConversionScore = {ConversionKind::Identity, 0, 0};
     int optionalUsed = 0;
     int paramsExpanded = 0;
+    int outCount = 0;
     *outParamsKind = HasParamsArray(method) ? 1 : 0;
     int32_t slot = argStart;
     int32_t slotsLeft = argCount;
@@ -441,6 +546,7 @@ static ConversionScore ComputeMethodConversionScore(lua_State* L, int32_t argSta
                 {
                     bestConversionScore.kind = ConversionKind::NotConvertible;
                     bestConversionScore.score = 0;
+                    bestConversionScore.tieBreaker = 0;
                     *outOptionalUsed = 0;
                     *outParamsExpanded = 0;
                     return bestConversionScore;
@@ -462,6 +568,7 @@ static ConversionScore ComputeMethodConversionScore(lua_State* L, int32_t argSta
                 {
                     bestConversionScore.kind = ConversionKind::NotConvertible;
                     bestConversionScore.score = 0;
+                    bestConversionScore.tieBreaker = 0;
                     *outOptionalUsed = 0;
                     *outParamsExpanded = 0;
                     return bestConversionScore;
@@ -469,6 +576,7 @@ static ConversionScore ComputeMethodConversionScore(lua_State* L, int32_t argSta
                 if (conversionKind > bestConversionScore.kind)
                     bestConversionScore.kind = conversionKind;
                 bestConversionScore.score += static_cast<int>(conversionKind);
+                bestConversionScore.tieBreaker += GetIntegerTieBreaker(elemMeta.type);
             }
             slot += slotsLeft;
             slotsLeft = 0;
@@ -478,7 +586,11 @@ static ConversionScore ComputeMethodConversionScore(lua_State* L, int32_t argSta
 
         // out: 0 Lua slots (spec 03-BYREF §5 / 04-METHOD-OVERLOAD §3.3).
         if (MetadataUtil::IsOutParameter(method->method, j) || paramMeta->stackSlots == 0)
+        {
+            if (MetadataUtil::IsOutParameter(method->method, j))
+                outCount++;
             continue;
+        }
 
         const int need = paramMeta->stackSlots > 0 ? paramMeta->stackSlots : 1;
         if (slotsLeft >= need)
@@ -488,6 +600,7 @@ static ConversionScore ComputeMethodConversionScore(lua_State* L, int32_t argSta
             {
                 bestConversionScore.kind = ConversionKind::NotConvertible;
                 bestConversionScore.score = 0;
+                bestConversionScore.tieBreaker = 0;
                 *outOptionalUsed = 0;
                 *outParamsExpanded = 0;
                 return bestConversionScore;
@@ -497,6 +610,14 @@ static ConversionScore ComputeMethodConversionScore(lua_State* L, int32_t argSta
                 bestConversionScore.kind = conversionKind;
             }
             bestConversionScore.score += static_cast<int>(conversionKind);
+            if (paramMeta->marshalType == LuaMarshalType::Default)
+            {
+                const Il2CppType* pt = paramMeta->type;
+                if (pt->byref && paramMeta->typeKlass != nullptr)
+                    bestConversionScore.tieBreaker += GetIntegerTieBreaker(&paramMeta->typeKlass->byval_arg);
+                else
+                    bestConversionScore.tieBreaker += GetIntegerTieBreaker(pt);
+            }
             slot += need;
             slotsLeft -= need;
             continue;
@@ -510,6 +631,7 @@ static ConversionScore ComputeMethodConversionScore(lua_State* L, int32_t argSta
 
         bestConversionScore.kind = ConversionKind::NotConvertible;
         bestConversionScore.score = 0;
+        bestConversionScore.tieBreaker = 0;
         *outOptionalUsed = 0;
         *outParamsExpanded = 0;
         return bestConversionScore;
@@ -517,11 +639,23 @@ static ConversionScore ComputeMethodConversionScore(lua_State* L, int32_t argSta
 
     if (slotsLeft > 0)
     {
-        bestConversionScore.kind = ConversionKind::NotConvertible;
-        bestConversionScore.score = 0;
-        *outOptionalUsed = 0;
-        *outParamsExpanded = 0;
-        return bestConversionScore;
+        if (outCount > 0 && slotsLeft <= outCount)
+        {
+            // Trailing xLua `out` placeholder arguments: allowed only when no exact overload matches.
+            if (ConversionKind::ImplicitArray > bestConversionScore.kind)
+                bestConversionScore.kind = ConversionKind::ImplicitArray;
+            bestConversionScore.score += slotsLeft * static_cast<int>(ConversionKind::ImplicitArray);
+            optionalUsed += slotsLeft;
+        }
+        else
+        {
+            bestConversionScore.kind = ConversionKind::NotConvertible;
+            bestConversionScore.score = 0;
+            bestConversionScore.tieBreaker = 0;
+            *outOptionalUsed = 0;
+            *outParamsExpanded = 0;
+            return bestConversionScore;
+        }
     }
 
     *outOptionalUsed = optionalUsed;
@@ -533,7 +667,7 @@ static MethodOverloadResolutionResult FindBestMatchMethod(lua_State* L, const Me
                                                           int32_t argCount)
 {
     const MethodMarshalCtx* bestMethod = nullptr;
-    ConversionScore bestConversionScore = {ConversionKind::NotConvertible, 0};
+    ConversionScore bestConversionScore = {ConversionKind::NotConvertible, 0, 0};
     int bestOptionalUsed = INT_MAX;
     int bestParamsExpanded = INT_MAX;
     int bestParamsKind = INT_MAX;
@@ -556,17 +690,17 @@ static MethodOverloadResolutionResult FindBestMatchMethod(lua_State* L, const Me
             continue;
         }
 
+        const bool sameKindScore = conversionScore.kind == bestConversionScore.kind && conversionScore.score == bestConversionScore.score;
+        const bool sameConversion = sameKindScore && conversionScore.tieBreaker == bestConversionScore.tieBreaker;
         const bool betterKind = conversionScore.kind < bestConversionScore.kind;
         const bool betterScore = conversionScore.kind == bestConversionScore.kind && conversionScore.score < bestConversionScore.score;
-        const bool betterOptional = conversionScore.kind == bestConversionScore.kind && conversionScore.score == bestConversionScore.score
-                                    && optionalUsed < bestOptionalUsed;
-        const bool betterParamsExpanded = conversionScore.kind == bestConversionScore.kind && conversionScore.score == bestConversionScore.score
-                                          && optionalUsed == bestOptionalUsed && paramsExpanded < bestParamsExpanded;
-        const bool betterParamsKind = conversionScore.kind == bestConversionScore.kind && conversionScore.score == bestConversionScore.score
-                                      && optionalUsed == bestOptionalUsed && paramsExpanded == bestParamsExpanded
+        const bool betterTie = sameKindScore && conversionScore.tieBreaker < bestConversionScore.tieBreaker;
+        const bool betterOptional = sameConversion && optionalUsed < bestOptionalUsed;
+        const bool betterParamsExpanded = sameConversion && optionalUsed == bestOptionalUsed && paramsExpanded < bestParamsExpanded;
+        const bool betterParamsKind = sameConversion && optionalUsed == bestOptionalUsed && paramsExpanded == bestParamsExpanded
                                       && paramsKind < bestParamsKind;
 
-        if (bestMethod == nullptr || betterKind || betterScore || betterOptional || betterParamsExpanded || betterParamsKind)
+        if (bestMethod == nullptr || betterKind || betterScore || betterTie || betterOptional || betterParamsExpanded || betterParamsKind)
         {
             bestConversionScore = conversionScore;
             bestOptionalUsed = optionalUsed;
@@ -575,9 +709,13 @@ static MethodOverloadResolutionResult FindBestMatchMethod(lua_State* L, const Me
             bestMethod = method;
             bestConversionCount = 1;
         }
-        else if (conversionScore.kind == bestConversionScore.kind && conversionScore.score == bestConversionScore.score
-                 && optionalUsed == bestOptionalUsed && paramsExpanded == bestParamsExpanded && paramsKind == bestParamsKind)
+        else if (sameConversion && optionalUsed == bestOptionalUsed && paramsExpanded == bestParamsExpanded && paramsKind == bestParamsKind)
         {
+            // When two params overloads tie with 0 varargs passed, prefer the first declared overload (xLua compat).
+            if (paramsKind != 0 && paramsExpanded == 0 && optionalUsed > 0)
+            {
+                continue;
+            }
             bestConversionCount++;
         }
     }

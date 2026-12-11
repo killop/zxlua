@@ -62,6 +62,7 @@ class StructMarshal
     }
     static void* PushZeroedValue(lua_State* L, Il2CppClass* klass);
     static void PopValue(lua_State* L, int index, Il2CppClass* klass, void* outDataAddr, bool needsWriteBarrierOnWriteReference = false);
+    static bool TryWriteBackByVal(lua_State* L, int index, Il2CppClass* klass, const void* dataAddr);
     static void PopFromLuaTable(lua_State* L, int index, Il2CppClass* klass, void* outDataAddr, bool needsWriteBarrierOnWriteReference = false);
     static void PopulateObjectFromLuaTable(lua_State* L, int index, Il2CppObject* obj);
     static void PushNullableValue(lua_State* L, void* dataAddr, Il2CppClass* klass, int metatableRefIndex);

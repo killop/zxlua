@@ -52,6 +52,16 @@ static bool TryPushXLuaCompatObject(lua_State* L, Il2CppObject* obj)
         return true;
     }
 
+    int32_t proxyRef = -1;
+    if (MetadataUtil::TryGetXLuaTableProxyRef(obj, &proxyRef))
+    {
+        if (proxyRef > 0)
+            lua_rawgeti(L, LUA_REGISTRYINDEX, proxyRef);
+        else
+            lua_pushnil(L);
+        return true;
+    }
+
     // XLua.RawObject (XLua.Cast.*) stays as a ByObj userdata in Lua and unwraps on Lua->C# Pop.
     return false;
 }
@@ -209,7 +219,18 @@ Il2CppObject* ObjectMarshal::Pop(lua_State* L, int objIndex, Il2CppClass* klass)
         if (klass == MetadataUtil::GetXLuaUserDataClass() || klass == MetadataUtil::GetXLuaBaseClass())
         {
             int luaRef = LuaUtil::ToLuaRef(L, objIndex);
-            return MetadataUtil::CreateXLuaUserData(luaRef);
+            try
+            {
+                Il2CppObject* wrapper = MetadataUtil::CreateXLuaUserData(luaRef);
+                if (wrapper == nullptr)
+                    luaL_unref(L, LUA_REGISTRYINDEX, luaRef);
+                return wrapper;
+            }
+            catch (...)
+            {
+                luaL_unref(L, LUA_REGISTRYINDEX, luaRef);
+                throw;
+            }
         }
 
         ByValUserDataHeader* byVal = StructMarshal::GetByValHeader(L, objIndex);
@@ -255,7 +276,18 @@ Il2CppObject* ObjectMarshal::Pop(lua_State* L, int objIndex, Il2CppClass* klass)
         if (klass == MetadataUtil::GetXLuaFunctionClass() || klass == MetadataUtil::GetXLuaBaseClass() || klass == il2cpp_defaults.object_class)
         {
             int luaRef = LuaUtil::ToLuaRef(L, objIndex);
-            return MetadataUtil::CreateXLuaFunction(luaRef);
+            try
+            {
+                Il2CppObject* wrapper = MetadataUtil::CreateXLuaFunction(luaRef);
+                if (wrapper == nullptr)
+                    luaL_unref(L, LUA_REGISTRYINDEX, luaRef);
+                return wrapper;
+            }
+            catch (...)
+            {
+                luaL_unref(L, LUA_REGISTRYINDEX, luaRef);
+                throw;
+            }
         }
         break;
     }
@@ -321,15 +353,28 @@ Il2CppObject* ObjectMarshal::Pop(lua_State* L, int objIndex, Il2CppClass* klass)
         if (klass == MetadataUtil::GetXLuaTableClass() || klass == MetadataUtil::GetXLuaBaseClass() || klass == il2cpp_defaults.object_class)
         {
             int luaRef = LuaUtil::ToLuaRef(L, objIndex);
-            return MetadataUtil::CreateXLuaTable(luaRef);
+            try
+            {
+                Il2CppObject* wrapper = MetadataUtil::CreateXLuaTable(luaRef);
+                if (wrapper == nullptr)
+                    luaL_unref(L, LUA_REGISTRYINDEX, luaRef);
+                return wrapper;
+            }
+            catch (...)
+            {
+                luaL_unref(L, LUA_REGISTRYINDEX, luaRef);
+                throw;
+            }
         }
         if (klass->rank != 0)
         {
             return (Il2CppObject*)ArrayMarshal::PopFromTable(L, objIndex, klass);
         }
-        if (IsGenericListOrDictionaryClass(klass))
+        if (IsGenericListOrDictionaryClass(klass) || il2cpp::vm::Class::IsInterface(klass))
         {
-            return CastLuaTableManaged(L, objIndex, klass);
+            Il2CppObject* castObj = CastLuaTableManaged(L, objIndex, klass);
+            if (castObj != nullptr)
+                return castObj;
         }
         if (!il2cpp::vm::Class::IsAbstract(klass) && !il2cpp::vm::Class::IsInterface(klass) && !MetadataUtil::IsValueTypeClass(klass))
         {

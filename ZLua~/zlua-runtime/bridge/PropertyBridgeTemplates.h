@@ -327,6 +327,11 @@ inline void PropertyInstanceGetterInvokerRefLike(lua_State* L, void* target, con
 {
     T ret = nullptr;
     method->invoker_method(method->methodPointer, method, target, nullptr, &ret);
+    if (ZLUA_UNLIKELY(ctx->meta->marshalType == LuaMarshalType::OpaqueValue))
+    {
+        TypedMarshal::PushByType(L, &ret, ctx->meta->type);
+        return;
+    }
     ctx->meta->cs2luaWriter(L, &ret, ctx->meta);
 }
 
@@ -345,6 +350,11 @@ inline void PropertyStaticGetterInvokerRefLike(lua_State* L, void* target, const
     (void)target;
     T ret = nullptr;
     method->invoker_method(method->methodPointer, method, nullptr, nullptr, &ret);
+    if (ZLUA_UNLIKELY(ctx->meta->marshalType == LuaMarshalType::OpaqueValue))
+    {
+        TypedMarshal::PushByType(L, &ret, ctx->meta->type);
+        return;
+    }
     ctx->meta->cs2luaWriter(L, &ret, ctx->meta);
 }
 

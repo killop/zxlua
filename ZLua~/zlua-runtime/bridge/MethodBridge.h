@@ -43,12 +43,10 @@ public:
 
     static inline int InvokeLua2Cs(lua_State* L, void* target, int argStart, const MethodMarshalCtx* ctx)
     {
-        // Require enough slots from argStart; do not require an exact top match.
-        // Callers (e.g. valuetype ctors) may push temporaries after the Lua args.
         const int top = lua_gettop(L);
-        const int available = top - argStart + 1;
-        if (ZLUA_UNLIKELY(available < ctx->minLuaArity))
-            ThrowArityMismatch(ctx, available > 0 ? available : 0);
+        const int available = top >= argStart ? (top - argStart + 1) : 0;
+        if (ZLUA_UNLIKELY(available < ctx->minLuaArity || available > GetMaxLuaArity(ctx)))
+            ThrowArityMismatch(ctx, available);
         const MethodInfo* method = ctx->method;
         if (ZLUA_UNLIKELY(!ctx->sealed))
         {
@@ -64,11 +62,22 @@ public:
     static inline int InvokeLua2CsStaticFast(lua_State* L, const MethodMarshalCtx* ctx)
     {
         const int top = lua_gettop(L);
-        if (ZLUA_UNLIKELY(top < ctx->minLuaArity))
+        if (ZLUA_UNLIKELY(top < ctx->minLuaArity || top > GetMaxLuaArity(ctx)))
             ThrowArityMismatch(ctx, top);
         if (ZLUA_UNLIKELY(!ctx->method->klass->cctor_finished_or_no_cctor))
             il2cpp::vm::Runtime::ClassInit(ctx->method->klass);
         return ctx->lua2CsInvoker(L, nullptr, 1, ctx->method, ctx);
+    }
+
+    static inline int InvokeLua2CsStaticAt(lua_State* L, int argStart, const MethodMarshalCtx* ctx)
+    {
+        const int top = lua_gettop(L);
+        const int available = top >= argStart ? (top - argStart + 1) : 0;
+        if (ZLUA_UNLIKELY(available < ctx->minLuaArity || available > GetMaxLuaArity(ctx)))
+            ThrowArityMismatch(ctx, available);
+        if (ZLUA_UNLIKELY(!ctx->method->klass->cctor_finished_or_no_cctor))
+            il2cpp::vm::Runtime::ClassInit(ctx->method->klass);
+        return ctx->lua2CsInvoker(L, nullptr, argStart, ctx->method, ctx);
     }
 
     static inline int InvokeLua2CsChecked(lua_State* L, void* target, int argStart, const MethodMarshalCtx* ctx)
