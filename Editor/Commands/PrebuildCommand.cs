@@ -42,6 +42,10 @@ namespace ZLua.Commands
                 throw new BuildFailedException($"You have not initialized ZLua, please install it via menu 'ZLua/Installer'");
             }
 
+            string finalOutputDir = CommonPaths.GeneratedZLuaPath;
+            // A failed refresh or stripped-assembly build must also invalidate the last generation.
+            ZLua.BuildProcessors.CheckGenerateAll.DeleteStamp(finalOutputDir);
+
             // Spec §12: refresh conf from Settings / Editor version; never keep a stale file.
             ZLua.Utils.ZLuaConfWriter.WriteOrRefreshLocalFromSettings();
 
@@ -79,16 +83,41 @@ namespace ZLua.Commands
             // sort assembly names to ensure deterministic output
             assemblyNames.Sort((a, b) => a.CompareTo(b));
 
-            var optons = new CodeGenerator.Options()
+            string stagingDir = Path.Combine(
+                Path.GetDirectoryName(finalOutputDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)),
+                "generated_staging_" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(stagingDir);
+            try
             {
-                AssemblyCache = new AssemblyCache(new PathAssemblyResolver(strippedAotAssemblyDir)),
-                AssemblyNames = assemblyNames,
-                Development = EditorUserBuildSettings.development,
-                OutputDir = CommonPaths.GeneratedZLuaPath,
-            };
+                var optons = new CodeGenerator.Options()
+                {
+                    AssemblyCache = new AssemblyCache(new PathAssemblyResolver(strippedAotAssemblyDir)),
+                    AssemblyNames = assemblyNames,
+                    Development = EditorUserBuildSettings.development,
+                    OutputDir = stagingDir,
+                };
 
-            var generator = new CodeGenerator(optons);
-            generator.Generate();
+                var generator = new CodeGenerator(optons);
+                generator.Generate();
+
+                // All generators succeeded in staging; commit all produced artifacts into finalOutputDir.
+                Directory.CreateDirectory(finalOutputDir);
+                foreach (string srcFile in Directory.GetFiles(stagingDir, "*", SearchOption.TopDirectoryOnly))
+                {
+                    string dstFile = Path.Combine(finalOutputDir, Path.GetFileName(srcFile));
+                    File.Copy(srcFile, dstFile, overwrite: true);
+                }
+            }
+            finally
+            {
+                DirectoryUtil.RemoveDir(stagingDir);
+            }
+
+            ZLua.BuildProcessors.CheckGenerateAll.WriteStamp(
+                target,
+                EditorUserBuildSettings.development,
+                assemblyNames.Count,
+                finalOutputDir);
             UnityEngine.Debug.Log("[PrebuildCommand] GenerateAll finished");
         }
     }

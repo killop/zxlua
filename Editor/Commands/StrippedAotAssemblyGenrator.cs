@@ -33,6 +33,12 @@ namespace ZLua.Commands
 {
     public static class StrippedAotAssemblyGenrator
     {
+        /// <summary>
+        /// True while <see cref="Generate"/> is running Unity's bootstrap scripts-only player build
+        /// to harvest stripped AOT assemblies before <c>CodeGenerator.Generate()</c> writes stubs.
+        /// </summary>
+        internal static bool IsRunningStrippedAotBootstrapBuild { get; private set; }
+
         static BuildOptions GetBuildPlayerOptions(BuildTarget buildTarget)
         {
             BuildOptions options = BuildOptions.None;
@@ -103,6 +109,7 @@ namespace ZLua.Commands
             string oldBuildLocation = EditorUserBuildSettings.GetBuildLocation(target);
             try
             {
+                IsRunningStrippedAotBootstrapBuild = true;
                 //CheckSettings.DisableMethodBridgeDevelopmentFlagChecking = true;
                 EditorUserBuildSettings.buildScriptsOnly = true;
 
@@ -168,6 +175,7 @@ namespace ZLua.Commands
             }
             finally
             {
+                IsRunningStrippedAotBootstrapBuild = false;
                 //CheckSettings.DisableMethodBridgeDevelopmentFlagChecking = false;
                 EditorUserBuildSettings.buildScriptsOnly = oldBuildScriptsOnly;
                 EditorUserBuildSettings.SetBuildLocation(target, oldBuildLocation);

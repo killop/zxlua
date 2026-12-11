@@ -110,49 +110,7 @@ namespace ZLua.CppCodeGen
 
         private static string ToCStringLiteral(string value)
         {
-            if (value == null)
-            {
-                return "\"\"";
-            }
-
-            var sb = new StringBuilder(value.Length + 2);
-            sb.Append('"');
-            foreach (char c in value)
-            {
-                switch (c)
-                {
-                    case '\\':
-                        sb.Append("\\\\");
-                        break;
-                    case '"':
-                        sb.Append("\\\"");
-                        break;
-                    case '\n':
-                        sb.Append("\\n");
-                        break;
-                    case '\r':
-                        sb.Append("\\r");
-                        break;
-                    case '\t':
-                        sb.Append("\\t");
-                        break;
-                    default:
-                        if (c < 32 || c > 126)
-                        {
-                            sb.Append("\\x");
-                            sb.Append(((int)c).ToString("x2"));
-                        }
-                        else
-                        {
-                            sb.Append(c);
-                        }
-
-                        break;
-                }
-            }
-
-            sb.Append('"');
-            return sb.ToString();
+            return CodeWriter.ToCStringLiteral(value);
         }
     }
 }

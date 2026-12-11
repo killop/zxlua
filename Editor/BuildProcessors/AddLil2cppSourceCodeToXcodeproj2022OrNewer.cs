@@ -94,25 +94,18 @@ namespace ZLua.BuildProcessors
 
         private static string TryRemoveDuplicateShellScriptSegment(string pbxprojFile, string pbxprojContent)
         {
-            // Unity may append a duplicated Shell Script segment when appending to an existing Xcode project.
-            string copyFileComment = @"/\* CopyFiles \*/,\s+([A-Z0-9]{24}) /\* ShellScript \*/,\s+([A-Z0-9]{24}) /\* ShellScript \*/,";
-            var m = Regex.Match(pbxprojContent, copyFileComment, RegexOptions.Multiline);
-            if (!m.Success)
+            // Unity may append a duplicated Shell Script reference (same 24-hex phase ID) when appending
+            // to an existing Xcode project. Only remove consecutive duplicate references with the SAME ID;
+            // distinct adjacent ShellScript build phases are valid and must be preserved.
+            const string dupShellScriptPattern =
+                @"([A-Z0-9]{24}) /\* ShellScript \*/,(?:\s+\1 /\* ShellScript \*/,)+";
+            string updated = Regex.Replace(pbxprojContent, dupShellScriptPattern, "$1 /* ShellScript */,", RegexOptions.Multiline);
+            if (!string.Equals(updated, pbxprojContent, System.StringComparison.Ordinal))
             {
-                return pbxprojContent;
+                Debug.LogWarning($"[AddLil2cppSourceCodeToXcodeproj] remove duplicated '/* ShellScript */' from file '{pbxprojFile}'");
             }
 
-            if (m.Groups[1].Value != m.Groups[2].Value)
-            {
-                throw new BuildFailedException("find invalid /* ShellScript */ segment");
-            }
-
-            int startIndexOfDupShellScript = m.Groups[2].Index;
-            int endIndexOfDupShellScript = pbxprojContent.IndexOf(",", startIndexOfDupShellScript);
-
-            pbxprojContent = pbxprojContent.Remove(startIndexOfDupShellScript, endIndexOfDupShellScript + 1 - startIndexOfDupShellScript);
-            Debug.LogWarning($"[AddLil2cppSourceCodeToXcodeproj] remove duplicated '/* ShellScript */' from file '{pbxprojFile}'");
-            return pbxprojContent;
+            return updated;
         }
 
         private static void RemoveExternalLibil2cppOption(string pbxprojFile)

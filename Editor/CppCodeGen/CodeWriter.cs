@@ -62,6 +62,59 @@ namespace ZLua.CppCodeGen
             _lines.Add($"{_indent}");
         }
 
+        /// <summary>
+        /// Encodes a C# string as a C++ narrow UTF-8 string literal using fixed 3-digit octal escapes
+        /// for non-printable/non-ASCII bytes (avoids C++ greedy \x hex escapes and MSVC C7744).
+        /// </summary>
+        public static string ToCStringLiteral(string value)
+        {
+            if (value == null)
+            {
+                return "\"\"";
+            }
+
+            byte[] utf8 = Encoding.UTF8.GetBytes(value);
+            var sb = new StringBuilder(utf8.Length + 2);
+            sb.Append('"');
+            for (int i = 0; i < utf8.Length; i++)
+            {
+                byte b = utf8[i];
+                switch (b)
+                {
+                case (byte)'\\':
+                    sb.Append("\\\\");
+                    break;
+                case (byte)'"':
+                    sb.Append("\\\"");
+                    break;
+                case (byte)'\n':
+                    sb.Append("\\n");
+                    break;
+                case (byte)'\r':
+                    sb.Append("\\r");
+                    break;
+                case (byte)'\t':
+                    sb.Append("\\t");
+                    break;
+                default:
+                    if (b < 32 || b > 126)
+                    {
+                        sb.Append('\\');
+                        sb.Append(Convert.ToString(b, 8).PadLeft(3, '0'));
+                    }
+                    else
+                    {
+                        sb.Append((char)b);
+                    }
+
+                    break;
+                }
+            }
+
+            sb.Append('"');
+            return sb.ToString();
+        }
+
         public void Save(string filePath)
         {
             var output = new List<string>

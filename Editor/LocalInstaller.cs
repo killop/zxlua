@@ -27,6 +27,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 using UnityEditor;
@@ -327,6 +328,8 @@ namespace ZLua
             PatchApplier.Apply(il2cppPatchFile, CommonPaths.LocalIl2CppPath, stripComponents: 1);
 
             DirectoryUtil.CopyDir(CommonPaths.ZluaRuntimePathInPackage, CommonPaths.LocalZluaPath, true);
+            // Fresh install only copies empty template stubs; require ZLua/Generate/All before Player build.
+            ZLua.BuildProcessors.CheckGenerateAll.DeleteStamp(CommonPaths.GeneratedZLuaPath);
 
             string luaPatchKey = InstallLuaSources(luaInfo);
 
@@ -1223,9 +1226,82 @@ namespace ZLua
             return Path.GetFullPath(Path.Combine("Packages", CommonPaths.PackageName));
         }
 
-        private static string ComputePackageContentStamp()
+        private static readonly string[] s_installInputSubDirs =
         {
-            return ComputePackageLatestFileWriteTimeUtcTicks().ToString();
+            Path.Combine("ZLua~", "zlua-runtime"),
+            Path.Combine("ZLua~", "zlua-vm"),
+            Path.Combine("ZLua~", "patches"),
+            Path.Combine("ZLua~", "lualib"),
+        };
+
+        internal static string ComputePackageContentStamp(string packageRootOverride = null)
+        {
+            string root = string.IsNullOrEmpty(packageRootOverride)
+                ? GetZLuaPackageRootPath()
+                : packageRootOverride;
+            if (string.IsNullOrEmpty(root) || !Directory.Exists(root))
+            {
+                return "missing";
+            }
+
+            var inputFiles = new List<(string RelPath, string FullPath)>();
+            for (int i = 0; i < s_installInputSubDirs.Length; i++)
+            {
+                string subDir = Path.Combine(root, s_installInputSubDirs[i]);
+                if (!Directory.Exists(subDir))
+                {
+                    continue;
+                }
+
+                foreach (string file in Directory.EnumerateFiles(subDir, "*", SearchOption.AllDirectories))
+                {
+                    if (file.EndsWith(".meta", StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+
+                    string rel = file.Substring(root.Length)
+                        .TrimStart(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+                        .Replace('\\', '/');
+                    inputFiles.Add((rel, file));
+                }
+            }
+
+            inputFiles.Sort((a, b) => string.CompareOrdinal(a.RelPath.ToLowerInvariant(), b.RelPath.ToLowerInvariant()));
+
+            using (var sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256))
+            {
+                byte[] buf = new byte[65536];
+                byte[] sep = { 0 };
+                for (int i = 0; i < inputFiles.Count; i++)
+                {
+                    byte[] nameBytes = Encoding.UTF8.GetBytes(inputFiles[i].RelPath.ToLowerInvariant());
+                    sha.AppendData(nameBytes);
+                    sha.AppendData(sep);
+                    using (var fs = new FileStream(inputFiles[i].FullPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+                    {
+                        byte[] lenBytes = BitConverter.GetBytes(fs.Length);
+                        sha.AppendData(lenBytes);
+                        int read;
+                        while ((read = fs.Read(buf, 0, buf.Length)) > 0)
+                        {
+                            sha.AppendData(buf, 0, read);
+                        }
+                    }
+
+                    sha.AppendData(sep);
+                }
+
+                byte[] hash = sha.GetHashAndReset();
+                var sb = new StringBuilder(hash.Length * 2 + 8);
+                sb.Append("sha256:");
+                for (int i = 0; i < hash.Length; i++)
+                {
+                    sb.Append(hash[i].ToString("x2"));
+                }
+
+                return sb.ToString();
+            }
         }
 
         private static long ComputePackageLatestFileWriteTimeUtcTicks()

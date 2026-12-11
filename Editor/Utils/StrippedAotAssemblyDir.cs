@@ -153,8 +153,11 @@ namespace ZLua.Utils
                 Directory.CreateDirectory(parentDir);
             }
 
-            string stagingDir = dstDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
-                + ".staging." + Guid.NewGuid().ToString("N");
+            string normalizedDst = dstDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            string stagingDir = normalizedDst + ".staging." + Guid.NewGuid().ToString("N");
+            string backupDir = normalizedDst + ".backup." + Guid.NewGuid().ToString("N");
+            bool movedOldToBackup = false;
+            bool committedNewDst = false;
 
             try
             {
@@ -183,63 +186,78 @@ namespace ZLua.Utils
                     return false;
                 }
 
-                // Phase 2: remove ALL existing DLLs in dstDir. Never swallow delete errors,
-                // otherwise locked stale DLLs would leak into CodeGenerator.
-                if (Directory.Exists(dstDir))
+                // Phase 2: atomically swap stagingDir into dstDir so a mid-move error can never leave partial DLLs.
+                if (Directory.Exists(normalizedDst))
                 {
-                    foreach (string oldDll in Directory.GetFiles(dstDir, "*.dll", SearchOption.TopDirectoryOnly))
-                    {
-                        try
-                        {
-                            File.Delete(oldDll);
-                        }
-                        catch (Exception ex)
-                        {
-                            Debug.LogError(
-                                $"[ZLua] Could not remove stale stripped AOT dll '{oldDll}' before mirroring: {ex.Message}");
-                            return false;
-                        }
-                    }
-                }
-                else
-                {
-                    Directory.CreateDirectory(dstDir);
-                }
-
-                // Phase 3: move staged DLLs into dstDir.
-                foreach (string staged in Directory.GetFiles(stagingDir, "*.dll", SearchOption.TopDirectoryOnly))
-                {
-                    string finalDst = Path.Combine(dstDir, Path.GetFileName(staged));
                     try
                     {
-                        File.Move(staged, finalDst);
+                        Directory.Move(normalizedDst, backupDir);
+                        movedOldToBackup = true;
                     }
                     catch (Exception ex)
                     {
                         Debug.LogError(
-                            $"[ZLua] Could not commit mirrored stripped AOT dll '{finalDst}': {ex.Message}");
+                            $"[ZLua] Could not move existing stripped AOT directory '{normalizedDst}' aside before mirroring: {ex.Message}");
                         return false;
                     }
                 }
 
-                // Phase 4: verify final dstDir manifest matches source manifest exactly.
-                if (!VerifyDllManifest(dstDir, expectedNames))
+                try
+                {
+                    Directory.Move(stagingDir, normalizedDst);
+                    committedNewDst = true;
+                }
+                catch (Exception ex)
                 {
                     Debug.LogError(
-                        $"[ZLua] Final stripped AOT dll manifest in '{dstDir}' does not match '{srcDir}'.");
+                        $"[ZLua] Could not commit staged stripped AOT directory '{normalizedDst}': {ex.Message}");
+                    if (movedOldToBackup && !Directory.Exists(normalizedDst) && Directory.Exists(backupDir))
+                    {
+                        try
+                        {
+                            Directory.Move(backupDir, normalizedDst);
+                            movedOldToBackup = false;
+                        }
+                        catch
+                        {
+                            // Best-effort rollback.
+                        }
+                    }
+                    return false;
+                }
+
+                // Phase 3: verify final dstDir manifest matches source manifest exactly.
+                if (!VerifyDllManifest(normalizedDst, expectedNames))
+                {
+                    Debug.LogError(
+                        $"[ZLua] Final stripped AOT dll manifest in '{normalizedDst}' does not match '{srcDir}'.");
+                    try
+                    {
+                        Directory.Delete(normalizedDst, recursive: true);
+                        committedNewDst = false;
+                        if (movedOldToBackup && Directory.Exists(backupDir))
+                        {
+                            Directory.Move(backupDir, normalizedDst);
+                            movedOldToBackup = false;
+                        }
+                    }
+                    catch
+                    {
+                        // Best-effort cleanup.
+                    }
                     return false;
                 }
 
                 Debug.Log(
                     $"[ZLua] Mirrored {expectedNames.Count} stripped AOT dll(s) from HybridCLR "
-                    + $"('{srcDir}' -> '{dstDir}').");
+                    + $"('{srcDir}' -> '{normalizedDst}').");
                 return true;
             }
             finally
             {
                 try
                 {
-                    if (Directory.Exists(stagingDir))
+                    if (!committedNewDst && Directory.Exists(stagingDir))
                     {
                         Directory.Delete(stagingDir, recursive: true);
                     }
@@ -247,6 +265,17 @@ namespace ZLua.Utils
                 catch
                 {
                     // Best-effort cleanup of temp staging dir.
+                }
+                try
+                {
+                    if (movedOldToBackup && Directory.Exists(backupDir))
+                    {
+                        Directory.Delete(backupDir, recursive: true);
+                    }
+                }
+                catch
+                {
+                    // Best-effort cleanup of backup dir.
                 }
             }
         }

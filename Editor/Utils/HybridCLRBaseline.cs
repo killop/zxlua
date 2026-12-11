@@ -63,40 +63,38 @@ namespace ZLua.Utils
             return File.ReadAllText(runtimeCpp, Encoding.UTF8).Contains(ZLuaMarker);
         }
 
-        private static string ReadBaselineStamp()
+        private static string BuildExpectedStamp(string hybridclrVersion)
         {
-            string path = CommonPaths.HybridCLRBaselineStampPath;
-            if (!File.Exists(path))
-            {
-                return null;
-            }
-
-            try
-            {
-                return File.ReadAllText(path, Encoding.UTF8).Trim();
-            }
-            catch (Exception)
-            {
-                return null;
-            }
-        }
-
-        private static bool BaselineExists()
-        {
-            string baseline = CommonPaths.HybridCLRBaselineLibil2cppDir;
-            return Directory.Exists(baseline)
-                   && File.Exists(RuntimeCppPath(baseline))
-                   && Directory.Exists(Path.Combine(baseline, "hybridclr"));
+            return $"{hybridclrVersion}|{Application.unityVersion}";
         }
 
         /// <summary>
         /// Leaves HybridCLR's <c>libil2cpp</c> in a pristine, un-overlaid state and
-        /// returns its path. Takes the snapshot on first use, refreshes it when
-        /// HybridCLR's version changed, and otherwise restores from it.
+        /// returns its path. When the live tree is confirmed clean (no ZLua overlay),
+        /// refreshes the baseline snapshot so updated upstream sources (e.g. Unity patch
+        /// upgrades or same-version HybridCLR reinstalls) are never overwritten by an
+        /// older snapshot. When the live tree already has ZLua's overlay, restores from
+        /// the matching baseline (keyed by HybridCLR version + Unity version).
         /// </summary>
         public static string EnsurePristineTree()
         {
             string libil2cpp = HybridCLRIntegration.LocalLibil2cppDir;
+            string currentVersion = HybridCLRIntegration.ReadInstalledVersion() ?? "unknown";
+            return EnsurePristineTree(
+                libil2cpp,
+                currentVersion,
+                CommonPaths.HybridCLRBaselineDir,
+                CommonPaths.HybridCLRBaselineLibil2cppDir,
+                CommonPaths.HybridCLRBaselineStampPath);
+        }
+
+        internal static string EnsurePristineTree(
+            string libil2cpp,
+            string currentVersion,
+            string baselineDir,
+            string baselineLibil2cppDir,
+            string baselineStampPath)
+        {
             if (string.IsNullOrEmpty(libil2cpp) || !Directory.Exists(libil2cpp))
             {
                 throw new InvalidOperationException(
@@ -104,53 +102,66 @@ namespace ZLua.Utils
                     + "Run 'HybridCLR/Installer' before 'ZLua/Install...'.");
             }
 
-            string currentVersion = HybridCLRIntegration.ReadInstalledVersion() ?? "unknown";
-            string baselineVersion = ReadBaselineStamp();
-            bool haveBaseline = BaselineExists();
-            bool versionMatches = haveBaseline
-                                  && string.Equals(baselineVersion, currentVersion, StringComparison.Ordinal);
+            string expectedStamp = BuildExpectedStamp(currentVersion ?? "unknown");
+            string baselineStamp = null;
+            if (File.Exists(baselineStampPath))
+            {
+                try
+                {
+                    baselineStamp = File.ReadAllText(baselineStampPath, Encoding.UTF8).Trim();
+                }
+                catch (Exception)
+                {
+                    baselineStamp = null;
+                }
+            }
 
-            if (haveBaseline && !versionMatches)
+            bool haveBaseline = Directory.Exists(baselineLibil2cppDir)
+                                && File.Exists(RuntimeCppPath(baselineLibil2cppDir))
+                                && Directory.Exists(Path.Combine(baselineLibil2cppDir, "hybridclr"));
+            bool stampMatches = haveBaseline
+                                && string.Equals(baselineStamp, expectedStamp, StringComparison.Ordinal);
+
+            // If the live tree does NOT carry ZLua's overlay, it is a confirmed clean upstream
+            // tree (initial install, Unity patch upgrade, or fresh HybridCLR/Installer run).
+            // Never overwrite a clean upstream tree with a cached baseline — refresh the snapshot instead!
+            if (!LooksOverlaid(libil2cpp))
             {
                 Debug.Log(
-                    $"[ZLua] HybridCLR baseline is stale (baseline='{baselineVersion}', "
-                    + $"installed='{currentVersion}'); discarding and re-snapshotting.");
-                DirectoryUtil.RemoveDir(CommonPaths.HybridCLRBaselineDir, true);
+                    $"[ZLua] Snapshotting pristine HybridCLR libil2cpp ({expectedStamp}) to {baselineDir}");
+                DirectoryUtil.RemoveDir(baselineDir, true);
+                Directory.CreateDirectory(baselineDir);
+                DirectoryUtil.CopyDir(libil2cpp, baselineLibil2cppDir, true);
+                File.WriteAllText(
+                    baselineStampPath,
+                    expectedStamp,
+                    new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+                return libil2cpp;
+            }
+
+            // Live tree already carries a ZLua overlay: we MUST restore from a matching baseline.
+            if (haveBaseline && !stampMatches)
+            {
+                Debug.Log(
+                    $"[ZLua] HybridCLR baseline is stale (baseline='{baselineStamp}', "
+                    + $"expected='{expectedStamp}'); discarding.");
+                DirectoryUtil.RemoveDir(baselineDir, true);
                 haveBaseline = false;
             }
 
             if (haveBaseline)
             {
-                // The live tree may or may not be overlaid; restoring is correct either
-                // way and is the only way to drop a previous overlay.
-                Debug.Log($"[ZLua] Restoring HybridCLR libil2cpp from baseline ({currentVersion}).");
-                DirectoryUtil.CopyDir(CommonPaths.HybridCLRBaselineLibil2cppDir, libil2cpp, true);
+                Debug.Log($"[ZLua] Restoring HybridCLR libil2cpp from baseline ({expectedStamp}).");
+                DirectoryUtil.CopyDir(baselineLibil2cppDir, libil2cpp, true);
                 return libil2cpp;
             }
 
-            // No usable baseline: the live tree must be clean, or we would snapshot an
-            // overlaid tree and permanently lose the pristine state.
-            if (LooksOverlaid(libil2cpp))
-            {
-                throw new InvalidOperationException(
-                    "[ZLua] HybridCLR's libil2cpp already contains a ZLua overlay, but ZLua has no "
-                    + "pristine baseline to restore from (it was deleted, or the overlay came from "
-                    + "another checkout).\n"
-                    + "Fix: re-run 'HybridCLR/Installer' to restore a clean libil2cpp, then re-run "
-                    + "'ZLua/Install...'.");
-            }
-
-            Debug.Log(
-                $"[ZLua] Snapshotting pristine HybridCLR libil2cpp ({currentVersion}) to "
-                + CommonPaths.HybridCLRBaselineDir);
-            Directory.CreateDirectory(CommonPaths.HybridCLRBaselineDir);
-            DirectoryUtil.CopyDir(libil2cpp, CommonPaths.HybridCLRBaselineLibil2cppDir, true);
-            File.WriteAllText(
-                CommonPaths.HybridCLRBaselineStampPath,
-                currentVersion,
-                new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
-
-            return libil2cpp;
+            throw new InvalidOperationException(
+                "[ZLua] HybridCLR's libil2cpp already contains a ZLua overlay, but ZLua has no "
+                + "matching pristine baseline to restore from (baseline missing, or Unity/HybridCLR "
+                + "version changed).\n"
+                + "Fix: re-run 'HybridCLR/Installer' to restore a clean libil2cpp, then re-run "
+                + "'ZLua/Install...'.");
         }
 
         /// <summary>

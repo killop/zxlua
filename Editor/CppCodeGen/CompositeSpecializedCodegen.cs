@@ -317,6 +317,8 @@ namespace ZLua.CppCodeGen
             writer.WriteLine("#include \"../marshal/TypedMarshal.h\"");
             writer.WriteLine("#include \"../marshal/StringMarshal.h\"");
             writer.WriteLine("#include \"../utils/LuaException.h\"");
+            writer.WriteLine("#include \"../utils/LuaUtil.h\"");
+            writer.WriteLine("#include \"../utils/LuaStackGuard.h\"");
             if (anyMemberNeedsWriteBarrier)
             {
                 writer.WriteLine("#include \"gc/GarbageCollector.h\"");
@@ -412,11 +414,14 @@ namespace ZLua.CppCodeGen
                 writer.DecreaseIndent();
                 writer.WriteLine("}");
 
+                writer.WriteLine("const int absTableIdx = lua_absindex(L, valueIdx);");
+                writer.WriteLine("if (!lua_checkstack(L, 6)) LuaException::Throw(\"zlua: Lua stack overflow\");");
+                writer.WriteLine("LuaStackGuard stackGuard(L);");
                 foreach (MemberSpec member in spec.Members)
                 {
                     writer.WriteLine("{");
                     writer.IncreaseIndent();
-                    writer.WriteLine("const int ft = lua_getfield(L, valueIdx, " + ToCStringLiteral(member.ClrName) + ");");
+                    writer.WriteLine("const int ft = LuaUtil::ProtectedGetField(L, absTableIdx, " + ToCStringLiteral(member.ClrName) + ");");
                     writer.WriteLine("if (ft == LUA_TNIL)");
                     writer.WriteLine("{");
                     writer.IncreaseIndent();
@@ -566,52 +571,7 @@ namespace ZLua.CppCodeGen
 
         private static string ToCStringLiteral(string value)
         {
-            if (value == null)
-            {
-                return "\"\"";
-            }
-
-            byte[] utf8 = Encoding.UTF8.GetBytes(value);
-            var sb = new StringBuilder(utf8.Length + 2);
-            sb.Append('"');
-            for (int i = 0; i < utf8.Length; i++)
-            {
-                byte b = utf8[i];
-                switch (b)
-                {
-                case (byte)'\\':
-                    sb.Append("\\\\");
-                    break;
-                case (byte)'"':
-                    sb.Append("\\\"");
-                    break;
-                case (byte)'\n':
-                    sb.Append("\\n");
-                    break;
-                case (byte)'\r':
-                    sb.Append("\\r");
-                    break;
-                case (byte)'\t':
-                    sb.Append("\\t");
-                    break;
-                default:
-                    if (b < 32 || b > 126)
-                    {
-                        // Fixed 3-digit octal escape avoids C++ greedy hex escape parsing (\x..) and char overflow.
-                        sb.Append('\\');
-                        sb.Append(Convert.ToString(b, 8).PadLeft(3, '0'));
-                    }
-                    else
-                    {
-                        sb.Append((char)b);
-                    }
-
-                    break;
-                }
-            }
-
-            sb.Append('"');
-            return sb.ToString();
+            return CodeWriter.ToCStringLiteral(value);
         }
     }
 }

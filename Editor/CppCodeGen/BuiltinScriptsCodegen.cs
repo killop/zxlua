@@ -16,18 +16,37 @@ namespace ZLua.CppCodeGen
 
         public void Generate()
         {
-
-            string globalsPath = CommonPaths.GetLuaLibScriptPath("globals.lua");
-            string libPath = CommonPaths.GetLuaLibScriptPath("zlualib.lua");
-            string xluaCompatPath = CommonPaths.GetLuaLibScriptPath("xluacompat.lua");
+            string globalsContent = ReadRequiredScript("globals.lua");
+            string libContent = ReadRequiredScript("zlualib.lua");
+            string xluaCompatContent = ReadRequiredScript("xluacompat.lua");
 
             var writer = new CodeWriter();
-            writer.WriteLine(EmbedLua("kZLuaGlobalsLua", File.Exists(globalsPath) ? File.ReadAllText(globalsPath, Encoding.UTF8) : string.Empty));
+            writer.WriteLine(EmbedLua("kZLuaGlobalsLua", globalsContent));
             writer.WriteLine();
-            writer.WriteLine(EmbedLua("kZLuaLibLua", File.Exists(libPath) ? File.ReadAllText(libPath, Encoding.UTF8) : string.Empty));
+            writer.WriteLine(EmbedLua("kZLuaLibLua", libContent));
             writer.WriteLine();
-            writer.WriteLine(EmbedLua("kZLuaXLuaCompatLua", File.Exists(xluaCompatPath) ? File.ReadAllText(xluaCompatPath, Encoding.UTF8) : string.Empty));
+            writer.WriteLine(EmbedLua("kZLuaXLuaCompatLua", xluaCompatContent));
             writer.Save(Path.Combine(_outputDir, "BuiltinScripts.inc"));
+        }
+
+        private static string ReadRequiredScript(string scriptName)
+        {
+            string path = CommonPaths.GetLuaLibScriptPath(scriptName);
+            if (string.IsNullOrEmpty(path) || !File.Exists(path))
+            {
+                throw new FileNotFoundException(
+                    $"[ZLua] BuiltinScriptsCodegen: required built-in Lua script '{scriptName}' not found at '{path}'.",
+                    path);
+            }
+
+            string content = File.ReadAllText(path, Encoding.UTF8);
+            if (string.IsNullOrWhiteSpace(content))
+            {
+                throw new InvalidDataException(
+                    $"[ZLua] BuiltinScriptsCodegen: required built-in Lua script '{scriptName}' at '{path}' is empty.");
+            }
+
+            return content;
         }
 
         private static string EmbedLua(string name, string content)

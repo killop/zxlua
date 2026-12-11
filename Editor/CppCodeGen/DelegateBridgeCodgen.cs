@@ -237,7 +237,7 @@ namespace ZLua.CppCodeGen
 
         private static bool IsInlineVec3CandidateType(TypeSig typeSig, LuaMarshalAsInfo marshalAs)
         {
-            if (typeSig == null || typeSig.IsByRef)
+            if (typeSig == null || typeSig.RemovePinnedAndModifiers().IsByRef)
                 return false;
             TypeSig bare = typeSig.RemovePinnedAndModifiers();
             if (bare == null || !bare.IsValueType)
@@ -525,13 +525,13 @@ namespace ZLua.CppCodeGen
             writer.WriteLine("#endif");
             writer.WriteLine("const int _funcTop = lua_gettop(L);");
 
-            bool hasByRefParam = binding.invokeMethod.ParamInfos.Any(p => p.type.IsByRef);
+            bool hasByRefParam = binding.invokeMethod.ParamInfos.Any(p => p.type.RemovePinnedAndModifiers().IsByRef);
             bool usedCtx = false;
             foreach (var param in binding.invokeMethod.ParamInfos)
             {
                 LuaMarshalAsInfo marshalAs = MarshalMetaUtil.GetLuaMarshalAsInfo(param.type, param.paramDef, ignoreMarshalAsFromParam: false);
                 string metaExpr = $"ctx->paramsMeta[{param.indexExcludedThis}]";
-                if (param.type.IsByRef)
+                if (param.type.RemovePinnedAndModifiers().IsByRef)
                 {
                     usedCtx = true;
                     writer.WriteLine("{");
@@ -607,7 +607,7 @@ namespace ZLua.CppCodeGen
                 }
                 foreach (var param in binding.invokeMethod.ParamInfos)
                 {
-                    if (!param.type.IsByRef)
+                    if (!param.type.RemovePinnedAndModifiers().IsByRef)
                     {
                         continue;
                     }
