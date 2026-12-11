@@ -105,6 +105,18 @@ index db4df82..8a3807f 100644
      case LUA_TSHRSTR:
        luaS_remove(L, gco2ts(o));  /* remove it from hash table */
        luaM_freemem(L, o, sizelstring(gco2ts(o)->shrlen));
+@@ -1029,9 +1059,9 @@ static l_mem atomic (lua_State *L) {
+ static lu_mem sweepstep (lua_State *L, global_State *g,
+                          int nextstate, GCObject **nextlist) {
+   if (g->sweepgc) {
+-    l_mem olddebt = g->GCdebt;
++    lu_mem oldtotal = gettotalbytes(g);
+     g->sweepgc = sweeplist(L, g->sweepgc, GCSWEEPMAX);
+-    g->GCestimate += g->GCdebt - olddebt;  /* update estimate */
++    g->GCestimate = (g->GCestimate + gettotalbytes(g)) - oldtotal;  /* update estimate */
+     if (g->sweepgc)  /* is there still something to sweep? */
+       return (GCSWEEPMAX * GCSWEEPCOST);
+   }
 @@ -1159,7 +1189,17 @@ void luaC_step (lua_State *L) {
  void luaC_fullgc (lua_State *L, int isemergency) {
    global_State *g = G(L);
@@ -562,7 +574,7 @@ new file mode 100644
 index 0000000..c5d8b4c
 --- /dev/null
 +++ b/src/zlua_fastmt.c
-@@ -0,0 +1,853 @@
+@@ -0,0 +1,862 @@
 +/*
 +** ZLua sealed-metatable and V3 extreme fast-path support for PUC-Rio Lua 5.3 VM.
 +*/
@@ -1180,11 +1192,13 @@ index 0000000..c5d8b4c
 +    lua_Number outNum = 0;
 +    int outBool = 0;
 +    ZLuaFastBlitInfo outBlit;
++    int wasLuaCi = isLua(L->ci);
++    ptrdiff_t savedCiTop = savestack(L, L->ci->top);
 +    int rc = zlua_fast_direct_get(L, ctx, udata, &outInt, &outNum, &outBool, &outBlit);
 +    if (rc != 0) {
-+      if (rc == 1) { res = restorestack(L, result); setivalue(res, outInt); return; }
-+      if (rc == 2) { res = restorestack(L, result); setfltvalue(res, outNum); return; }
-+      if (rc == 3) { res = restorestack(L, result); setbvalue(res, outBool); return; }
++      if (rc == 1) { if (wasLuaCi) L->ci->top = restorestack(L, savedCiTop); res = restorestack(L, result); setivalue(res, outInt); return; }
++      if (rc == 2) { if (wasLuaCi) L->ci->top = restorestack(L, savedCiTop); res = restorestack(L, result); setfltvalue(res, outNum); return; }
++      if (rc == 3) { if (wasLuaCi) L->ci->top = restorestack(L, savedCiTop); res = restorestack(L, result); setbvalue(res, outBool); return; }
 +      if (rc == 5) {
 +        size_t totalSize = outBlit.hdrSize + outBlit.payloadSize;
 +        Udata *u = luaS_newudata(L, totalSize);
@@ -1192,13 +1206,20 @@ index 0000000..c5d8b4c
 +        memcpy(dst, outBlit.hdr, outBlit.hdrSize);
 +        memcpy(dst + outBlit.hdrSize, outBlit.payload, outBlit.payloadSize);
 +        zlua_attach_ud_metatable(L, u, outBlit.mtRef);
++        if (wasLuaCi) L->ci->top = restorestack(L, savedCiTop);
 +        res = restorestack(L, result);
 +        setuvalue(L, res, u);
 +        luaC_checkGC(L);
 +        return;
 +      }
-+      if (rc == 4) { res = restorestack(L, result); setobjs2s(L, res, --L->top); return; }
++      if (rc == 4) {
++        res = restorestack(L, result);
++        setobjs2s(L, res, --L->top);
++        if (wasLuaCi) L->ci->top = restorestack(L, savedCiTop);
++        return;
++      }
 +    }
++    if (wasLuaCi) L->ci->top = restorestack(L, savedCiTop);
 +  }
 +  {
 +    StkId func;

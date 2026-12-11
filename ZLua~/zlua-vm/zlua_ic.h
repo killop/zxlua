@@ -81,7 +81,11 @@ typedef enum ZLuaICKind {
   ZLUA_IC_LIST_ZVEC3         = 36,
   ZLUA_IC_LIST_ZVEC2         = 37,
   ZLUA_IC_SZARRAY_ZVEC3      = 38,
-  ZLUA_IC_SZARRAY_ZVEC2      = 39
+  ZLUA_IC_SZARRAY_ZVEC2      = 39,
+
+  /* Per-loop Native JIT state stored directly at icTable[forLoopPc]. */
+  ZLUA_IC_FORLOOP_COMPILED   = 40,
+  ZLUA_IC_FORLOOP_FAILED     = 41
 } ZLuaICKind;
 
 /*

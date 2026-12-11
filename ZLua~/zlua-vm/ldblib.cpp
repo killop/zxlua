@@ -72,8 +72,16 @@ static int db_getuservalue (lua_State *L) {
 }
 
 
+#if defined(ZLUA_VM) && ZLUA_VM_INLINE_VEC
+LUA_API int zlua_is_inline_vec (lua_State *L, int idx);
+#endif
+
 static int db_setuservalue (lua_State *L) {
   luaL_checktype(L, 1, LUA_TUSERDATA);
+#if defined(ZLUA_VM) && ZLUA_VM_INLINE_VEC
+  if (zlua_is_inline_vec(L, 1))
+    return luaL_argerror(L, 1, "inline vector userdata does not support setuservalue");
+#endif
   luaL_checkany(L, 2);
   lua_settop(L, 2);
   lua_setuservalue(L, 1);

@@ -161,8 +161,8 @@ struct IROp {
   uint8_t  srcB;           /* virtual reg, or 0xFE = loop idx (R12), or 0xFF = imm */
   uint8_t  srcC;           /* virtual reg, or 0xFE = loop idx (R12), or 0xFF = imm */
   uint8_t  auxFlags;       /* bit0: srcA is f64 (for MAKE_ZVEC3_REGS), etc. */
-  uint16_t luaPc;          /* exact bytecode PC for Deopt / stack trace */
-  uint16_t deoptRestartPc; /* PC to restart at if pre-call guard fails (e.g. OP_SELF start) */
+  uint32_t luaPc;          /* exact bytecode PC for Deopt / stack trace (supports >65535-inst functions) */
+  uint32_t deoptRestartPc; /* PC to restart at if pre-call guard fails (e.g. OP_SELF start) */
   uint32_t liveMask;       /* bitmask of Lua regs [0..maxLuaReg-1] valid in vregs BEFORE this op */
   uint32_t u32A;           /* fieldOffset / itemsOff / compIdx / cbLuaReg */
   uint32_t u32B;           /* sizeOff / fullTt */

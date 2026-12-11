@@ -64,6 +64,22 @@
 #endif
 
 
+#if !defined(LUA_USE_LINUX) && !defined(LUA_USE_MACOSX) && !defined(LUA_USE_POSIX) && !defined(LUA_USE_WINDOWS) && !defined(LUA_USE_C89)
+#if defined(__APPLE__)
+#if defined(__has_include)
+#if __has_include(<TargetConditionals.h>)
+#include <TargetConditionals.h>
+#endif
+#endif
+#if (!defined(TARGET_OS_IPHONE) || !TARGET_OS_IPHONE) && (!defined(TARGET_OS_TV) || !TARGET_OS_TV) && (!defined(TARGET_OS_WATCH) || !TARGET_OS_WATCH)
+#define LUA_USE_MACOSX
+#endif
+#elif defined(__linux__) && !defined(__ANDROID__)
+#define LUA_USE_LINUX
+#endif
+#endif
+
+
 #if defined(LUA_USE_LINUX)
 #define LUA_USE_POSIX
 #define LUA_USE_DLOPEN		/* needs an extra library: -ldl */

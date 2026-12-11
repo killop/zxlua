@@ -765,6 +765,18 @@ LUA_API int lua_getuservalue (lua_State *L, int idx) {
   return ttnov(L->top - 1);
 }
 
+#if defined(ZLUA_VM) && ZLUA_VM_INLINE_VEC
+LUA_API int zlua_is_inline_vec (lua_State *L, int idx) {
+  StkId o;
+  int res;
+  lua_lock(L);
+  o = index2addr(L, idx);
+  res = ttis_zvec(o) ? 1 : 0;
+  lua_unlock(L);
+  return res;
+}
+#endif
+
 
 /*
 ** set functions (stack -> Lua)

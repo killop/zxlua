@@ -286,6 +286,20 @@ LUA_API void zlua_on_table_mutated (lua_State *L, Table *h) {
     if (++h->zlua_shape_ver == 0) h->zlua_shape_ver = 1;
   }
   if ((h->zlua_ic_cached & 4) != 0) {
+#if ZLUA_VM_INLINE_VEC
+    /* If a sealed inline-vec metatable's __index or __newindex table is monkey-patched/hotfixed
+    ** post-seal, disable direct inline fieldChar bypass so reads/writes route through __index/__newindex. */
+    for (int i = 1; i < G(L)->zlua_vtype_count; ++i) {
+      Table *vmt = G(L)->zlua_vtypes[i].mt;
+      if (vmt != NULL && vmt->zlua_mt_kind != 0 &&
+          ((ttistable(&vmt->zlua_index) && hvalue(&vmt->zlua_index) == h) ||
+           (ttistable(&vmt->zlua_newindex) && hvalue(&vmt->zlua_newindex) == h))) {
+        G(L)->zlua_vtypes[i].fieldChar[0] = 0;
+        G(L)->zlua_vtypes[i].fieldChar[1] = 0;
+        G(L)->zlua_vtypes[i].fieldChar[2] = 0;
+      }
+    }
+#endif
     zlua_ic_invalidate_all(L);
   }
 }
@@ -313,7 +327,15 @@ LUA_API int zlua_fast_try_push_cs_str (lua_State *L, const void *csStr) {
   if (g->zlua_cs_str_key[slot] == csStr && g->zlua_cs_str_val[slot] != NULL) {
     lua_lock(L);
     luaD_checkstack(L, 1);
-    setsvalue2n(L, L->top, g->zlua_cs_str_val[slot]);
+    /* Re-read after luaD_checkstack: stack growth can trigger emergency GC -> luaS_clearcache. */
+    TString *ts = g->zlua_cs_str_val[slot];
+    if (g->zlua_cs_str_key[slot] != csStr || ts == NULL) {
+      lua_unlock(L);
+      return 0;
+    }
+    if (!isLua(L->ci) && L->ci->top < L->top + 1)
+      L->ci->top = L->top + 1;
+    setsvalue2n(L, L->top, ts);
     L->top++;
     lua_unlock(L);
     return 1;
@@ -1246,7 +1268,9 @@ static void zlua_writeback_zvec_from_slot (lua_State *L, const TValue *boxedSlot
   memcpy(fv, pay, (size_t)dims * sizeof(float));
   TValue *dst = NULL;
   if (targetMode == 1) {
-    dst = restorestack(L, targetOff);
+    StkId slot = restorestack(L, targetOff);
+    if (slot < L->top)
+      dst = slot;
   }
   else if (targetMode == 2 && L->ci != NULL && isLua(L->ci) && ttisLclosure(L->ci->func)) {
     LClosure *lcl = clLvalue(L->ci->func);
@@ -1258,7 +1282,7 @@ static void zlua_writeback_zvec_from_slot (lua_State *L, const TValue *boxedSlot
     if (uvIdx >= 0 && uvIdx < ccl->nupvalues)
       dst = &ccl->upvalue[uvIdx];
   }
-  if (dst != NULL) {
+  if (dst != NULL && rttype(dst) == origZvecTt) {
     if (dims == 3) { setzvec3value(dst, origZvecTt, fv[0], fv[1], fv[2]); }
     else { setzvec2value(dst, origZvecTt, fv[0], fv[1]); }
   }
@@ -1279,8 +1303,17 @@ LUA_API void zlua_vm_call_getter (lua_State *L, const TValue *f,
     lua_Number outNum = 0;
     int outBool = 0;
     ZLuaFastBlitInfo outBlit;
+    int wasLuaCi = isLua(L->ci);
+    ptrdiff_t savedCiTop = wasLuaCi ? savestack(L, L->ci->top) : 0;
     int rc = zlua_fast_direct_get(L, ctx, udata, &outInt, &outNum, &outBool, &outBlit);
     if (rc != 0) {
+      if (rc == 4) {
+        res = restorestack(L, result);
+        setobjs2s(L, res, --L->top);
+        if (wasLuaCi) L->ci->top = restorestack(L, savedCiTop);
+        return;
+      }
+      if (wasLuaCi) L->ci->top = restorestack(L, savedCiTop);
       if (rc == 1) { res = restorestack(L, result); setivalue(res, outInt); return; }
       if (rc == 2) { res = restorestack(L, result); setfltvalue(res, outNum); return; }
       if (rc == 3) { res = restorestack(L, result); setbvalue(res, outBool); return; }
@@ -1310,8 +1343,8 @@ LUA_API void zlua_vm_call_getter (lua_State *L, const TValue *f,
         return;
       }
 #endif
-      if (rc == 4) { res = restorestack(L, result); setobjs2s(L, res, --L->top); return; }
     }
+    if (wasLuaCi) L->ci->top = restorestack(L, savedCiTop);
   }
   {
     luaD_checkstack(L, 2);
@@ -1486,7 +1519,11 @@ LUA_API void zlua_vm_call_indexer_set (lua_State *L, const TValue *f,
   TValue objCopy = *obj;
   TValue keyCopy = *key;
   TValue valCopy = *val;
+#if defined(ZLUA_VM) && ZLUA_VM_INLINE_VEC
+  if (!objIsZvec && ttisCclosure(&fCopy)) {
+#else
   if (ttisCclosure(&fCopy)) {
+#endif
     const CClosure *cl = clCvalue(&fCopy);
     if (cl->f == zlua_fast_call_instance && cl->nupvalues >= 3 && ttislightuserdata(&cl->upvalue[2])) {
       ZLuaFastFrame frame;
@@ -1501,55 +1538,13 @@ LUA_API void zlua_vm_call_indexer_set (lua_State *L, const TValue *f,
       setobj2s(L, pinned + 2, &keyCopy);
       setobj2s(L, pinned + 3, &valCopy);
       L->top = pinned + 4;
-#if defined(ZLUA_VM) && ZLUA_VM_INLINE_VEC
-      int preboxedFast = 0;
-      if (objIsZvec && targetMode != 0 && g_zlua_rt_layout.initialized) {
-        preboxedFast = zlua_prebox_zvec_at_slot(L, savestack(L, pinned + 1), origZvecTt);
-        pinned = restorestack(L, pinnedOff);
-      }
-#endif
       handled = zlua_fast_invoke_indexer_set(L, mctx, pinned + 1, pinned + 2, pinned + 3);
       pinned = restorestack(L, pinnedOff);
       fCopy = *(pinned + 0);
       objCopy = *(pinned + 1);
       keyCopy = *(pinned + 2);
       valCopy = *(pinned + 3);
-#if defined(ZLUA_VM) && ZLUA_VM_INLINE_VEC
-      int writebackReady = 0;
-      float wbVec[3] = { 0.0f, 0.0f, 0.0f };
-      if (handled && preboxedFast && ttisfulluserdata(pinned + 1)) {
-        const Udata *u = uvalue(pinned + 1);
-        const size_t payloadOff = (size_t)g_zlua_rt_layout.byValPayloadOffset;
-        const size_t copySz = (((origZvecTt & 0xFF) == LUA_TZVEC3_TAG) ? 3 : 2) * sizeof(float);
-        if (u->len >= payloadOff + copySz) {
-          memcpy(wbVec, (const uint8_t *)getudatamem(u) + payloadOff, copySz);
-          writebackReady = 1;
-        }
-      }
-#endif
       zlua_fast_leave_frame(L, &frame);
-#if defined(ZLUA_VM) && ZLUA_VM_INLINE_VEC
-      if (writebackReady) {
-        TValue *dst = NULL;
-        if (targetMode == 1) {
-          dst = restorestack(L, objOff);
-        } else if (targetMode == 2 && isLua(L->ci) && ttisLclosure(L->ci->func)) {
-          LClosure *lcl = clLvalue(L->ci->func);
-          if (objUvIdx >= 0 && objUvIdx < lcl->nupvalues && lcl->upvals[objUvIdx] != NULL)
-            dst = lcl->upvals[objUvIdx]->v;
-        } else if (targetMode == 3 && ttisCclosure(L->ci->func)) {
-          CClosure *ccl = clCvalue(L->ci->func);
-          if (objUvIdx >= 0 && objUvIdx < ccl->nupvalues)
-            dst = &ccl->upvalue[objUvIdx];
-        }
-        if (dst != NULL && rttype(dst) == origZvecTt) {
-          if ((origZvecTt & 0xFF) == LUA_TZVEC3_TAG)
-            setzvec3value(dst, origZvecTt, wbVec[0], wbVec[1], wbVec[2]);
-          else
-            setzvec2value(dst, origZvecTt, wbVec[0], wbVec[1]);
-        }
-      }
-#endif
       if (handled)
         return;
     }
