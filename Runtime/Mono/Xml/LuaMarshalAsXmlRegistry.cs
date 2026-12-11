@@ -420,11 +420,24 @@ namespace ZLua
 
             case LuaMarshalAsXmlTargetKind.Field:
             {
-                FieldInfo field = type.GetField(
-                    rule.MemberName,
-                    BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static);
+                const BindingFlags declaredFlags = BindingFlags.Public | BindingFlags.NonPublic
+                                                   | BindingFlags.Instance | BindingFlags.Static
+                                                   | BindingFlags.DeclaredOnly;
+                FieldInfo field = type.GetField(rule.MemberName, declaredFlags);
                 if (field == null)
                 {
+                    FieldInfo inherited = type.GetField(
+                        rule.MemberName,
+                        BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static);
+                    if (inherited != null)
+                    {
+                        throw new LuaMarshalAsConfigurationException(
+                            "[ZLua] MarshalAs XML Field '" + rule.MemberName + "' is inherited from "
+                            + inherited.DeclaringType?.FullName + " and not declared on "
+                            + type.FullName + " in " + rule.SourcePath
+                            + "; declare the rule on the declaring type instead.");
+                    }
+
                     throw new LuaMarshalAsConfigurationException(
                         "[ZLua] MarshalAs XML Field '" + rule.MemberName + "' not found on "
                         + type.FullName + " in " + rule.SourcePath);
@@ -437,11 +450,24 @@ namespace ZLua
 
             case LuaMarshalAsXmlTargetKind.Property:
             {
-                PropertyInfo property = type.GetProperty(
-                    rule.MemberName,
-                    BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static);
+                const BindingFlags declaredFlags = BindingFlags.Public | BindingFlags.NonPublic
+                                                   | BindingFlags.Instance | BindingFlags.Static
+                                                   | BindingFlags.DeclaredOnly;
+                PropertyInfo property = type.GetProperty(rule.MemberName, declaredFlags);
                 if (property == null)
                 {
+                    PropertyInfo inherited = type.GetProperty(
+                        rule.MemberName,
+                        BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static);
+                    if (inherited != null)
+                    {
+                        throw new LuaMarshalAsConfigurationException(
+                            "[ZLua] MarshalAs XML Property '" + rule.MemberName + "' is inherited from "
+                            + inherited.DeclaringType?.FullName + " and not declared on "
+                            + type.FullName + " in " + rule.SourcePath
+                            + "; declare the rule on the declaring type instead.");
+                    }
+
                     throw new LuaMarshalAsConfigurationException(
                         "[ZLua] MarshalAs XML Property '" + rule.MemberName + "' not found on "
                         + type.FullName + " in " + rule.SourcePath);
@@ -541,42 +567,211 @@ namespace ZLua
             return null;
         }
 
-        private static MethodBase ResolveMethod(Type type, string methodName, string signature, string sourcePath)
+        internal static string NormalizeMethodNameWithGenericArity(
+            string methodName,
+            string signature,
+            string genericArityAttr,
+            string sourcePath,
+            bool isAlias)
+        {
+            if (string.IsNullOrWhiteSpace(genericArityAttr))
+            {
+                return methodName;
+            }
+
+            string trimmed = genericArityAttr.Trim();
+            if (!int.TryParse(trimmed, out int attrArity) || attrArity < 0)
+            {
+                ThrowXmlConfigError(
+                    isAlias,
+                    "[ZLua] " + (isAlias ? "LuaAlias" : "MarshalAs")
+                    + " XML Method/@genericArity must be a non-negative integer (got '" + genericArityAttr + "') in " + sourcePath);
+            }
+
+            ParseMethodNameAndSignatureArity(methodName, signature, sourcePath, isAlias, out string baseName, out int parsedArity, out _);
+            if (parsedArity >= 0 && parsedArity != attrArity)
+            {
+                ThrowXmlConfigError(
+                    isAlias,
+                    "[ZLua] " + (isAlias ? "LuaAlias" : "MarshalAs")
+                    + " XML Method '" + methodName + signature + "' has conflicting genericArity='" + attrArity
+                    + "' (already specifies arity " + parsedArity + ") in " + sourcePath);
+            }
+
+            return baseName + "`" + attrArity;
+        }
+
+        private static void ThrowXmlConfigError(bool isAlias, string message)
+        {
+            if (isAlias)
+            {
+                throw new LuaAliasConfigurationException(message);
+            }
+
+            throw new LuaMarshalAsConfigurationException(message);
+        }
+
+        private static bool TryParseNonNegativeDigits(string s, int start, int length, out int value)
+        {
+            value = -1;
+            if (length <= 0 || start < 0 || start + length > s.Length)
+            {
+                return false;
+            }
+
+            int acc = 0;
+            for (int i = 0; i < length; i++)
+            {
+                char c = s[start + i];
+                if (c < '0' || c > '9')
+                {
+                    return false;
+                }
+
+                if (acc > (int.MaxValue - (c - '0')) / 10)
+                {
+                    return false;
+                }
+
+                acc = acc * 10 + (c - '0');
+            }
+
+            value = acc;
+            return true;
+        }
+
+        internal static void ParseMethodNameAndSignatureArity(
+            string methodName,
+            string signature,
+            string sourcePath,
+            bool isAlias,
+            out string baseName,
+            out int expectedGenericArity,
+            out string paramSignature)
+        {
+            baseName = methodName ?? string.Empty;
+            int nameArity = -1;
+            int tick = baseName.LastIndexOf('`');
+            if (tick > 0 && TryParseNonNegativeDigits(baseName, tick + 1, baseName.Length - tick - 1, out int parsedNameArity))
+            {
+                nameArity = parsedNameArity;
+                baseName = baseName.Substring(0, tick);
+            }
+
+            paramSignature = signature ?? "()";
+            int sigArity = -1;
+            if (paramSignature.Length >= 4 && paramSignature[0] == '<')
+            {
+                int close = paramSignature.IndexOf('>');
+                if (close > 1
+                    && close + 1 < paramSignature.Length
+                    && paramSignature[close + 1] == '('
+                    && TryParseNonNegativeDigits(paramSignature, 1, close - 1, out int parsedAngleArity))
+                {
+                    sigArity = parsedAngleArity;
+                    paramSignature = paramSignature.Substring(close + 1);
+                }
+            }
+            else if (paramSignature.Length >= 3 && paramSignature[0] == '`')
+            {
+                int paren = paramSignature.IndexOf('(');
+                if (paren > 1 && TryParseNonNegativeDigits(paramSignature, 1, paren - 1, out int parsedTickArity))
+                {
+                    sigArity = parsedTickArity;
+                    paramSignature = paramSignature.Substring(paren);
+                }
+            }
+
+            if (nameArity >= 0 && sigArity >= 0 && nameArity != sigArity)
+            {
+                ThrowXmlConfigError(
+                    isAlias,
+                    "[ZLua] " + (isAlias ? "LuaAlias" : "MarshalAs")
+                    + " XML Method '" + methodName + signature
+                    + "' has conflicting generic arities between name and signature in " + sourcePath);
+            }
+
+            expectedGenericArity = nameArity >= 0 ? nameArity : sigArity;
+        }
+
+        internal static MethodBase ResolveDeclaredMethod(
+            Type type,
+            string methodName,
+            string signature,
+            string sourcePath,
+            bool isAlias)
         {
             const BindingFlags flags = BindingFlags.Public | BindingFlags.NonPublic
                                        | BindingFlags.Instance | BindingFlags.Static
                                        | BindingFlags.DeclaredOnly;
 
+            ParseMethodNameAndSignatureArity(
+                methodName, signature, sourcePath, isAlias,
+                out string baseName, out int expectedArity, out string paramSig);
+
+            var matches = new List<MethodBase>(2);
             MethodInfo[] methods = type.GetMethods(flags);
             for (int i = 0; i < methods.Length; i++)
             {
                 MethodInfo method = methods[i];
-                if (!string.Equals(method.Name, methodName, StringComparison.Ordinal))
+                if (!string.Equals(method.Name, baseName, StringComparison.Ordinal))
                 {
                     continue;
                 }
 
-                if (string.Equals(FormatMethodSignature(method), signature, StringComparison.Ordinal))
+                if (expectedArity >= 0)
                 {
-                    return method;
+                    int actualArity = method.IsGenericMethodDefinition ? method.GetGenericArguments().Length : 0;
+                    if (actualArity != expectedArity)
+                    {
+                        continue;
+                    }
+                }
+
+                if (string.Equals(FormatMethodSignature(method), paramSig, StringComparison.Ordinal))
+                {
+                    matches.Add(method);
                 }
             }
 
-            if (string.Equals(methodName, ".ctor", StringComparison.Ordinal))
+            if (string.Equals(baseName, ".ctor", StringComparison.Ordinal) && expectedArity <= 0)
             {
                 ConstructorInfo[] ctors = type.GetConstructors(flags);
                 for (int i = 0; i < ctors.Length; i++)
                 {
-                    if (string.Equals(FormatMethodSignature(ctors[i]), signature, StringComparison.Ordinal))
+                    if (string.Equals(FormatMethodSignature(ctors[i]), paramSig, StringComparison.Ordinal))
                     {
-                        return ctors[i];
+                        matches.Add(ctors[i]);
                     }
                 }
             }
 
-            throw new LuaMarshalAsConfigurationException(
-                "[ZLua] MarshalAs XML Method '" + methodName + signature + "' not found on "
+            if (matches.Count == 1)
+            {
+                return matches[0];
+            }
+
+            string kindLabel = isAlias ? "LuaAlias" : "MarshalAs";
+            if (matches.Count > 1)
+            {
+                ThrowXmlConfigError(
+                    isAlias,
+                    "[ZLua] Ambiguous " + kindLabel + " XML Method '" + methodName + signature + "' on "
+                    + type.FullName + " (" + matches.Count + " matching overloads) in " + sourcePath
+                    + "; disambiguate generic arity via name=\"" + baseName + "`0\" / name=\"" + baseName
+                    + "`1\", genericArity=\"N\", or signature=\"<N>" + paramSig + "\".");
+            }
+
+            ThrowXmlConfigError(
+                isAlias,
+                "[ZLua] " + kindLabel + " XML Method '" + methodName + signature + "' not found on "
                 + type.FullName + " in " + sourcePath);
+            return null;
+        }
+
+        private static MethodBase ResolveMethod(Type type, string methodName, string signature, string sourcePath)
+        {
+            return ResolveDeclaredMethod(type, methodName, signature, sourcePath, isAlias: false);
         }
     }
 }

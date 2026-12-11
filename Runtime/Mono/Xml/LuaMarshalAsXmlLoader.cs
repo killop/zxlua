@@ -229,10 +229,11 @@ namespace ZLua
         {
             string methodName = RequireAttr(methodEl, "name", filePath);
             string signature = RequireAttr(methodEl, "signature", filePath);
+            string genericArityAttr = methodEl.HasAttribute("genericArity") ? methodEl.GetAttribute("genericArity") : null;
 
             foreach (XmlAttribute attr in methodEl.Attributes)
             {
-                if (attr.Name == "name" || attr.Name == "signature")
+                if (attr.Name == "name" || attr.Name == "signature" || attr.Name == "genericArity")
                 {
                     continue;
                 }
@@ -240,6 +241,9 @@ namespace ZLua
                 throw new LuaMarshalAsConfigurationException(
                     "[ZLua] Unsupported Method attribute '@" + attr.Name + "' in " + filePath);
             }
+
+            methodName = LuaMarshalAsXmlRegistry.NormalizeMethodNameWithGenericArity(
+                methodName, signature, genericArityAttr, filePath, isAlias: false);
 
             foreach (XmlNode child in methodEl.ChildNodes)
             {
@@ -348,7 +352,9 @@ namespace ZLua
                     + "; params T[] uses default szarray rules (single stack slot: userdata / table / nil).");
             }
 
-            if (!Enum.TryParse(typeName, ignoreCase: false, out LuaMarshalType marshalType))
+            if (!Enum.TryParse(typeName, ignoreCase: false, out LuaMarshalType marshalType)
+                || !Enum.IsDefined(typeof(LuaMarshalType), marshalType)
+                || !string.Equals(marshalType.ToString(), typeName, StringComparison.Ordinal))
             {
                 throw new LuaMarshalAsConfigurationException(
                     "[ZLua] Unknown MarshalAs type '" + typeName + "' in " + filePath);

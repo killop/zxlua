@@ -180,7 +180,7 @@ namespace ZLua.Marshaling
 
         private const BindingFlags StaticAny = BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
         private static readonly MethodInfo s_absIndex = typeof(LuaDll).GetMethod(nameof(LuaDll.lua_absindex));
-        private static readonly MethodInfo s_getField = typeof(LuaDll).GetMethod(nameof(LuaDll.lua_getfield));
+        private static readonly MethodInfo s_getField = typeof(CompositeMarshal).GetMethod(nameof(CompositeMarshal.ProtectedGetField), StaticAny);
         private static readonly MethodInfo s_setField = typeof(LuaDll).GetMethod(nameof(LuaDll.lua_setfield));
         private static readonly MethodInfo s_getTop = typeof(LuaDll).GetMethod(nameof(LuaDll.lua_gettop));
         private static readonly MethodInfo s_createTable = typeof(LuaDll).GetMethod(nameof(LuaDll.lua_createtable));

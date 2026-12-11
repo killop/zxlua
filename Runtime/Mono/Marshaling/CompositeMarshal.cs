@@ -31,6 +31,17 @@ namespace ZLua.Marshaling
     {
         internal static object Pop(IntPtr L, int valueIdx, Type declaredType, LuaMarshalBinding binding)
         {
+            if (binding?.MarshalType == LuaMarshalType.Bytes)
+            {
+                return declaredType == typeof(string)
+                    ? (object)BytesMarshal.ReadStringAsOctets(L, valueIdx)
+                    : BytesMarshal.ReadByteArray(L, valueIdx);
+            }
+            if (binding?.MarshalType == LuaMarshalType.UserData)
+            {
+                return ObjectMarshal.Pop(L, valueIdx, declaredType);
+            }
+
             if (binding == null || !binding.IsComposite)
             {
                 return TypedMarshal.PopObject(L, valueIdx, declaredType);
@@ -51,6 +62,20 @@ namespace ZLua.Marshaling
             if (declaredType == typeof(void))
             {
                 return 0;
+            }
+
+            if (binding?.MarshalType == LuaMarshalType.Bytes)
+            {
+                if (declaredType == typeof(string))
+                    BytesMarshal.PushStringAsOctets(L, (string)value);
+                else
+                    BytesMarshal.PushByteArray(L, (byte[])value);
+                return 1;
+            }
+            if (binding?.MarshalType == LuaMarshalType.UserData)
+            {
+                ObjectMarshal.Push(L, value, declaredType);
+                return 1;
             }
 
             if (binding != null && binding.MarshalType == LuaMarshalType.ActualTypeUserData)
@@ -87,6 +112,41 @@ namespace ZLua.Marshaling
             return binding.StackSlots;
         }
 
+        internal static LuaDataType ProtectedGetField(IntPtr L, int absTableIndex, string fieldName)
+        {
+            if (LuaDll.lua_checkstack(L, 6) == 0)
+            {
+                LuaCallbackBoundary.Throw("zlua: Lua stack overflow while reading table fields");
+            }
+
+            if (LuaDll.lua_istable(L, absTableIndex))
+            {
+                if (LuaDll.lua_getmetatable(L, absTableIndex) == 0)
+                {
+                    BytesMarshal.PushStringAsOctets(L, fieldName);
+                    return LuaDll.lua_rawget(L, absTableIndex);
+                }
+
+                LuaDll.lua_pop(L, 1);
+            }
+
+            int savedTop = LuaDll.lua_gettop(L);
+            try
+            {
+                LuaDll.lua_pushvalue(L, absTableIndex);
+                BytesMarshal.PushStringAsOctets(L, fieldName);
+                LuaDataType vt = ZLua.Lvm.XLuaCompatRuntimeMono.ProtectedGetTable(L);
+                // ProtectedGetTable leaves [..., tblCopy, val]; remove tblCopy so caller pops 1 slot.
+                LuaDll.lua_remove(L, -2);
+                return vt;
+            }
+            catch
+            {
+                LuaDll.lua_settop(L, savedTop);
+                throw;
+            }
+        }
+
         internal static object PopTable(IntPtr L, int index, Type declaredType, LuaMarshalMemberBinding[] members)
         {
             Type nullableUnderlying = Nullable.GetUnderlyingType(declaredType);
@@ -107,11 +167,12 @@ namespace ZLua.Marshaling
                     $"zlua: expected table for LuaMarshalType.Table ({declaredType.FullName}), got {LuaDll.lua_type(L, index)}");
             }
 
+            int absIndex = LuaDll.lua_absindex(L, index);
             object instance = Activator.CreateInstance(declaredType);
             for (int i = 0; i < members.Length; i++)
             {
                 LuaMarshalMemberBinding entry = members[i];
-                LuaDataType fieldType = LuaDll.lua_getfield(L, index, entry.ClrName);
+                LuaDataType fieldType = ProtectedGetField(L, absIndex, entry.ClrName);
                 try
                 {
                     if (fieldType == LuaDataType.Nil)

@@ -23,6 +23,7 @@
 #endif
 
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.Runtime.CompilerServices;
 using ZLua.Utils;
@@ -33,6 +34,84 @@ namespace ZLua.Marshaling
     {
         private const ulong MaxExactDoubleUInt64 = 1UL << 53;
         private const long MaxExactDoubleInt64 = 1L << 53;
+
+        private const int BaseBoxedPruneThreshold = 4096;
+        private static readonly Dictionary<long, WeakReference<object>> s_boxedInt64Cache =
+            new Dictionary<long, WeakReference<object>>();
+        private static readonly Dictionary<ulong, WeakReference<object>> s_boxedUInt64Cache =
+            new Dictionary<ulong, WeakReference<object>>();
+        private static int s_nextInt64PruneThreshold = BaseBoxedPruneThreshold;
+        private static int s_nextUInt64PruneThreshold = BaseBoxedPruneThreshold;
+
+        private static void PruneDeadWeakRefs<TKey>(Dictionary<TKey, WeakReference<object>> cache)
+        {
+            List<TKey> dead = null;
+            foreach (KeyValuePair<TKey, WeakReference<object>> kv in cache)
+            {
+                if (!kv.Value.TryGetTarget(out _))
+                {
+                    (dead ?? (dead = new List<TKey>())).Add(kv.Key);
+                }
+            }
+
+            if (dead != null)
+            {
+                for (int i = 0; i < dead.Count; i++)
+                {
+                    cache.Remove(dead[i]);
+                }
+            }
+        }
+
+        internal static object GetCanonicalBoxedInt64(long v)
+        {
+            if (s_boxedInt64Cache.TryGetValue(v, out WeakReference<object> wr) && wr.TryGetTarget(out object existing))
+            {
+                return existing;
+            }
+
+            if (s_boxedInt64Cache.Count >= s_nextInt64PruneThreshold)
+            {
+                PruneDeadWeakRefs(s_boxedInt64Cache);
+                long doubled = (long)s_boxedInt64Cache.Count * 2L;
+                s_nextInt64PruneThreshold = doubled > int.MaxValue
+                    ? int.MaxValue
+                    : Math.Max(BaseBoxedPruneThreshold, (int)doubled);
+            }
+
+            object boxed = v;
+            s_boxedInt64Cache[v] = new WeakReference<object>(boxed);
+            return boxed;
+        }
+
+        internal static object GetCanonicalBoxedUInt64(ulong v)
+        {
+            if (s_boxedUInt64Cache.TryGetValue(v, out WeakReference<object> wr) && wr.TryGetTarget(out object existing))
+            {
+                return existing;
+            }
+
+            if (s_boxedUInt64Cache.Count >= s_nextUInt64PruneThreshold)
+            {
+                PruneDeadWeakRefs(s_boxedUInt64Cache);
+                long doubled = (long)s_boxedUInt64Cache.Count * 2L;
+                s_nextUInt64PruneThreshold = doubled > int.MaxValue
+                    ? int.MaxValue
+                    : Math.Max(BaseBoxedPruneThreshold, (int)doubled);
+            }
+
+            object boxed = v;
+            s_boxedUInt64Cache[v] = new WeakReference<object>(boxed);
+            return boxed;
+        }
+
+        internal static void ResetBoxedNumericCaches()
+        {
+            s_boxedInt64Cache.Clear();
+            s_boxedUInt64Cache.Clear();
+            s_nextInt64PruneThreshold = BaseBoxedPruneThreshold;
+            s_nextUInt64PruneThreshold = BaseBoxedPruneThreshold;
+        }
 
         private static bool TryUnwrapRawObject(IntPtr L, int idx, out object target)
         {
@@ -167,10 +246,37 @@ namespace ZLua.Marshaling
                     return b;
                 }
 
+                if (LuaDll.lua_type(L, idx) == LuaDataType.UserData
+                    && ObjectRegistry.TryGetObject(L, idx, out object udObj)
+                    && udObj is bool udBool)
+                {
+                    return udBool;
+                }
+
                 LuaCallbackBoundary.Throw($"zlua argument mismatch: expected boolean at index {idx}");
             }
 
             return LuaDll.lua_toboolean(L, idx) != 0;
+        }
+
+        internal static object PopEnumObject(IntPtr L, int idx, Type enumType)
+        {
+            if (LuaDll.lua_type(L, idx) == LuaDataType.UserData && ObjectRegistry.TryGetObject(L, idx, out object udObj))
+            {
+                if (udObj is XLua.RawObject raw)
+                {
+                    udObj = raw.Target;
+                }
+
+                if (udObj != null && enumType.IsInstanceOfType(udObj))
+                {
+                    return udObj;
+                }
+            }
+
+            Type underlying = Enum.GetUnderlyingType(enumType);
+            object rawNum = TypedMarshal.PopPrimitive(L, idx, underlying);
+            return Enum.ToObject(enumType, rawNum);
         }
 
         internal static void PushInt8(IntPtr L, sbyte v) => LuaDll.lua_pushinteger(L, v);
@@ -238,7 +344,7 @@ namespace ZLua.Marshaling
             }
             else
             {
-                ObjectMarshal.Push(L, v, typeof(long));
+                ObjectMarshal.Push(L, GetCanonicalBoxedInt64(v), typeof(long));
             }
 #else
             LuaDll.lua_pushinteger(L, v);
@@ -260,7 +366,7 @@ namespace ZLua.Marshaling
             }
             else
             {
-                ObjectMarshal.Push(L, v, typeof(ulong));
+                ObjectMarshal.Push(L, GetCanonicalBoxedUInt64(v), typeof(ulong));
             }
 #else
             // Lua 5.3+: lua_Integer is 64-bit signed; store full 64-bit unsigned bit-pattern losslessly.
@@ -363,7 +469,7 @@ namespace ZLua.Marshaling
                 }
 
                 double d = LuaDll.lua_tonumber(L, idx);
-                if (double.IsNaN(d) || double.IsInfinity(d) || d < (double)decimal.MinValue || d > (double)decimal.MaxValue)
+                if (double.IsNaN(d) || double.IsInfinity(d) || d <= (double)decimal.MinValue || d >= (double)decimal.MaxValue)
                 {
                     ThrowNumberOutOfRange(idx, d, "System.Decimal");
                 }
@@ -388,7 +494,7 @@ namespace ZLua.Marshaling
                     if (isU) return (decimal)ru;
                     if (isF)
                     {
-                        if (double.IsNaN(rd) || double.IsInfinity(rd) || rd < (double)decimal.MinValue || rd > (double)decimal.MaxValue)
+                        if (double.IsNaN(rd) || double.IsInfinity(rd) || rd <= (double)decimal.MinValue || rd >= (double)decimal.MaxValue)
                         {
                             ThrowNumberOutOfRange(idx, rd, "System.Decimal");
                         }

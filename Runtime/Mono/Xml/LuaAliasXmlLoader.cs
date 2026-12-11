@@ -137,6 +137,22 @@ namespace ZLua
                 string methodName = RequireAttr(el, "name", filePath);
                 string signature = RequireAttr(el, "signature", filePath);
                 string alias = RequireAttr(el, "alias", filePath);
+                string genericArityAttr = el.HasAttribute("genericArity") ? el.GetAttribute("genericArity") : null;
+
+                foreach (XmlAttribute attr in el.Attributes)
+                {
+                    if (attr.Name == "name" || attr.Name == "signature" || attr.Name == "alias" || attr.Name == "genericArity")
+                    {
+                        continue;
+                    }
+
+                    throw new LuaAliasConfigurationException(
+                        "[ZLua] Unsupported Method attribute '@" + attr.Name + "' in " + filePath);
+                }
+
+                methodName = LuaMarshalAsXmlRegistry.NormalizeMethodNameWithGenericArity(
+                    methodName, signature, genericArityAttr, filePath, isAlias: true);
+
                 if (string.IsNullOrWhiteSpace(alias))
                 {
                     throw new LuaAliasConfigurationException(

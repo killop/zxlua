@@ -115,8 +115,14 @@ namespace ZLua.Marshaling
             for (int i = 0; i < length; i++)
             {
                 LuaDll.lua_rawgeti(L, absIndex, i + 1);
-                SetElement1D(L, newArray, i, -1, elementType);
-                LuaDll.lua_pop(L, 1);
+                try
+                {
+                    SetElement1D(L, newArray, i, -1, elementType);
+                }
+                finally
+                {
+                    LuaDll.lua_pop(L, 1);
+                }
             }
 
             return newArray;

@@ -184,9 +184,18 @@ namespace ZLua.Marshaling
         /// </summary>
         internal static unsafe T PopValue<T>(IntPtr L, int index) where T : unmanaged
         {
-            if (LuaDll.lua_type(L, index) == LuaDataType.Table)
+            LuaDataType luaType = LuaDll.lua_type(L, index);
+            if (luaType == LuaDataType.Table)
             {
                 return (T)PopFromLuaTable(L, index, typeof(T));
+            }
+
+            if (luaType == LuaDataType.UserData
+                && ObjectRegistry.TryGetObject(L, index, out object obj)
+                && obj is XLua.RawObject raw
+                && raw.Target is T rawVal)
+            {
+                return rawVal;
             }
 
             return AsRef<T>(L, index);
@@ -277,59 +286,119 @@ namespace ZLua.Marshaling
             }
         }
 
+        private const int MaxTablePopDepth = 32;
+        [ThreadStatic]
+        private static HashSet<IntPtr> s_activePopTables;
+        [ThreadStatic]
+        private static int s_popTableDepth;
+
+        private static LuaDataType SafeGetTableField(IntPtr L, int absIndex, string fieldName, bool ownOnly)
+        {
+            if (LuaDll.lua_checkstack(L, 6) == 0)
+            {
+                LuaCallbackBoundary.Throw("zlua: Lua stack overflow while reading table fields");
+            }
+
+            if (ownOnly)
+            {
+                BytesMarshal.PushStringAsOctets(L, fieldName);
+                return LuaDll.lua_rawget(L, absIndex);
+            }
+
+            int savedTop = LuaDll.lua_gettop(L);
+            try
+            {
+                LuaDll.lua_pushvalue(L, absIndex);
+                BytesMarshal.PushStringAsOctets(L, fieldName);
+                LuaDataType vt = ZLua.Lvm.XLuaCompatRuntimeMono.ProtectedGetTable(L);
+                // ProtectedGetTable leaves [..., tblCopy, val]; remove tblCopy so caller pops 1 slot.
+                LuaDll.lua_remove(L, -2);
+                return vt;
+            }
+            catch
+            {
+                LuaDll.lua_settop(L, savedTop);
+                throw;
+            }
+        }
+
         internal static object PopFromLuaTable(IntPtr L, int index, Type targetType)
         {
             int absIndex = LuaDll.lua_absindex(L, index);
-            object instance = Activator.CreateInstance(targetType);
-            FieldInfo[] fields = targetType.GetFields(BindingFlags.Public | BindingFlags.Instance);
-            for (int i = 0; i < fields.Length; i++)
+            if (s_popTableDepth >= MaxTablePopDepth)
             {
-                FieldInfo field = fields[i];
-                if (field.IsInitOnly || field.IsLiteral)
-                {
-                    continue;
-                }
-
-                LuaDataType fieldLuaType = LuaDll.lua_getfield(L, absIndex, field.Name);
-                try
-                {
-                    if (fieldLuaType != LuaDataType.Nil)
-                    {
-                        object val = TypedMarshal.PopObject(L, -1, field.FieldType);
-                        field.SetValue(instance, val);
-                    }
-                }
-                finally
-                {
-                    LuaDll.lua_pop(L, 1);
-                }
+                LuaCallbackBoundary.Throw($"zlua: table-to-{targetType.Name} conversion exceeded max depth ({MaxTablePopDepth}); possible cyclic table");
             }
 
-            PropertyInfo[] props = targetType.GetProperties(BindingFlags.Public | BindingFlags.Instance);
-            for (int i = 0; i < props.Length; i++)
+            IntPtr tblPtr = LuaDll.lua_topointer(L, absIndex);
+            HashSet<IntPtr> active = s_activePopTables ?? (s_activePopTables = new HashSet<IntPtr>());
+            if (tblPtr != IntPtr.Zero && !active.Add(tblPtr))
             {
-                PropertyInfo prop = props[i];
-                if (!prop.CanWrite || prop.GetIndexParameters().Length != 0)
-                {
-                    continue;
-                }
-
-                LuaDataType propLuaType = LuaDll.lua_getfield(L, absIndex, prop.Name);
-                try
-                {
-                    if (propLuaType != LuaDataType.Nil)
-                    {
-                        object val = TypedMarshal.PopObject(L, -1, prop.PropertyType);
-                        prop.SetValue(instance, val, null);
-                    }
-                }
-                finally
-                {
-                    LuaDll.lua_pop(L, 1);
-                }
+                LuaCallbackBoundary.Throw($"zlua: cyclic Lua table detected while converting to {targetType.Name}");
             }
 
-            return instance;
+            s_popTableDepth++;
+            try
+            {
+                object instance = Activator.CreateInstance(targetType);
+                FieldInfo[] fields = targetType.GetFields(BindingFlags.Public | BindingFlags.Instance);
+                for (int i = 0; i < fields.Length; i++)
+                {
+                    FieldInfo field = fields[i];
+                    if (field.IsInitOnly || field.IsLiteral)
+                    {
+                        continue;
+                    }
+
+                    LuaDataType fieldLuaType = SafeGetTableField(L, absIndex, field.Name, targetType.IsClass);
+                    try
+                    {
+                        if (fieldLuaType != LuaDataType.Nil)
+                        {
+                            object val = TypedMarshal.PopObject(L, -1, field.FieldType);
+                            field.SetValue(instance, val);
+                        }
+                    }
+                    finally
+                    {
+                        LuaDll.lua_pop(L, 1);
+                    }
+                }
+
+                PropertyInfo[] props = targetType.GetProperties(BindingFlags.Public | BindingFlags.Instance);
+                for (int i = 0; i < props.Length; i++)
+                {
+                    PropertyInfo prop = props[i];
+                    if (!prop.CanWrite || prop.SetMethod == null || !prop.SetMethod.IsPublic || prop.GetIndexParameters().Length != 0)
+                    {
+                        continue;
+                    }
+
+                    LuaDataType propLuaType = SafeGetTableField(L, absIndex, prop.Name, targetType.IsClass);
+                    try
+                    {
+                        if (propLuaType != LuaDataType.Nil)
+                        {
+                            object val = TypedMarshal.PopObject(L, -1, prop.PropertyType);
+                            prop.SetValue(instance, val, null);
+                        }
+                    }
+                    finally
+                    {
+                        LuaDll.lua_pop(L, 1);
+                    }
+                }
+
+                return instance;
+            }
+            finally
+            {
+                s_popTableDepth--;
+                if (tblPtr != IntPtr.Zero)
+                {
+                    active.Remove(tblPtr);
+                }
+            }
         }
 
         internal static unsafe void TryWriteBackByVal(IntPtr L, int index, Type structType, object updatedValue)

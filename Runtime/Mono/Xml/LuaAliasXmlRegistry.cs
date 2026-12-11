@@ -211,40 +211,7 @@ namespace ZLua
 
         private MethodBase ResolveMethod(Type type, string methodName, string signature, string sourcePath)
         {
-            const BindingFlags flags = BindingFlags.Public | BindingFlags.NonPublic
-                                       | BindingFlags.Instance | BindingFlags.Static
-                                       | BindingFlags.DeclaredOnly;
-
-            MethodInfo[] methods = type.GetMethods(flags);
-            for (int i = 0; i < methods.Length; i++)
-            {
-                MethodInfo method = methods[i];
-                if (!string.Equals(method.Name, methodName, StringComparison.Ordinal))
-                {
-                    continue;
-                }
-
-                if (string.Equals(LuaMarshalAsXmlRegistry.FormatMethodSignature(method), signature, StringComparison.Ordinal))
-                {
-                    return method;
-                }
-            }
-
-            if (string.Equals(methodName, ".ctor", StringComparison.Ordinal))
-            {
-                ConstructorInfo[] ctors = type.GetConstructors(flags);
-                for (int i = 0; i < ctors.Length; i++)
-                {
-                    if (string.Equals(LuaMarshalAsXmlRegistry.FormatMethodSignature(ctors[i]), signature, StringComparison.Ordinal))
-                    {
-                        return ctors[i];
-                    }
-                }
-            }
-
-            throw new LuaAliasConfigurationException(
-                "[ZLua] LuaAlias XML Method '" + methodName + signature + "' not found on "
-                + type.FullName + " in " + sourcePath);
+            return LuaMarshalAsXmlRegistry.ResolveDeclaredMethod(type, methodName, signature, sourcePath, isAlias: true);
         }
 
         private Assembly FindAssembly(string assemblyName)

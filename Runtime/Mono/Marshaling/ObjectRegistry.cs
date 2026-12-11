@@ -31,12 +31,25 @@ namespace ZLua.Marshaling
     {
         private const uint InvalidSlotIndex = uint.MaxValue;
 
+        private readonly struct CacheEntry
+        {
+            public readonly int CacheKey;
+            public readonly long CacheToken;
+
+            public CacheEntry(int cacheKey, long cacheToken)
+            {
+                CacheKey = cacheKey;
+                CacheToken = cacheToken;
+            }
+        }
+
         private static int s_objectCacheRef = LuaConsts.LuaNoRef;
-        private static readonly Dictionary<ObjectViewKey, int> s_objectViewRefs = new Dictionary<ObjectViewKey, int>();
+        private static readonly Dictionary<ObjectViewKey, CacheEntry> s_objectViewRefs = new Dictionary<ObjectViewKey, CacheEntry>();
         // Manage weak-table integer keys in C# instead of luaL_ref/luaL_unref on a __mode="v" table
         // (luaL_ref stores freelist links inside the weak table itself and corrupts when GC clears entries).
         private static readonly Stack<int> s_freeCacheKeys = new Stack<int>();
         private static int s_nextCacheKey = 1;
+        private static long s_nextCacheToken = 1;
         private static readonly ObjectSlotRegistry s_objectSlots = new ObjectSlotRegistry();
         private static readonly LuaCSFunction s_onRelease = OnReleaseObjectUserData;
 
@@ -80,15 +93,16 @@ namespace ZLua.Marshaling
             public uint Register(object obj, Type viewType)
             {
                 uint slotIndex = AllocateSlot();
-                _slots[slotIndex] = new ObjectSlot { Obj = obj, ViewType = viewType, CacheKey = 0 };
+                _slots[slotIndex] = new ObjectSlot { Obj = obj, ViewType = viewType, CacheKey = 0, CacheToken = 0 };
                 return slotIndex;
             }
 
-            public void SetCacheKey(uint slotIndex, int cacheKey)
+            public void SetCacheEntry(uint slotIndex, int cacheKey, long cacheToken)
             {
                 if (slotIndex < (uint)_nextSlotIndex)
                 {
                     _slots[slotIndex].CacheKey = cacheKey;
+                    _slots[slotIndex].CacheToken = cacheToken;
                 }
             }
 
@@ -165,6 +179,7 @@ namespace ZLua.Marshaling
             public object Obj;
             public Type ViewType;
             public int CacheKey;
+            public long CacheToken;
         }
 
         internal static void Initialize(IntPtr L)
@@ -190,6 +205,7 @@ namespace ZLua.Marshaling
             s_freeCacheKeys.Clear();
             s_nextCacheKey = 1;
             s_objectSlots.Clear();
+            PrimitiveMarshal.ResetBoxedNumericCaches();
             if (s_objectCacheRef != LuaConsts.LuaNoRef)
             {
                 if (L != IntPtr.Zero)
@@ -397,8 +413,8 @@ namespace ZLua.Marshaling
                         LuaDll.lua_pop(L, 1);
                     }
 
-                    RemoveFromObjectCache(L, slot.Obj, slot.ViewType, slot.CacheKey);
-                    s_objectSlots.SetCacheKey(slotIndex, 0);
+                    RemoveFromObjectCache(L, slot.Obj, slot.ViewType, slot.CacheKey, slot.CacheToken);
+                    s_objectSlots.SetCacheEntry(slotIndex, 0, 0);
                     s_objectSlots.UpdateViewType(slotIndex, targetType);
                     if (!s_objectViewRefs.ContainsKey(new ObjectViewKey(slot.Obj, targetType)))
                     {
@@ -433,7 +449,7 @@ namespace ZLua.Marshaling
                 ObjectSlot slot = s_objectSlots.Get(ud->SlotIndex);
                 s_objectSlots.Unregister(ud->SlotIndex);
                 ud->SlotIndex = InvalidSlotIndex;
-                RemoveFromObjectCache(L, slot.Obj, slot.ViewType, slot.CacheKey);
+                RemoveFromObjectCache(L, slot.Obj, slot.ViewType, slot.CacheKey, slot.CacheToken);
             }
         }
 
@@ -461,7 +477,7 @@ namespace ZLua.Marshaling
                 ObjectSlot slot = s_objectSlots.Get(ud->SlotIndex);
                 s_objectSlots.Unregister(ud->SlotIndex);
                 ud->SlotIndex = InvalidSlotIndex;
-                RemoveFromObjectCache(L, slot.Obj, slot.ViewType, slot.CacheKey);
+                RemoveFromObjectCache(L, slot.Obj, slot.ViewType, slot.CacheKey, slot.CacheToken);
             }
 
             return 0;
@@ -494,19 +510,19 @@ namespace ZLua.Marshaling
         private static bool TryPushCachedObject(IntPtr L, object obj, Type viewType)
         {
             ObjectViewKey key = new ObjectViewKey(obj, viewType);
-            if (!s_objectViewRefs.TryGetValue(key, out int cacheKey))
+            if (!s_objectViewRefs.TryGetValue(key, out CacheEntry entry))
             {
                 return false;
             }
 
             LuaDll.lua_rawgeti(L, LuaConsts.LuaRegistryIndex, s_objectCacheRef);
-            LuaDll.lua_rawgeti(L, -1, cacheKey);
+            LuaDll.lua_rawgeti(L, -1, entry.CacheKey);
             LuaDll.lua_remove(L, -2);
 
             if (LuaDll.lua_type(L, -1) != LuaDataType.UserData)
             {
                 LuaDll.lua_pop(L, 1);
-                InvalidateCacheEntry(L, key, cacheKey);
+                InvalidateCacheEntry(L, key, entry);
                 return false;
             }
 
@@ -515,7 +531,7 @@ namespace ZLua.Marshaling
                 if ((ulong)LuaDll.lua_rawlen(L, -1) < (ulong)sizeof(ZLuaObjectUserData))
                 {
                     LuaDll.lua_pop(L, 1);
-                    InvalidateCacheEntry(L, key, cacheKey);
+                    InvalidateCacheEntry(L, key, entry);
                     return false;
                 }
 
@@ -525,10 +541,11 @@ namespace ZLua.Marshaling
                     || !ud->Header.IsByObj
                     || !ReferenceEquals(slot.Obj, obj)
                     || slot.ViewType != viewType
+                    || slot.CacheToken != entry.CacheToken
                     || ud->SlotIndex == InvalidSlotIndex)
                 {
                     LuaDll.lua_pop(L, 1);
-                    InvalidateCacheEntry(L, key, cacheKey);
+                    InvalidateCacheEntry(L, key, entry);
                     return false;
                 }
             }
@@ -564,31 +581,34 @@ namespace ZLua.Marshaling
             int absUserdataIndex = LuaDll.lua_absindex(L, userdataIndex);
             ObjectViewKey key = new ObjectViewKey(obj, viewType);
 
-            if (s_objectViewRefs.TryGetValue(key, out int existing))
+            if (s_objectViewRefs.TryGetValue(key, out CacheEntry existing))
             {
                 s_objectViewRefs.Remove(key);
-                ReleaseCacheKey(L, existing);
+                ReleaseCacheKey(L, existing.CacheKey);
             }
 
             int cacheKey = AllocateCacheKey();
+            long cacheToken = s_nextCacheToken++;
             LuaDll.lua_rawgeti(L, LuaConsts.LuaRegistryIndex, s_objectCacheRef);
             LuaDll.lua_pushvalue(L, absUserdataIndex);
             LuaDll.lua_rawseti(L, -2, cacheKey);
             LuaDll.lua_pop(L, 1);
-            s_objectViewRefs[key] = cacheKey;
-            s_objectSlots.SetCacheKey(slotIndex, cacheKey);
+            s_objectViewRefs[key] = new CacheEntry(cacheKey, cacheToken);
+            s_objectSlots.SetCacheEntry(slotIndex, cacheKey, cacheToken);
         }
 
-        private static void RemoveFromObjectCache(IntPtr L, object obj, Type viewType, int expectedCacheKey)
+        private static void RemoveFromObjectCache(IntPtr L, object obj, Type viewType, int expectedCacheKey, long expectedCacheToken)
         {
-            if (obj == null || viewType == null || expectedCacheKey <= 0 || s_objectCacheRef == LuaConsts.LuaNoRef)
+            if (obj == null || viewType == null || expectedCacheKey <= 0 || expectedCacheToken <= 0 || s_objectCacheRef == LuaConsts.LuaNoRef)
             {
                 return;
             }
 
             ObjectViewKey key = new ObjectViewKey(obj, viewType);
-            // Identity guard: only evict if this userdata still owns the current cache slot.
-            if (!s_objectViewRefs.TryGetValue(key, out int currentCacheKey) || currentCacheKey != expectedCacheKey)
+            // Identity guard: compare monotonic CacheToken (immune to LIFO cacheKey reuse ABA).
+            if (!s_objectViewRefs.TryGetValue(key, out CacheEntry current)
+                || current.CacheToken != expectedCacheToken
+                || current.CacheKey != expectedCacheKey)
             {
                 return;
             }
@@ -597,12 +617,14 @@ namespace ZLua.Marshaling
             ReleaseCacheKey(L, expectedCacheKey);
         }
 
-        private static void InvalidateCacheEntry(IntPtr L, ObjectViewKey key, int cacheKey)
+        private static void InvalidateCacheEntry(IntPtr L, ObjectViewKey key, CacheEntry expected)
         {
-            if (s_objectViewRefs.TryGetValue(key, out int currentCacheKey) && currentCacheKey == cacheKey)
+            if (s_objectViewRefs.TryGetValue(key, out CacheEntry current)
+                && current.CacheToken == expected.CacheToken
+                && current.CacheKey == expected.CacheKey)
             {
                 s_objectViewRefs.Remove(key);
-                ReleaseCacheKey(L, cacheKey);
+                ReleaseCacheKey(L, expected.CacheKey);
             }
         }
     }

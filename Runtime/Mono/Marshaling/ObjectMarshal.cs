@@ -19,13 +19,56 @@
 // SOFTWARE.
 
 using System;
-using System.Collections.Generic;
 using ZLua.Utils;
 
 namespace ZLua.Marshaling
 {
     internal static class ObjectMarshal
     {
+        private static bool TryPushXLuaCompatObject(IntPtr L, object obj)
+        {
+            if (obj is XLua.LuaBase luaBase)
+            {
+                int luaRef = luaBase.GetValidatedLuaReference();
+                LuaDll.lua_rawgeti(L, LuaConsts.LuaRegistryIndex, luaRef);
+                return true;
+            }
+
+            if (obj is XLua.IXLuaTableProxy xluaProxy)
+            {
+                XLua.LuaTable underlyingTable = xluaProxy.UnderlyingTable;
+                if (underlyingTable != null)
+                {
+                    int luaRef = underlyingTable.GetValidatedLuaReference();
+                    LuaDll.lua_rawgeti(L, LuaConsts.LuaRegistryIndex, luaRef);
+                }
+                else
+                {
+                    LuaDll.lua_pushnil(L);
+                }
+
+                return true;
+            }
+
+            if (obj is ZLua.Lvm.ILuaTableBackedProxy monoProxy)
+            {
+                XLua.LuaTable underlyingTable = monoProxy.UnderlyingTable;
+                if (underlyingTable != null)
+                {
+                    int luaRef = underlyingTable.GetValidatedLuaReference();
+                    LuaDll.lua_rawgeti(L, LuaConsts.LuaRegistryIndex, luaRef);
+                }
+                else
+                {
+                    LuaDll.lua_pushnil(L);
+                }
+
+                return true;
+            }
+
+            return false;
+        }
+
         internal static void Push(IntPtr L, object obj, Type viewType)
         {
             if (obj == null)
@@ -34,10 +77,17 @@ namespace ZLua.Marshaling
                 return;
             }
 
-            if (obj is XLua.LuaBase luaBase)
+            if (obj is long boxedI64 && (viewType == null || viewType == typeof(long) || viewType == typeof(object)))
             {
-                int luaRef = luaBase.GetValidatedLuaReference();
-                LuaDll.lua_rawgeti(L, LuaConsts.LuaRegistryIndex, luaRef);
+                obj = PrimitiveMarshal.GetCanonicalBoxedInt64(boxedI64);
+            }
+            else if (obj is ulong boxedU64 && (viewType == null || viewType == typeof(ulong) || viewType == typeof(object)))
+            {
+                obj = PrimitiveMarshal.GetCanonicalBoxedUInt64(boxedU64);
+            }
+
+            if (TryPushXLuaCompatObject(L, obj))
+            {
                 return;
             }
 
@@ -58,10 +108,17 @@ namespace ZLua.Marshaling
                 return;
             }
 
-            if (obj is XLua.LuaBase luaBase)
+            if (obj is long boxedI64)
             {
-                int luaRef = luaBase.GetValidatedLuaReference();
-                LuaDll.lua_rawgeti(L, LuaConsts.LuaRegistryIndex, luaRef);
+                obj = PrimitiveMarshal.GetCanonicalBoxedInt64(boxedI64);
+            }
+            else if (obj is ulong boxedU64)
+            {
+                obj = PrimitiveMarshal.GetCanonicalBoxedUInt64(boxedU64);
+            }
+
+            if (TryPushXLuaCompatObject(L, obj))
+            {
                 return;
             }
 
@@ -211,9 +268,28 @@ namespace ZLua.Marshaling
                         LuaCallbackBoundary.Throw("zlua not supported: mdarray cannot be popped from a table");
                     }
 
+                    if (declaredType.IsInterface)
+                    {
+                        if (!ZLua.Lvm.LuaTableInterfaceProxyFactory.CanCreateProxy(declaredType))
+                        {
+                            LuaCallbackBoundary.Throw($"zlua argument mismatch: table value cannot be proxied to interface {declaredType.FullName}");
+                        }
+
+                        LuaDll.lua_pushvalue(L, objIndex);
+                        XLua.LuaTable tempTbl = XLua.LuaBase.CreateTable(LuaDll.luaL_ref(L, LuaConsts.LuaRegistryIndex));
+                        try
+                        {
+                            return tempTbl.CastToType(declaredType);
+                        }
+                        finally
+                        {
+                            tempTbl.Dispose();
+                        }
+                    }
+
                     if (declaredType.IsClass && !declaredType.IsAbstract && declaredType.GetConstructor(Type.EmptyTypes) != null)
                     {
-                        if (IsGenericListOrDictionaryType(declaredType))
+                        if (XLua.LuaTable.GetCollectionContract(declaredType, out _) != null)
                         {
                             LuaDll.lua_pushvalue(L, objIndex);
                             XLua.LuaTable tempTbl = XLua.LuaBase.CreateTable(LuaDll.luaL_ref(L, LuaConsts.LuaRegistryIndex));
@@ -257,17 +333,6 @@ namespace ZLua.Marshaling
                     LuaCallbackBoundary.Throw($"zlua argument mismatch: unsupported object type: {type}");
                     return null;
             }
-        }
-
-        private static bool IsGenericListOrDictionaryType(Type type)
-        {
-            if (type == null || !type.IsGenericType)
-            {
-                return false;
-            }
-
-            Type def = type.GetGenericTypeDefinition();
-            return def == typeof(List<>) || def == typeof(Dictionary<,>);
         }
 
         private static bool IsAssignableRuntime(Type declaredType, Type runtimeType)

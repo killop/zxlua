@@ -184,9 +184,7 @@ namespace ZLua.Marshaling
 
             if (declaredType.IsEnum)
             {
-                Type underlying = Enum.GetUnderlyingType(declaredType);
-                object raw = PopPrimitive(L, index, underlying);
-                return Enum.ToObject(declaredType, raw);
+                return PrimitiveMarshal.PopEnumObject(L, index, declaredType);
             }
 
             if (PointerMarshal.IsPointerLikeType(declaredType))
@@ -291,7 +289,7 @@ namespace ZLua.Marshaling
             }
         }
 
-        private static object PopPrimitive(IntPtr L, int index, Type type)
+        internal static object PopPrimitive(IntPtr L, int index, Type type)
         {
             if (type == typeof(bool)) return PrimitiveMarshal.PopBool(L, index);
             if (type == typeof(sbyte)) return PrimitiveMarshal.PopInt8(L, index);
