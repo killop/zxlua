@@ -94,6 +94,9 @@ namespace ZLua.Mt
     {
         private static readonly Dictionary<Type, TypeBinding> s_bindings = new Dictionary<Type, TypeBinding>();
         private static readonly HashSet<Type> s_privateAccessible = new HashSet<Type>();
+        private static readonly object s_xluaExtLock = new object();
+        private static List<Type> s_xluaExtensionClasses;
+        private static int s_xluaExtAssemblyCount;
 
         private const BindingFlags PublicDeclared =
         BindingFlags.Public | BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly;
@@ -875,7 +878,44 @@ namespace ZLua.Mt
 
                         if (existing.MethodOverloads == null)
                         {
+                            if (HasSameSignature(existing.Method, method))
+                            {
+                                if (IsMoreDerived(method, existing.Method))
+                                {
+                                    existing.Method = method;
+                                }
+
+                                continue;
+                            }
+
                             existing.MethodOverloads = new List<MethodInfo> { existing.Method };
+                        }
+                        else
+                        {
+                            bool replacedOrHidden = false;
+                            for (int k = 0; k < existing.MethodOverloads.Count; k++)
+                            {
+                                MethodInfo prev = existing.MethodOverloads[k];
+                                if (HasSameSignature(prev, method))
+                                {
+                                    if (IsMoreDerived(method, prev))
+                                    {
+                                        existing.MethodOverloads[k] = method;
+                                        if (k == 0)
+                                        {
+                                            existing.Method = method;
+                                        }
+                                    }
+
+                                    replacedOrHidden = true;
+                                    break;
+                                }
+                            }
+
+                            if (replacedOrHidden)
+                            {
+                                continue;
+                            }
                         }
 
                         existing.MethodOverloads.Add(method);
@@ -1010,7 +1050,135 @@ namespace ZLua.Mt
                 walk = walk.BaseType;
             }
 
+            List<Type> xluaExts = GetXLuaExtensionClasses();
+            for (int i = 0; i < xluaExts.Count; i++)
+            {
+                Type ext = xluaExts[i];
+                if (seen.Add(ext))
+                {
+                    result.Add(ext);
+                }
+            }
+
             return result;
+        }
+
+        private static bool HasSameSignature(MethodInfo a, MethodInfo b)
+        {
+            if (a == null || b == null)
+            {
+                return false;
+            }
+
+            if (a.IsStatic != b.IsStatic || a.IsGenericMethodDefinition != b.IsGenericMethodDefinition)
+            {
+                return false;
+            }
+
+            if (a.IsGenericMethodDefinition && a.GetGenericArguments().Length != b.GetGenericArguments().Length)
+            {
+                return false;
+            }
+
+            ParameterInfo[] pa = a.GetParameters();
+            ParameterInfo[] pb = b.GetParameters();
+            if (pa.Length != pb.Length)
+            {
+                return false;
+            }
+
+            for (int i = 0; i < pa.Length; i++)
+            {
+                if (pa[i].ParameterType != pb[i].ParameterType)
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        private static bool IsMoreDerived(MethodInfo candidate, MethodInfo existing)
+        {
+            Type dc = candidate.DeclaringType;
+            Type de = existing.DeclaringType;
+            return dc != null && de != null && dc != de && de.IsAssignableFrom(dc);
+        }
+
+        private static List<Type> GetXLuaExtensionClasses()
+        {
+            Assembly[] assemblies = AppDomain.CurrentDomain.GetAssemblies();
+            lock (s_xluaExtLock)
+            {
+                if (s_xluaExtensionClasses != null && s_xluaExtAssemblyCount == assemblies.Length)
+                {
+                    return s_xluaExtensionClasses;
+                }
+
+                var found = new List<Type>();
+                for (int a = 0; a < assemblies.Length; a++)
+                {
+                    Assembly asm = assemblies[a];
+                    if (asm.IsDynamic)
+                    {
+                        continue;
+                    }
+
+                    string asmName = asm.GetName().Name;
+                    if (string.IsNullOrEmpty(asmName)
+                        || asmName.StartsWith("System", StringComparison.Ordinal)
+                        || asmName.StartsWith("Microsoft", StringComparison.Ordinal)
+                        || asmName == "mscorlib"
+                        || asmName == "netstandard"
+                        || asmName.StartsWith("Mono.", StringComparison.Ordinal))
+                    {
+                        continue;
+                    }
+
+                    Type[] types;
+                    try
+                    {
+                        types = asm.GetTypes();
+                    }
+                    catch (ReflectionTypeLoadException rtle)
+                    {
+                        types = rtle.Types;
+                    }
+                    catch
+                    {
+                        continue;
+                    }
+
+                    if (types == null)
+                    {
+                        continue;
+                    }
+
+                    for (int i = 0; i < types.Length; i++)
+                    {
+                        Type t = types[i];
+                        if (t == null || !t.IsAbstract || !t.IsSealed || t.IsGenericTypeDefinition)
+                        {
+                            continue;
+                        }
+
+                        if (!t.IsDefined(typeof(System.Runtime.CompilerServices.ExtensionAttribute), inherit: false))
+                        {
+                            continue;
+                        }
+
+                        if (t.IsDefined(typeof(XLua.LuaCallCSharpAttribute), inherit: false)
+                            || t.IsDefined(typeof(XLua.ReflectionUseAttribute), inherit: false))
+                        {
+                            found.Add(t);
+                        }
+                    }
+                }
+
+                s_xluaExtensionClasses = found;
+                s_xluaExtAssemblyCount = assemblies.Length;
+                return found;
+            }
         }
 
         private static void RegisterInstanceMethod(TypeBinding binding, Type ownerType, MethodInfo method)

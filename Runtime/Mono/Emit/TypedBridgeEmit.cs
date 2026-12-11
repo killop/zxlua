@@ -67,6 +67,8 @@ namespace ZLua.Emit
         private static readonly MethodInfo s_pushFloat = Require(typeof(PrimitiveMarshal), nameof(PrimitiveMarshal.PushFloat));
         private static readonly MethodInfo s_popDouble = Require(typeof(PrimitiveMarshal), nameof(PrimitiveMarshal.PopDouble));
         private static readonly MethodInfo s_pushDouble = Require(typeof(PrimitiveMarshal), nameof(PrimitiveMarshal.PushDouble));
+        private static readonly MethodInfo s_popDecimal = Require(typeof(PrimitiveMarshal), nameof(PrimitiveMarshal.PopDecimal));
+        private static readonly MethodInfo s_pushDecimal = Require(typeof(PrimitiveMarshal), nameof(PrimitiveMarshal.PushDecimal));
         private static readonly MethodInfo s_popIntPtr = Require(typeof(PrimitiveMarshal), nameof(PrimitiveMarshal.PopIntPtr));
         private static readonly MethodInfo s_pushIntPtr = Require(typeof(PrimitiveMarshal), nameof(PrimitiveMarshal.PushIntPtr));
         private static readonly MethodInfo s_popUIntPtr = Require(typeof(PrimitiveMarshal), nameof(PrimitiveMarshal.PopUIntPtr));
@@ -466,6 +468,11 @@ namespace ZLua.Emit
                 method = s_popDouble;
                 return true;
             }
+            if (type == typeof(decimal))
+            {
+                method = s_popDecimal;
+                return true;
+            }
             if (type == typeof(char))
             {
                 method = s_popUInt16;
@@ -542,6 +549,11 @@ namespace ZLua.Emit
             if (type == typeof(double))
             {
                 method = s_pushDouble;
+                return true;
+            }
+            if (type == typeof(decimal))
+            {
+                method = s_pushDecimal;
                 return true;
             }
             if (type == typeof(char))

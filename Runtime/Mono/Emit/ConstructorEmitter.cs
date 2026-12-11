@@ -202,15 +202,11 @@ namespace ZLua.Emit
                     Type paramType = parameters[i].ParameterType;
                     if (paramType.IsByRef)
                     {
-                        if (!InterpretedMethodInvoker.IsOutParameter(parameters[i]))
-                        {
-                            return false;
-                        }
-
                         paramType = paramType.GetElementType();
                     }
 
-                    if (PointerMarshal.IsPointerLikeType(paramType))
+                    if (PointerMarshal.IsPointerLikeType(paramType)
+                        || PointerMarshal.TryGetRejectMessage(paramType, out _))
                     {
                         return false;
                     }

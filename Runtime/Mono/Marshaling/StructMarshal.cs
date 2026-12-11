@@ -80,6 +80,11 @@ namespace ZLua.Marshaling
                 return null;
             }
 
+            if ((ulong)LuaDll.lua_rawlen(L, index) < (ulong)sizeof(ByValUserDataHeader))
+            {
+                return null;
+            }
+
             UserDataHeader* header = (UserDataHeader*)LuaDll.lua_touserdata(L, index);
             if (header == null || !header->IsByVal)
             {
@@ -325,6 +330,33 @@ namespace ZLua.Marshaling
             }
 
             return instance;
+        }
+
+        internal static unsafe void TryWriteBackByVal(IntPtr L, int index, Type structType, object updatedValue)
+        {
+            if (index <= 0 || updatedValue == null || !IsStructType(structType) || !structType.IsInstanceOfType(updatedValue))
+            {
+                return;
+            }
+
+            ByValUserDataHeader* header = GetByValHeader(L, index);
+            if (header == null || TypeHandleStore.GetType(header->TypeHandle) != structType)
+            {
+                return;
+            }
+
+            if (IsBlittable(structType))
+            {
+                int payloadSize = GetPayloadSize(structType);
+                if (payloadSize > 0)
+                {
+                    WriteBoxedToBlittablePtr(updatedValue, (IntPtr)PayloadOf(header), structType);
+                }
+            }
+            else
+            {
+                StructRegistry.RegisterBoxed((IntPtr)header, CopyValue(updatedValue, structType));
+            }
         }
 
         internal static void WriteBoxedToBlittablePtr(object boxed, IntPtr dstPtr, Type valueType)

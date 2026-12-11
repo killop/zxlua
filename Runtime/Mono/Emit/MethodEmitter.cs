@@ -630,7 +630,22 @@ namespace ZLua.Emit
             }
 
             Expression body = Expression.Block(locals, exprs);
-            return Expression.Lambda<Func<IntPtr, int>>(body, L).Compile();
+            Func<IntPtr, int> compiled = Expression.Lambda<Func<IntPtr, int>>(body, L).Compile();
+            if (isStatic)
+            {
+                Type firstParamType = parameters.Length > 0 ? parameters[0].ParameterType : null;
+                return luaState =>
+                {
+                    if (InterpretedMethodInvoker.ShouldSkipStaticColonSelf(luaState, declaringType, firstParamType, minArgs, maxArgs))
+                    {
+                        LuaDll.lua_remove(luaState, 1);
+                    }
+
+                    return compiled(luaState);
+                };
+            }
+
+            return compiled;
         }
 
         /// <summary>
@@ -924,7 +939,22 @@ namespace ZLua.Emit
             }
 
             Expression body = Expression.Block(locals, exprs);
-            return Expression.Lambda<Func<IntPtr, int>>(body, L).Compile();
+            Func<IntPtr, int> compiled = Expression.Lambda<Func<IntPtr, int>>(body, L).Compile();
+            if (isStatic)
+            {
+                Type firstParamType = parameters.Length > 0 ? parameters[0].ParameterType : null;
+                return luaState =>
+                {
+                    if (InterpretedMethodInvoker.ShouldSkipStaticColonSelf(luaState, declaringType, firstParamType, minArgs, maxArgs))
+                    {
+                        LuaDll.lua_remove(luaState, 1);
+                    }
+
+                    return compiled(luaState);
+                };
+            }
+
+            return compiled;
         }
 
         private static LuaCSFunction CompileOverloadDispatch(List<MethodInfo> methods, bool isStatic, bool isByVal, string name)
@@ -943,7 +973,7 @@ namespace ZLua.Emit
                 int minArity = DefaultParameterUtil.GetMinLuaArity(method);
                 int maxArity = hasParams
                     ? ParamsArrayUtil.MaxExpandArityBucket
-                    : InterpretedMethodInvoker.GetLuaArity(method);
+                    : InterpretedMethodInvoker.GetMaxLuaArity(method);
                 for (int arity = minArity; arity <= maxArity; arity++)
                 {
                     if (!byArity.TryGetValue(arity, out List<MethodInfo> list))
@@ -986,6 +1016,7 @@ namespace ZLua.Emit
             }
 
             int argStart = isStatic ? 1 : 2;
+            Type declaringTypeForStatic = isStatic && methods.Count > 0 ? methods[0].DeclaringType : null;
             return L =>
             {
                 LuaCallbackBoundary.Enter();
@@ -993,6 +1024,25 @@ namespace ZLua.Emit
                 {
                     try
                     {
+                        if (isStatic
+                            && LuaDll.lua_gettop(L) >= 1
+                            && LuaDll.lua_type(L, 1) == LuaDataType.Table)
+                        {
+                            Type tblType = TypeRegistry.GetTypeFromTypeTable(L, 1);
+                            if (tblType != null
+                                && (declaringTypeForStatic == null || declaringTypeForStatic.IsAssignableFrom(tblType)))
+                            {
+                                int rawCount = LuaDll.lua_gettop(L);
+                                // Strip leading type table from colon call (CS.Foo:Bar(...)) unless exact arity fits a Type/object/LuaTable first param.
+                                bool stripColonSelf = !cores.ContainsKey(rawCount)
+                                    || (cores.ContainsKey(rawCount - 1) && !AnyMethodAcceptsTypeTableFirst(methods));
+                                if (stripColonSelf)
+                                {
+                                    LuaDll.lua_remove(L, 1);
+                                }
+                            }
+                        }
+
                         int top = LuaDll.lua_gettop(L);
                         int actual = top - argStart + 1;
                         if (actual < 0)
@@ -1065,6 +1115,31 @@ namespace ZLua.Emit
 
                 return compiled[selected](L);
             };
+        }
+
+        private static bool AnyMethodAcceptsTypeTableFirst(List<MethodInfo> methods)
+        {
+            for (int i = 0; i < methods.Count; i++)
+            {
+                ParameterInfo[] ps = methods[i].GetParameters();
+                for (int p = 0; p < ps.Length; p++)
+                {
+                    if (InterpretedMethodInvoker.IsOutParameter(ps[p]))
+                    {
+                        continue;
+                    }
+
+                    Type t = ps[p].ParameterType.IsByRef ? ps[p].ParameterType.GetElementType() : ps[p].ParameterType;
+                    if (t == typeof(Type) || t == typeof(object) || t == typeof(XLua.LuaTable))
+                    {
+                        return true;
+                    }
+
+                    break;
+                }
+            }
+
+            return false;
         }
 
         private static LuaCSFunction Wrap(Func<IntPtr, int> core)

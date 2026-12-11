@@ -270,6 +270,11 @@ namespace ZLua.Marshaling
 
             unsafe
             {
+                if ((ulong)LuaDll.lua_rawlen(L, idx) < (ulong)sizeof(ZLuaObjectUserData))
+                {
+                    return false;
+                }
+
                 ZLuaObjectUserData* ud = (ZLuaObjectUserData*)LuaDll.lua_touserdata(L, idx);
                 if (ud == null || !ud->Header.IsByObj || ud->SlotIndex == InvalidSlotIndex)
                 {
@@ -290,6 +295,11 @@ namespace ZLua.Marshaling
 
             unsafe
             {
+                if ((ulong)LuaDll.lua_rawlen(L, idx) < (ulong)sizeof(ZLuaObjectUserData))
+                {
+                    LuaCallbackBoundary.Throw("zlua argument mismatch: invalid or foreign 'this' userdata");
+                }
+
                 ZLuaObjectUserData* ud = (ZLuaObjectUserData*)LuaDll.lua_touserdata(L, idx);
                 if (ud == null || !ud->Header.IsByObj || ud->SlotIndex == InvalidSlotIndex)
                 {
@@ -315,6 +325,11 @@ namespace ZLua.Marshaling
 
             unsafe
             {
+                if ((ulong)LuaDll.lua_rawlen(L, idx) < (ulong)sizeof(ZLuaObjectUserData))
+                {
+                    return null;
+                }
+
                 ZLuaObjectUserData* ud = (ZLuaObjectUserData*)LuaDll.lua_touserdata(L, idx);
                 if (ud == null || !ud->Header.IsByObj || ud->SlotIndex == InvalidSlotIndex)
                 {
@@ -345,6 +360,11 @@ namespace ZLua.Marshaling
 
             unsafe
             {
+                if ((ulong)LuaDll.lua_rawlen(L, absIdx) < (ulong)sizeof(ZLuaObjectUserData))
+                {
+                    return false;
+                }
+
                 ZLuaObjectUserData* ud = (ZLuaObjectUserData*)LuaDll.lua_touserdata(L, absIdx);
                 if (ud == null || !ud->Header.IsByObj || ud->SlotIndex == InvalidSlotIndex)
                 {
@@ -366,12 +386,20 @@ namespace ZLua.Marshaling
 
                 if (slot.ViewType != targetType)
                 {
+                    // Attach new metatable FIRST so an error never leaves ViewType out of sync with metatable.
+                    LuaDll.lua_pushvalue(L, absIdx);
+                    try
+                    {
+                        AttachObjectMetatable(L, targetType, LuaConsts.LuaNoRef);
+                    }
+                    finally
+                    {
+                        LuaDll.lua_pop(L, 1);
+                    }
+
                     RemoveFromObjectCache(L, slot.Obj, slot.ViewType, slot.CacheKey);
                     s_objectSlots.SetCacheKey(slotIndex, 0);
                     s_objectSlots.UpdateViewType(slotIndex, targetType);
-                    LuaDll.lua_pushvalue(L, absIdx);
-                    AttachObjectMetatable(L, targetType, LuaConsts.LuaNoRef);
-                    LuaDll.lua_pop(L, 1);
                     if (!s_objectViewRefs.ContainsKey(new ObjectViewKey(slot.Obj, targetType)))
                     {
                         AddToObjectCache(L, slot.Obj, targetType, absIdx, slotIndex);
@@ -391,6 +419,11 @@ namespace ZLua.Marshaling
 
             unsafe
             {
+                if ((ulong)LuaDll.lua_rawlen(L, idx) < (ulong)sizeof(ZLuaObjectUserData))
+                {
+                    return;
+                }
+
                 ZLuaObjectUserData* ud = (ZLuaObjectUserData*)LuaDll.lua_touserdata(L, idx);
                 if (ud == null || !ud->Header.IsByObj || ud->SlotIndex == InvalidSlotIndex)
                 {
@@ -414,6 +447,11 @@ namespace ZLua.Marshaling
 
             unsafe
             {
+                if ((ulong)LuaDll.lua_rawlen(L, 1) < (ulong)sizeof(ZLuaObjectUserData))
+                {
+                    return 0;
+                }
+
                 ZLuaObjectUserData* ud = (ZLuaObjectUserData*)LuaDll.lua_touserdata(L, 1);
                 if (ud == null || !ud->Header.IsByObj || ud->SlotIndex == InvalidSlotIndex)
                 {
@@ -474,6 +512,13 @@ namespace ZLua.Marshaling
 
             unsafe
             {
+                if ((ulong)LuaDll.lua_rawlen(L, -1) < (ulong)sizeof(ZLuaObjectUserData))
+                {
+                    LuaDll.lua_pop(L, 1);
+                    InvalidateCacheEntry(L, key, cacheKey);
+                    return false;
+                }
+
                 ZLuaObjectUserData* ud = (ZLuaObjectUserData*)LuaDll.lua_touserdata(L, -1);
                 ObjectSlot slot = (ud != null && ud->Header.IsByObj) ? s_objectSlots.Get(ud->SlotIndex) : default;
                 if (ud == null

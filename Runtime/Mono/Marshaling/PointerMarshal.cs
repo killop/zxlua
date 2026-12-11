@@ -122,7 +122,7 @@ namespace ZLua.Marshaling
                 return false;
             }
 
-            if (IsTypedReference(type) || type == typeof(decimal) || IsByRefLikeType(type))
+            if (IsTypedReference(type) || IsByRefLikeType(type))
             {
                 return true;
             }
@@ -141,7 +141,7 @@ namespace ZLua.Marshaling
                 return true;
             }
 
-            if (type == typeof(decimal) || IsByRefLikeType(type))
+            if (IsByRefLikeType(type))
             {
                 message = "zlua argument mismatch";
                 return true;

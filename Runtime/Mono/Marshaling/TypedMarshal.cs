@@ -43,6 +43,20 @@ namespace ZLua.Marshaling
                 return;
             }
 
+            if (value is XLua.IXLuaTableProxy xluaProxy && xluaProxy.UnderlyingTable != null)
+            {
+                int luaRef = xluaProxy.UnderlyingTable.GetValidatedLuaReference();
+                LuaDll.lua_rawgeti(L, LuaConsts.LuaRegistryIndex, luaRef);
+                return;
+            }
+
+            if (value is ZLua.Lvm.ILuaTableBackedProxy tableProxy && tableProxy.UnderlyingTable != null)
+            {
+                int luaRef = tableProxy.UnderlyingTable.GetValidatedLuaReference();
+                LuaDll.lua_rawgeti(L, LuaConsts.LuaRegistryIndex, luaRef);
+                return;
+            }
+
             // XLua.RawObject (XLua.Cast.*) stays as a ByObj userdata in Lua and unwraps on Lua->C# Pop.
             Type runtimeType = value.GetType();
             if (declaredType == null)
@@ -88,6 +102,12 @@ namespace ZLua.Marshaling
             if (StructMarshal.IsStructType(declaredType))
             {
                 StructMarshal.PushValue(L, value, declaredType);
+                return;
+            }
+
+            if (declaredType == typeof(decimal))
+            {
+                PrimitiveMarshal.PushDecimal(L, (decimal)value);
                 return;
             }
 
@@ -194,6 +214,11 @@ namespace ZLua.Marshaling
                 }
 
                 return StructMarshal.PopValue(L, index, declaredType);
+            }
+
+            if (declaredType == typeof(decimal))
+            {
+                return PrimitiveMarshal.PopDecimal(L, index);
             }
 
             if (declaredType.IsValueType && declaredType.IsPrimitive)

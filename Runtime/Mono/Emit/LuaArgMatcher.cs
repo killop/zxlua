@@ -134,6 +134,12 @@ namespace ZLua.Emit
                     && paramsExpanded == bestParamsExpanded
                     && paramsKind == bestParamsKind)
                 {
+                    // When two params overloads tie with 0 varargs passed, prefer the first declared overload (xLua compat).
+                    if (paramsKind != 0 && paramsExpanded == 0 && optionalUsed > 0)
+                    {
+                        continue;
+                    }
+
                     bestCount++;
                 }
             }
@@ -169,11 +175,13 @@ namespace ZLua.Emit
             int paramStart = candidate.ParamStart;
             int top = LuaDll.lua_gettop(L);
             int slot = argStart;
+            int outCount = 0;
             for (int i = paramStart; i < candidate.Parameters.Length; i++)
             {
                 // out: 0 Lua slots (spec 03-BYREF §5 / 04-METHOD-OVERLOAD §3.3).
                 if (candidate.IsOut[i])
                 {
+                    outCount++;
                     continue;
                 }
 
@@ -246,11 +254,19 @@ namespace ZLua.Emit
                 return false;
             }
 
-            // Leftover Lua args are only legal when consumed by params expand (handled above).
+            // Leftover Lua args are only legal when consumed by params expand or trailing xLua out placeholders.
             if (slot <= top)
             {
-                score = -1;
-                return false;
+                int leftover = top - slot + 1;
+                if (outCount > 0 && leftover <= outCount)
+                {
+                    optionalUsed += leftover;
+                }
+                else
+                {
+                    score = -1;
+                    return false;
+                }
             }
 
             return true;
@@ -398,40 +414,88 @@ namespace ZLua.Emit
 
             if (declaredType == typeof(bool))
             {
-                if (luaType != LuaDataType.Boolean)
+                if (luaType == LuaDataType.Boolean)
                 {
-                    return false;
+                    score = 10;
+                    return true;
                 }
 
-                score = 10;
-                return true;
+                if (luaType == LuaDataType.UserData
+                    && ObjectRegistry.TryGetObject(L, index, out object boolObj)
+                    && boolObj != null)
+                {
+                    Type viewType = ObjectRegistry.GetViewType(L, index) ?? boolObj.GetType();
+                    if (viewType == typeof(bool) && boolObj is bool)
+                    {
+                        score = 20;
+                        return true;
+                    }
+                }
+
+                return false;
             }
 
             if (declaredType.IsEnum)
             {
-                if (luaType != LuaDataType.Number)
+                if (luaType == LuaDataType.Number)
                 {
-                    return false;
+                    // ImplicitEnum — below Identity / ImplicitNumeric for int32-range integers.
+                    score = 12;
+                    return true;
                 }
 
-                // ImplicitEnum — below Identity / ImplicitNumeric for int32-range integers.
-                score = 12;
-                return true;
+                if (luaType == LuaDataType.UserData
+                    && ObjectRegistry.TryGetObject(L, index, out object enumObj)
+                    && enumObj != null)
+                {
+                    Type viewType = ObjectRegistry.GetViewType(L, index) ?? enumObj.GetType();
+                    if (viewType == declaredType && enumObj.GetType() == declaredType)
+                    {
+                        score = 20;
+                        return true;
+                    }
+                }
+
+                return false;
             }
 
             if (declaredType == typeof(decimal))
             {
-                if (luaType != LuaDataType.Number)
+                if (luaType == LuaDataType.Number)
                 {
-                    return false;
+                    score = 10;
+                    return true;
                 }
 
-                score = 10;
-                return true;
+                if (luaType == LuaDataType.UserData
+                    && ObjectRegistry.TryGetObject(L, index, out object decObj)
+                    && decObj != null)
+                {
+                    Type viewType = ObjectRegistry.GetViewType(L, index) ?? decObj.GetType();
+                    if (viewType == typeof(decimal) && decObj is decimal)
+                    {
+                        score = 20;
+                        return true;
+                    }
+                }
+
+                return false;
             }
 
             if (declaredType.IsPrimitive && declaredType != typeof(IntPtr) && declaredType != typeof(UIntPtr))
             {
+                if (luaType == LuaDataType.UserData
+                    && ObjectRegistry.TryGetObject(L, index, out object primObj)
+                    && primObj != null)
+                {
+                    Type viewType = ObjectRegistry.GetViewType(L, index) ?? primObj.GetType();
+                    if (viewType == declaredType && primObj.GetType() == declaredType)
+                    {
+                        score = 20;
+                        return true;
+                    }
+                }
+
                 if (luaType != LuaDataType.Number)
                 {
                     return false;
@@ -475,8 +539,27 @@ namespace ZLua.Emit
                     return true;
                 }
 
-                // bool already handled; remaining integral primitives (incl. char/byte/…).
-                score = isLuaInteger ? 20 : 14; // Identity vs ImplicitNumeric
+                // Prefer canonical int > uint > short/ushort > sbyte/byte/char on Lua integer/number ties.
+                if (declaredType == typeof(int))
+                {
+                    score = isLuaInteger ? 20 : 14;
+                    return true;
+                }
+
+                if (declaredType == typeof(uint))
+                {
+                    score = isLuaInteger ? 19 : 13;
+                    return true;
+                }
+
+                if (declaredType == typeof(short) || declaredType == typeof(ushort))
+                {
+                    score = isLuaInteger ? 18 : 13;
+                    return true;
+                }
+
+                // remaining integral primitives (sbyte, byte, char)
+                score = isLuaInteger ? 17 : 12;
                 return true;
             }
 

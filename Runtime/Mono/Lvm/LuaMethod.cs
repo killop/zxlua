@@ -51,15 +51,24 @@ namespace ZLua
 
         internal LuaEnv Env => _env;
 
+        internal bool NilReturnAsDefault { get; }
+
         internal void PushErrorHandlerToStack()
         {
             _env.PushErrorHandler(LuaState);
         }
 
-        internal LuaMethod(LuaEnv env, int refIndex)
+        internal LuaMethod(LuaEnv env, int refIndex, bool nilReturnAsDefault = false)
         {
             _env = env;
             RefIndex = refIndex;
+            NilReturnAsDefault = nilReturnAsDefault;
+        }
+
+        internal void SuppressUnrefOnInitFailure()
+        {
+            Interlocked.Exchange(ref _disposed, 1);
+            GC.SuppressFinalize(this);
         }
 
         public void Dispose()

@@ -46,6 +46,7 @@ namespace ZLua.Lvm
         private int _errorHandlerRef = LuaConsts.LuaNoRef;
         private int _displayStringRef = LuaConsts.LuaNoRef;
         private int _printTracebackRef = LuaConsts.LuaNoRef;
+        private int _moduleFieldGetHelperRef = LuaConsts.LuaNoRef;
         private bool _printRegistered;
         private bool _moduleLoaderHooksInstalled;
         private bool _emmyDebuggerStarted;
@@ -252,7 +253,45 @@ namespace ZLua.Lvm
             try
             {
                 LuaDll.lua_rawgeti(L, LuaConsts.LuaRegistryIndex, moduleRef);
-                LuaDataType fieldType = LuaDll.lua_getfield(L, -1, methodName);
+                LuaDataType fieldType;
+                if (LuaDll.lua_istable(L, -1) && LuaDll.lua_getmetatable(L, -1) == 0)
+                {
+                    LuaDll.lua_pushstring(L, methodName);
+                    LuaDll.lua_rawget(L, -2);
+                    fieldType = LuaDll.lua_type(L, -1);
+                }
+                else
+                {
+                    if (LuaDll.lua_istable(L, -2))
+                    {
+                        LuaDll.lua_pop(L, 1); // pop metatable
+                    }
+
+                    int helperRef = EnsureModuleFieldGetHelperRef();
+                    int moduleIdx = LuaDll.lua_gettop(L);
+                    LuaPrintBuffer.EnterManagedPcall();
+                    try
+                    {
+                        PushErrorHandler(L);
+                        int errFunc = LuaDll.lua_gettop(L);
+                        LuaDll.lua_rawgeti(L, LuaConsts.LuaRegistryIndex, helperRef);
+                        LuaDll.lua_pushvalue(L, moduleIdx);
+                        LuaDll.lua_pushstring(L, methodName);
+                        if (LuaDll.lua_pcall(L, 2, 1, errFunc) != 0)
+                        {
+                            string err = LuaDllExtension.FormatErrorObject(L, -1);
+                            throw new LuaScriptException($"Error accessing Lua function '{moduleName}.{methodName}': {err}");
+                        }
+
+                        LuaDll.lua_remove(L, errFunc);
+                        fieldType = LuaDll.lua_type(L, -1);
+                    }
+                    finally
+                    {
+                        LuaPrintBuffer.LeaveManagedPcall();
+                    }
+                }
+
                 if (fieldType != LuaDataType.Function)
                 {
                     throw new LuaScriptException($"Lua function '{moduleName}.{methodName}' not found.");
@@ -261,6 +300,32 @@ namespace ZLua.Lvm
                 int functionRef = LuaDll.luaL_ref(L, LuaConsts.LuaRegistryIndex);
                 _moduleFunctionRefs[key] = functionRef;
                 return functionRef;
+            }
+            finally
+            {
+                LuaDll.lua_settop(L, oldTop);
+            }
+        }
+
+        private int EnsureModuleFieldGetHelperRef()
+        {
+            if (_moduleFieldGetHelperRef != LuaConsts.LuaNoRef)
+            {
+                return _moduleFieldGetHelperRef;
+            }
+
+            int oldTop = LuaDll.lua_gettop(L);
+            try
+            {
+                byte[] code = System.Text.Encoding.ASCII.GetBytes("return function(t, k) return t[k] end");
+                if (LuaDllExtension.loadbuffer(L, code, "=zlua_modget") != 0 || LuaDll.lua_pcall(L, 0, 1, 0) != 0)
+                {
+                    string err = LuaDllExtension.FormatErrorObject(L, -1);
+                    throw new LuaScriptException($"Failed to initialize module field getter: {err}");
+                }
+
+                _moduleFieldGetHelperRef = LuaDll.luaL_ref(L, LuaConsts.LuaRegistryIndex);
+                return _moduleFieldGetHelperRef;
             }
             finally
             {
@@ -306,6 +371,8 @@ namespace ZLua.Lvm
         public void ProcessPendingRefReleases()
         {
             LuaMainThread.EnsureMainThread();
+            IntPtr state;
+            int[] toRelease;
             lock (_freePendingRefs)
             {
                 if (_freePendingRefs.Count == 0 || !IsAlive)
@@ -314,12 +381,15 @@ namespace ZLua.Lvm
                     return;
                 }
 
-                foreach (int refIndex in _freePendingRefs)
-                {
-                    LuaDll.luaL_unref(_state, LuaConsts.LuaRegistryIndex, refIndex);
-                }
-
+                state = _state;
+                toRelease = _freePendingRefs.ToArray();
                 _freePendingRefs.Clear();
+            }
+
+            // Unref outside lock on detached snapshot so any exception midway cannot cause double-unref.
+            for (int i = 0; i < toRelease.Length; i++)
+            {
+                LuaDll.luaL_unref(state, LuaConsts.LuaRegistryIndex, toRelease[i]);
             }
         }
 
@@ -413,6 +483,12 @@ namespace ZLua.Lvm
                 {
                     LuaDll.luaL_unref(_state, LuaConsts.LuaRegistryIndex, _errorHandlerRef);
                     _errorHandlerRef = LuaConsts.LuaNoRef;
+                }
+
+                if (_moduleFieldGetHelperRef != LuaConsts.LuaNoRef)
+                {
+                    LuaDll.luaL_unref(_state, LuaConsts.LuaRegistryIndex, _moduleFieldGetHelperRef);
+                    _moduleFieldGetHelperRef = LuaConsts.LuaNoRef;
                 }
 
                 // Close Lua BEFORE tearing down ClosurePin, ObjectRegistry, StructRegistry, etc.

@@ -71,6 +71,18 @@ namespace ZLua.DelegateImpl
 
         internal static bool TryGetLuaMethod(Delegate value, out LuaMethod target)
         {
+            if (value == null)
+            {
+                target = null;
+                return false;
+            }
+
+            if (value is MulticastDelegate md && md.GetInvocationList().Length > 1)
+            {
+                target = null;
+                return false;
+            }
+
             target = value.Target as LuaMethod;
             return target != null || Targets.TryGetValue(value, out target);
         }
@@ -198,7 +210,7 @@ namespace ZLua.DelegateImpl
             for (int i = 0; i < parameters.Length; i++)
             {
                 LuaMarshalType mt = CSharpToLuaBridgeExpressionBuilder.ResolveParameterMarshalType(parameters[i]);
-                if (mt == LuaMarshalType.OpaqueValue || parameters[i].ParameterType.IsByRef)
+                if (mt == LuaMarshalType.OpaqueValue)
                 {
                     needsOpaqueScope = true;
                     break;
@@ -254,6 +266,8 @@ namespace ZLua.DelegateImpl
                         Expression.Constant("Lua function reference is invalid.")))));
 
             var writeBacks = new System.Collections.Generic.List<Expression>();
+            var multiReturnParams = new System.Collections.Generic.List<int>();
+            int nArgs = 0;
             for (int i = 0; i < parameters.Length; i++)
             {
                 Expression push = CSharpToLuaBridgeExpressionBuilder.BuildPushArgument(
@@ -261,21 +275,31 @@ namespace ZLua.DelegateImpl
                     argExprs[i],
                     parameters[i],
                     out ParameterExpression opaqueHandleVar,
-                    out Expression writeBack);
+                    out Expression writeBack,
+                    out bool isMultiReturnOutRef);
                 if (opaqueHandleVar != null)
                 {
                     locals.Add(opaqueHandleVar);
                 }
 
-                invokeStatements.Add(push);
+                if (push != null)
+                {
+                    invokeStatements.Add(push);
+                    nArgs++;
+                }
+
                 if (writeBack != null)
                 {
                     writeBacks.Add(writeBack);
                 }
+
+                if (isMultiReturnOutRef)
+                {
+                    multiReturnParams.Add(i);
+                }
             }
 
-            int nArgs = parameters.Length;
-            int nRet = returnType == typeof(void) ? 0 : 1;
+            int nRet = (returnType == typeof(void) ? 0 : 1) + multiReturnParams.Count;
             invokeStatements.Add(Expression.Assign(
                 pcallResultVar,
                 Expression.Call(
@@ -303,26 +327,43 @@ namespace ZLua.DelegateImpl
                     writeBack));
             }
 
-            Expression returnExpression;
-            if (returnType == typeof(void))
+            int retStackIdx = -nRet;
+            ParameterExpression retVar = null;
+            if (returnType != typeof(void))
             {
-                returnExpression = Expression.Empty();
-            }
-            else
-            {
-                // On nested failure, return default without throwing.
-                ParameterExpression retVar = Expression.Variable(returnType, "_ret");
+                retVar = Expression.Variable(returnType, "_ret");
                 locals.Add(retVar);
-                Expression pop = CSharpToLuaBridgeExpressionBuilder.BuildPopReturn(
+                Expression pop = CSharpToLuaBridgeExpressionBuilder.BuildPopAtIndex(
                     luaStateVar,
+                    targetParam,
                     invokeMethod,
-                    returnType);
-                returnExpression = Expression.Block(
-                    Expression.IfThen(
-                        Expression.Equal(pcallResultVar, Expression.Constant(0)),
-                        Expression.Assign(retVar, pop)),
-                    retVar);
+                    returnType,
+                    retStackIdx++,
+                    useReturnMarshalAttr: true);
+                invokeStatements.Add(Expression.IfThen(
+                    Expression.Equal(pcallResultVar, Expression.Constant(0)),
+                    Expression.Assign(retVar, pop)));
             }
+
+            for (int m = 0; m < multiReturnParams.Count; m++)
+            {
+                int paramIndex = multiReturnParams[m];
+                Type elemType = parameters[paramIndex].ParameterType.GetElementType();
+                Expression popOut = CSharpToLuaBridgeExpressionBuilder.BuildPopAtIndex(
+                    luaStateVar,
+                    targetParam,
+                    invokeMethod,
+                    elemType,
+                    retStackIdx++,
+                    useReturnMarshalAttr: false);
+                invokeStatements.Add(Expression.IfThen(
+                    Expression.Equal(pcallResultVar, Expression.Constant(0)),
+                    Expression.Assign(argExprs[paramIndex], popOut)));
+            }
+
+            Expression returnExpression = returnType == typeof(void)
+                ? (Expression)Expression.Empty()
+                : retVar;
 
             Expression tryBody = Expression.Block(
                 invokeStatements.Concat(new[] { returnExpression }));

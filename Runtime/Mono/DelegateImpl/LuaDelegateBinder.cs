@@ -27,7 +27,7 @@ namespace ZLua.DelegateImpl
 {
     internal static class LuaDelegateBinder
     {
-        internal static Delegate Create(LuaEnv env, Type delegateType, int funcRef)
+        internal static Delegate Create(LuaEnv env, Type delegateType, int funcRef, bool allowNilValueReturn = false)
         {
             if (env == null)
             {
@@ -50,8 +50,17 @@ namespace ZLua.DelegateImpl
                 throw new InvalidOperationException($"Delegate type '{delegateType.FullName}' has no Invoke method.");
             }
 
-            LuaMethod target = new LuaMethod(env, funcRef);
-            return DynamicBridgeFactory.CreateDelegate(delegateType, target);
+            LuaMethod target = new LuaMethod(env, funcRef, allowNilValueReturn);
+            try
+            {
+                return DynamicBridgeFactory.CreateDelegate(delegateType, target);
+            }
+            catch
+            {
+                // Caller unrefs funcRef on failure; disarm finalizer so ~LuaMethod() never double-unrefs.
+                target.SuppressUnrefOnInitFailure();
+                throw;
+            }
         }
 
         internal static int CreateFunctionRef(IntPtr luaState, int index)

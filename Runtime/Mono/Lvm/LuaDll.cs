@@ -696,6 +696,9 @@ namespace ZLua
 #endif
 
         [DllImport(LUA_DLL, CallingConvention = CALLING_CONVENTION)]
+        public static extern int lua_checkstack(IntPtr luaState, int extra);
+
+        [DllImport(LUA_DLL, CallingConvention = CALLING_CONVENTION)]
         public static extern int lua_setmetatable(IntPtr luaState, int objIndex);
 
         [DllImport(LUA_DLL, CallingConvention = CALLING_CONVENTION)]
@@ -918,7 +921,17 @@ namespace ZLua
             }
 
             double n = lua_tonumber(luaState, index);
-            return n == Math.Floor(n) ? 1 : 0;
+            if (double.IsNaN(n) || double.IsInfinity(n))
+            {
+                return 0;
+            }
+
+            if (n < -9223372036854775808.0 || n >= 9223372036854775808.0)
+            {
+                return 0;
+            }
+
+            return Math.Truncate(n) == n ? 1 : 0;
         }
 #else
         [DllImport(LUA_DLL, CallingConvention = CALLING_CONVENTION)]

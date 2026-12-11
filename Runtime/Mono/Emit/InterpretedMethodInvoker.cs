@@ -50,6 +50,22 @@ namespace ZLua.Emit
                 && parameter.IsOut;
         }
 
+        internal static bool IsReadOnlyInParameter(ParameterInfo parameter)
+        {
+            return parameter != null
+                && parameter.ParameterType.IsByRef
+                && parameter.IsIn
+                && !parameter.IsOut
+                && parameter.IsDefined(typeof(System.Runtime.CompilerServices.IsReadOnlyAttribute), inherit: false);
+        }
+
+        internal static bool IsByRefOutputParameter(ParameterInfo parameter)
+        {
+            return parameter != null
+                && parameter.ParameterType.IsByRef
+                && !IsReadOnlyInParameter(parameter);
+        }
+
         private static object[] RentArgs(int length)
         {
             if (length < 0)
@@ -100,7 +116,7 @@ namespace ZLua.Emit
             ParameterInfo[] parameters = method.GetParameters();
             for (int i = 0; i < parameters.Length; i++)
             {
-                if (IsOutParameter(parameters[i]))
+                if (parameters[i].ParameterType.IsByRef)
                 {
                     return true;
                 }
@@ -150,12 +166,6 @@ namespace ZLua.Emit
                 Type paramType = parameters[i].ParameterType;
                 if (paramType.IsByRef)
                 {
-                    // Out → interpreted multi-return. ref/in still rejected here until temp-slot path lands.
-                    if (!IsOutParameter(parameters[i]))
-                    {
-                        return false;
-                    }
-
                     paramType = paramType.GetElementType();
                 }
 
@@ -165,11 +175,12 @@ namespace ZLua.Emit
                 }
             }
 
-            if (method is MethodInfo mi
-                && mi.ReturnType != typeof(void)
-                && PointerMarshal.TryGetRejectMessage(mi.ReturnType, out _))
+            if (method is MethodInfo mi && mi.ReturnType != typeof(void))
             {
-                return false;
+                if (mi.ReturnType.IsByRef || PointerMarshal.TryGetRejectMessage(mi.ReturnType, out _))
+                {
+                    return false;
+                }
             }
 
             return NeedsInterpreted(method) || BridgeMarshaling.CanExpressionEmit(method);
@@ -202,8 +213,25 @@ namespace ZLua.Emit
             return slots;
         }
 
+        internal static int GetOutParamCount(MethodBase method)
+        {
+            ParameterInfo[] parameters = method.GetParameters();
+            int start = ExtensionMethodUtil.IsExtensionMethod(method) ? 1 : 0;
+            int count = 0;
+            for (int i = start; i < parameters.Length; i++)
+            {
+                if (IsOutParameter(parameters[i]))
+                {
+                    count++;
+                }
+            }
+
+            return count;
+        }
+
         /// <summary>
         /// Inclusive max Lua arg count for validate / GTAP. Unbounded when the method has params.
+        /// Accepts up to <see cref="GetOutParamCount"/> trailing placeholder args for xLua <c>out</c> compat.
         /// </summary>
         internal static int GetMaxLuaArity(MethodBase method)
         {
@@ -212,7 +240,7 @@ namespace ZLua.Emit
                 return int.MaxValue;
             }
 
-            return GetLuaArity(method);
+            return GetLuaArity(method) + GetOutParamCount(method);
         }
 
         internal static Func<IntPtr, int> CompileMethod(MethodInfo method, bool isStatic, bool isByVal)
@@ -232,9 +260,10 @@ namespace ZLua.Emit
                 : LuaMarshalAsValidation.Current.ResolveReturnBinding(method, LuaMarshalDirection.CSharpToLua);
 
             var outBindings = new LuaMarshalBinding[parameters.Length];
-            for (int i = 0; i < parameters.Length; i++)
+            int byRefStart = ExtensionMethodUtil.IsExtensionMethod(method) ? 1 : 0;
+            for (int i = byRefStart; i < parameters.Length; i++)
             {
-                if (!IsOutParameter(parameters[i]))
+                if (!IsByRefOutputParameter(parameters[i]))
                 {
                     continue;
                 }
@@ -249,9 +278,10 @@ namespace ZLua.Emit
 
             bool isExtension = ExtensionMethodUtil.IsExtensionMethod(method);
             bool requiresPointerInvoke = PointerMarshal.MethodRequiresPointerInvoke(method);
-            int argStart = isStatic ? 1 : 2;
+            int baseArgStart = isStatic ? 1 : 2;
             int maxArgs = GetMaxLuaArity(method);
             int minArgs = DefaultParameterUtil.GetMinLuaArity(method);
+            Type firstParamType = GetFirstLuaParamType(parameters, isExtension ? 1 : 0);
             object[] cachedDefaults = DefaultParameterUtil.HasOptionalDefaults(method)
                 || ParamsArrayUtil.HasParamsArray(method)
                 ? DefaultParameterUtil.GetCachedDefaults(method)
@@ -260,16 +290,20 @@ namespace ZLua.Emit
 
             return L =>
             {
+                int argStart = (isStatic && ShouldSkipStaticColonSelf(L, declaringType, firstParamType, minArgs, maxArgs))
+                    ? 2
+                    : baseArgStart;
                 BridgeMarshaling.ValidateArgCountRange(L, minArgs, maxArgs, argStart);
 
                 if (isExtension)
                 {
-                    object[] invokeArgs = PopExtensionArgs(L, argStart, parameters, paramBindings, cachedDefaults);
+                    object[] invokeArgs = PopExtensionArgs(L, argStart, parameters, paramBindings, cachedDefaults, out int[] extRefSlots);
                     try
                     {
                         object returnValue = requiresPointerInvoke
                             ? PointerMethodInvoker.Invoke(method, null, invokeArgs)
                             : method.Invoke(null, invokeArgs);
+                        WriteBackRefByValStructs(L, parameters, extRefSlots, invokeArgs, startIndex: 0);
                         return PushInvokeResults(
                             L, method, parameters, returnValue, invokeArgs, returnBinding, outBindings);
                     }
@@ -284,10 +318,11 @@ namespace ZLua.Emit
                 {
                     if (isByVal && declaringType != null && declaringType.IsValueType)
                     {
-                        object[] args = PopArgs(L, argStart, parameters, paramBindings, cachedDefaults);
+                        object[] args = PopArgs(L, argStart, parameters, paramBindings, cachedDefaults, out int[] byValRefSlots);
                         try
                         {
                             object result = ByValInstanceOps.InvokeInstance(L, 1, declaringType, method, args);
+                            WriteBackRefByValStructs(L, parameters, byValRefSlots, args, startIndex: 0);
                             return PushInvokeResults(
                                 L, method, parameters, result, args, returnBinding, outBindings);
                         }
@@ -300,12 +335,13 @@ namespace ZLua.Emit
                     target = BridgeMarshaling.PopTarget(L, 1, declaringType, isByVal: false);
                 }
 
-                object[] invokeArgsNormal = PopArgs(L, argStart, parameters, paramBindings, cachedDefaults);
+                object[] invokeArgsNormal = PopArgs(L, argStart, parameters, paramBindings, cachedDefaults, out int[] normalRefSlots);
                 try
                 {
                     object returnValueNormal = requiresPointerInvoke
                         ? PointerMethodInvoker.Invoke(method, target, invokeArgsNormal)
                         : method.Invoke(target, invokeArgsNormal);
+                    WriteBackRefByValStructs(L, parameters, normalRefSlots, invokeArgsNormal, startIndex: 0);
                     return PushInvokeResults(
                         L, method, parameters, returnValueNormal, invokeArgsNormal, returnBinding, outBindings);
                 }
@@ -328,6 +364,22 @@ namespace ZLua.Emit
                     LuaMarshalDirection.LuaToCSharp);
             }
 
+            var outBindings = new LuaMarshalBinding[parameters.Length];
+            for (int i = 0; i < parameters.Length; i++)
+            {
+                if (!IsByRefOutputParameter(parameters[i]))
+                {
+                    continue;
+                }
+
+                Type elementType = parameters[i].ParameterType.GetElementType();
+                outBindings[i] = LuaMarshalAsValidation.Current.ResolveParameterBinding(
+                    parameters[i],
+                    ctor,
+                    LuaMarshalDirection.CSharpToLua,
+                    elementType);
+            }
+
             const int argStart = 2;
             int maxArgs = GetMaxLuaArity(ctor);
             int minArgs = DefaultParameterUtil.GetMinLuaArity(ctor);
@@ -339,12 +391,25 @@ namespace ZLua.Emit
             return L =>
             {
                 BridgeMarshaling.ValidateArgCountRange(L, minArgs, maxArgs, argStart);
-                object[] args = PopArgs(L, argStart, parameters, paramBindings, cachedDefaults);
+                object[] args = PopArgs(L, argStart, parameters, paramBindings, cachedDefaults, out int[] ctorRefSlots);
                 try
                 {
                     object instance = ctor.Invoke(args);
+                    WriteBackRefByValStructs(L, parameters, ctorRefSlots, args, startIndex: 0);
                     TypeRegistry.PushConstructorInstance(L, instance, type);
-                    return 1;
+                    int pushed = 1;
+                    for (int i = 0; i < parameters.Length; i++)
+                    {
+                        if (!IsByRefOutputParameter(parameters[i]))
+                        {
+                            continue;
+                        }
+
+                        Type elementType = parameters[i].ParameterType.GetElementType();
+                        pushed += CompositeMarshal.Push(L, args[i], elementType, outBindings[i]);
+                    }
+
+                    return pushed;
                 }
                 finally
                 {
@@ -358,18 +423,41 @@ namespace ZLua.Emit
             int argStart,
             ParameterInfo[] parameters,
             LuaMarshalBinding[] bindings,
-            object[] cachedDefaults)
+            object[] cachedDefaults,
+            out int[] refSlots)
         {
             object[] args = RentArgs(parameters.Length);
+            refSlots = null;
             try
             {
                 // Slot 1 = receiver → CLR param 0 (P0 type; ByObj or ByVal via CompositeMarshal).
-                args[0] = CompositeMarshal.Pop(L, 1, parameters[0].ParameterType, bindings[0]);
+                Type p0Type = parameters[0].ParameterType;
+                if (p0Type.IsByRef)
+                {
+                    p0Type = p0Type.GetElementType();
+                    if (StructMarshal.IsStructType(p0Type) && !IsReadOnlyInParameter(parameters[0]))
+                    {
+                        refSlots = new int[parameters.Length];
+                        refSlots[0] = 1;
+                    }
+                }
+
+                args[0] = CompositeMarshal.Pop(L, 1, p0Type, bindings[0]);
                 int slot = argStart;
                 int top = LuaDll.lua_gettop(L);
                 for (int i = 1; i < parameters.Length; i++)
                 {
+                    int paramSlot = slot;
                     args[i] = PopOne(L, ref slot, top, parameters, bindings, cachedDefaults, i);
+                    if (IsByRefStructRefParam(parameters[i]))
+                    {
+                        if (refSlots == null)
+                        {
+                            refSlots = new int[parameters.Length];
+                        }
+
+                        refSlots[i] = paramSlot;
+                    }
                 }
 
                 return args;
@@ -386,16 +474,28 @@ namespace ZLua.Emit
             int argStart,
             ParameterInfo[] parameters,
             LuaMarshalBinding[] bindings,
-            object[] cachedDefaults)
+            object[] cachedDefaults,
+            out int[] refSlots)
         {
             object[] args = RentArgs(parameters.Length);
+            refSlots = null;
             try
             {
                 int slot = argStart;
                 int top = LuaDll.lua_gettop(L);
                 for (int i = 0; i < parameters.Length; i++)
                 {
+                    int paramSlot = slot;
                     args[i] = PopOne(L, ref slot, top, parameters, bindings, cachedDefaults, i);
+                    if (IsByRefStructRefParam(parameters[i]))
+                    {
+                        if (refSlots == null)
+                        {
+                            refSlots = new int[parameters.Length];
+                        }
+
+                        refSlots[i] = paramSlot;
+                    }
                 }
 
                 return args;
@@ -404,6 +504,40 @@ namespace ZLua.Emit
             {
                 ReturnArgs(args);
                 throw;
+            }
+        }
+
+        private static bool IsByRefStructRefParam(ParameterInfo p)
+        {
+            return p != null
+                && p.ParameterType.IsByRef
+                && !p.IsOut
+                && !IsReadOnlyInParameter(p)
+                && StructMarshal.IsStructType(p.ParameterType.GetElementType());
+        }
+
+        private static void WriteBackRefByValStructs(
+            IntPtr L,
+            ParameterInfo[] parameters,
+            int[] refSlots,
+            object[] invokeArgs,
+            int startIndex)
+        {
+            if (refSlots == null)
+            {
+                return;
+            }
+
+            for (int i = startIndex; i < parameters.Length; i++)
+            {
+                int slot = refSlots[i];
+                if (slot <= 0)
+                {
+                    continue;
+                }
+
+                Type elemType = parameters[i].ParameterType.GetElementType();
+                StructMarshal.TryWriteBackByVal(L, slot, elemType, invokeArgs[i]);
             }
         }
 
@@ -425,6 +559,11 @@ namespace ZLua.Emit
             {
                 Type elementType = paramType.GetElementType();
                 return elementType.IsValueType ? Activator.CreateInstance(elementType) : null;
+            }
+
+            if (paramType.IsByRef)
+            {
+                paramType = paramType.GetElementType();
             }
 
             if (ParamsArrayUtil.IsParamsParameter(parameter))
@@ -453,8 +592,59 @@ namespace ZLua.Emit
             return null;
         }
 
+        private static Type GetFirstLuaParamType(ParameterInfo[] parameters, int start)
+        {
+            for (int i = start; i < parameters.Length; i++)
+            {
+                if (IsOutParameter(parameters[i]))
+                {
+                    continue;
+                }
+
+                Type t = parameters[i].ParameterType;
+                return t.IsByRef ? t.GetElementType() : t;
+            }
+
+            return null;
+        }
+
+        internal static bool ShouldSkipStaticColonSelf(
+            IntPtr L,
+            Type declaringType,
+            Type firstParamType,
+            int minArgs,
+            int maxArgs)
+        {
+            int top = LuaDll.lua_gettop(L);
+            if (top < 1 || LuaDll.lua_type(L, 1) != LuaDataType.Table)
+            {
+                return false;
+            }
+
+            Type tblType = TypeRegistry.GetTypeFromTypeTable(L, 1);
+            if (tblType == null)
+            {
+                return false;
+            }
+
+            if (declaringType != null && !declaringType.IsAssignableFrom(tblType))
+            {
+                return false;
+            }
+
+            if (top >= minArgs && top <= maxArgs
+                && (firstParamType == typeof(Type)
+                    || firstParamType == typeof(object)
+                    || firstParamType == typeof(XLua.LuaTable)))
+            {
+                return false;
+            }
+
+            return true;
+        }
+
         /// <summary>
-        /// Push CLR return then each <c>out</c> in declaration order (spec 03-BYREF §5).
+        /// Push CLR return then each <c>out</c>/<c>ref</c> in declaration order (spec 03-BYREF §5).
         /// </summary>
         private static int PushInvokeResults(
             IntPtr L,
@@ -466,9 +656,10 @@ namespace ZLua.Emit
             LuaMarshalBinding[] outBindings)
         {
             int pushed = CompositeMarshal.Push(L, returnValue, method.ReturnType, returnBinding);
-            for (int i = 0; i < parameters.Length; i++)
+            int start = ExtensionMethodUtil.IsExtensionMethod(method) ? 1 : 0;
+            for (int i = start; i < parameters.Length; i++)
             {
-                if (!IsOutParameter(parameters[i]))
+                if (!IsByRefOutputParameter(parameters[i]))
                 {
                     continue;
                 }

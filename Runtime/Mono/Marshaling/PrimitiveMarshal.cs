@@ -84,6 +84,7 @@ namespace ZLua.Marshaling
                 case ulong ul: uintVal = ul; isUnsigned = true; return true;
                 case float f: doubleVal = f; isFloat = true; return true;
                 case double d: doubleVal = d; isFloat = true; return true;
+                case decimal dec: doubleVal = (double)dec; isFloat = true; return true;
                 default: return false;
             }
         }
@@ -350,6 +351,59 @@ namespace ZLua.Marshaling
             return LuaDll.lua_tonumber(L, idx);
         }
 
+        internal static void PushDecimal(IntPtr L, decimal v) => LuaDll.lua_pushnumber(L, (double)v);
+        internal static decimal PopDecimal(IntPtr L, int idx)
+        {
+            LuaDataType luaType = LuaDll.lua_type(L, idx);
+            if (luaType == LuaDataType.Number)
+            {
+                if (LuaDll.lua_isinteger(L, idx) != 0)
+                {
+                    return (decimal)LuaDll.lua_tointeger(L, idx);
+                }
+
+                double d = LuaDll.lua_tonumber(L, idx);
+                if (double.IsNaN(d) || double.IsInfinity(d) || d < (double)decimal.MinValue || d > (double)decimal.MaxValue)
+                {
+                    ThrowNumberOutOfRange(idx, d, "System.Decimal");
+                }
+
+                return (decimal)d;
+            }
+
+            if (luaType == LuaDataType.UserData && ObjectRegistry.TryGetObject(L, idx, out object udObj))
+            {
+                if (udObj is XLua.RawObject raw)
+                {
+                    udObj = raw.Target;
+                }
+
+                if (udObj is decimal decVal)
+                {
+                    return decVal;
+                }
+
+                if (TryReadBoxedOrRawNumeric(L, idx, out long ri, out ulong ru, out double rd, out bool isU, out bool isF))
+                {
+                    if (isU) return (decimal)ru;
+                    if (isF)
+                    {
+                        if (double.IsNaN(rd) || double.IsInfinity(rd) || rd < (double)decimal.MinValue || rd > (double)decimal.MaxValue)
+                        {
+                            ThrowNumberOutOfRange(idx, rd, "System.Decimal");
+                        }
+
+                        return (decimal)rd;
+                    }
+
+                    return (decimal)ri;
+                }
+            }
+
+            LuaCallbackBoundary.Throw($"zlua argument mismatch: expected number at index {idx}");
+            return 0m;
+        }
+
         internal static void PushIntPtr(IntPtr L, IntPtr v) => PushInt64(L, v.ToInt64());
         internal static IntPtr PopIntPtr(IntPtr L, int idx)
         {
@@ -391,6 +445,13 @@ namespace ZLua.Marshaling
                 if (TryUnwrapRawObject(L, idx, out object raw) && raw is string s)
                 {
                     return s;
+                }
+
+                if (LuaDll.lua_type(L, idx) == LuaDataType.UserData
+                    && ObjectRegistry.TryGetObject(L, idx, out object udObj)
+                    && udObj is string udStr)
+                {
+                    return udStr;
                 }
 
                 LuaCallbackBoundary.Throw($"zlua argument mismatch: expected string at index {idx}");

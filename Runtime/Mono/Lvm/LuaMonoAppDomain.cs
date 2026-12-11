@@ -248,7 +248,19 @@ namespace ZLua
                 }
 
                 int ownedRef = LuaDll.luaL_ref(L, LuaConsts.LuaRegistryIndex);
-                return LuaDelegateBinder.Create(env, delegateType, ownedRef);
+                try
+                {
+                    return LuaDelegateBinder.Create(env, delegateType, ownedRef);
+                }
+                catch
+                {
+                    if (ownedRef != LuaConsts.LuaNoRef)
+                    {
+                        LuaDll.luaL_unref(L, LuaConsts.LuaRegistryIndex, ownedRef);
+                    }
+
+                    throw;
+                }
             }
             finally
             {
@@ -329,6 +341,8 @@ namespace ZLua
             public int GetGlobalTableRef() => XLuaCompatRuntimeMono.GetGlobalTableRef(LuaEnv);
 
             public int NewTableRef() => XLuaCompatRuntimeMono.NewTableRef(LuaEnv);
+
+            public int CloneRef(int luaRef) => XLuaCompatRuntimeMono.CloneRef(LuaEnv, luaRef);
 
             public void ReleaseRef(long domainId, int luaRef, bool fromFinalizer) =>
                 XLuaCompatRuntimeMono.ReleaseRef(_luaEnv, domainId, luaRef, fromFinalizer);
@@ -423,8 +437,8 @@ namespace ZLua
             public object[] FunctionCall(int funcRef, object[] args, Type[] returnTypes) =>
                 XLuaCompatRuntimeMono.FunctionCall(LuaEnv, funcRef, args, returnTypes);
 
-            public Delegate FunctionCastDelegate(int funcRef, Type delegateType) =>
-                XLuaCompatRuntimeMono.FunctionCastDelegate(LuaEnv, funcRef, delegateType);
+            public Delegate FunctionCastDelegate(int funcRef, Type delegateType, bool allowNilValueReturn = false) =>
+                XLuaCompatRuntimeMono.FunctionCastDelegate(LuaEnv, funcRef, delegateType, allowNilValueReturn);
 
             public void FunctionSetEnv(int funcRef, int envTableRef) =>
                 XLuaCompatRuntimeMono.FunctionSetEnv(LuaEnv, funcRef, envTableRef);

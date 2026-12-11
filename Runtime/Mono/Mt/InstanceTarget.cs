@@ -53,8 +53,29 @@ namespace ZLua.Mt
 
             unsafe
             {
+                ulong len = (ulong)LuaDll.lua_rawlen(L, index);
+                if (len < (ulong)sizeof(UserDataHeader))
+                {
+                    return UserDataKind.Unknown;
+                }
+
                 UserDataHeader* header = (UserDataHeader*)LuaDll.lua_touserdata(L, index);
-                return header != null ? header->ValidatedKind : UserDataKind.Unknown;
+                if (header == null)
+                {
+                    return UserDataKind.Unknown;
+                }
+
+                if (len >= (ulong)sizeof(ByValUserDataHeader) && header->IsByVal)
+                {
+                    return UserDataKind.ByVal;
+                }
+
+                if (len >= (ulong)sizeof(ZLuaObjectUserData) && header->IsByObj)
+                {
+                    return UserDataKind.ByObj;
+                }
+
+                return UserDataKind.Unknown;
             }
         }
     }
