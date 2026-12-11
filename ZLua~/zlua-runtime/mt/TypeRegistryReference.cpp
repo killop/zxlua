@@ -118,9 +118,10 @@ int CreateReferenceTypeInstance(lua_State* L)
     // that temporary as a real argument (e.g. Ctor(3) → expected number at index 3).
     Il2CppObject* obj = il2cpp::vm::Object::New(klass);
     int ret = MethodBridge::InvokeLua2Cs(L, obj, argStartIdx, targetMethodCtx);
-    IL2CPP_ASSERT(ret == 0);
     ObjectMarshal::Push(L, obj, klass);
-    return 1;
+    if (ret > 0)
+        lua_insert(L, -(ret + 1));
+    return 1 + ret;
     ZLUA_TRY_END(L);
 }
 

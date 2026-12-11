@@ -100,6 +100,8 @@ static int XLuaImportGenericType(lua_State* L)
         Il2CppClass* argClass = TypeRegistryCommon::ResolveTypeArg(L, i + 2);
         if (argClass == nullptr)
             LuaException::ThrowFormat("xlua.import_generic_type: param #%d must be a type", i + 2);
+        if (argClass == il2cpp_defaults.void_class || argClass->is_byref_like || ZLuaIsGenericTypeDefinition(argClass))
+            LuaException::ThrowFormat("xlua.import_generic_type: param #%d is not a valid generic type argument", i + 2);
         typeArgs[i] = &argClass->byval_arg;
     }
 
@@ -789,9 +791,9 @@ static uint64_t ReadUInt64Arg(lua_State* L, int index)
             if (MetadataUtil::IsXLuaRawObject(obj))
                 obj = MetadataUtil::UnwrapXLuaRawObject(obj);
             if (obj != nullptr && obj->klass == il2cpp_defaults.uint64_class)
-                return *static_cast<uint64_t*>(il2cpp::vm::Object::Unbox(obj));
+                return *static_cast<uint64_t*>(ZLuaObjectUnbox(obj));
             if (obj != nullptr && obj->klass == il2cpp_defaults.int64_class)
-                return static_cast<uint64_t>(*static_cast<int64_t*>(il2cpp::vm::Object::Unbox(obj)));
+                return static_cast<uint64_t>(*static_cast<int64_t*>(ZLuaObjectUnbox(obj)));
         }
     }
     if (t == LUA_TNUMBER)
@@ -878,6 +880,19 @@ static int XLuaUInt64Parse(lua_State* L)
     ZLUA_TRY_END(L)
 }
 
+static int XLuaIsFastGetter(lua_State* L)
+{
+#if ZLUA_FAST_METATABLE
+    if (lua_gettop(L) >= 1 && lua_iscfunction(L, 1) && lua_tocfunction(L, 1) == zlua_index_getter)
+    {
+        lua_pushboolean(L, 1);
+        return 1;
+    }
+#endif
+    lua_pushboolean(L, 0);
+    return 1;
+}
+
 void XLuaCompatLib::RegisterGlobals(lua_State* L)
 {
     lua_pushcfunction(L, XLuaImportType);
@@ -914,6 +929,8 @@ void XLuaCompatLib::RegisterGlobals(lua_State* L)
     lua_setglobal(L, "__zlua_xlua_uint64_remainder");
     lua_pushcfunction(L, XLuaUInt64Parse);
     lua_setglobal(L, "__zlua_xlua_uint64_parse");
+    lua_pushcfunction(L, XLuaIsFastGetter);
+    lua_setglobal(L, "__zlua_xlua_is_fast_getter");
 }
 
 void XLuaCompatLib::ShutdownState()

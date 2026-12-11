@@ -652,7 +652,7 @@ static void AttachMemberTableSignatureMiss(lua_State* L, TypeBinding* binding, F
     lua_setmetatable(L, memberTableIndex);
 }
 
-static void AttachFastInstanceIndexTables(lua_State* L, TypeBinding* binding, const NameMetaMap* map, FastInstanceKind kind, int mtIndex)
+static void AttachFastInstanceIndexTables(lua_State* L, TypeBinding* binding, const NameMetaMap* map, FastInstanceKind kind, int mtIndex, bool sealNow = true)
 {
     lua_newtable(L); /* memberTable */
     lua_newtable(L); /* setterTable */
@@ -667,7 +667,10 @@ static void AttachFastInstanceIndexTables(lua_State* L, TypeBinding* binding, co
     lua_pop(L, 2);
     lua_pushstring(L, MetadataUtil::GetTypeFullName(binding->klass));
     lua_setfield(L, mtIndex, "__zlua_typename");
-    FastMetatable::SealMetatable(L, mtIndex);
+    if (sealNow)
+    {
+        FastMetatable::SealMetatable(L, mtIndex);
+    }
 }
 #endif
 
@@ -1052,7 +1055,7 @@ void TypeRegistryCommon::AttachByValInstanceMetatable(lua_State* L, Il2CppClass*
     BindEnumerablePairs(L, klass, mtIndex);
 #if ZLUA_FAST_METATABLE
 #if defined(ZLUA_FASTMT_V2)
-    AttachFastInstanceIndexTables(L, binding, &binding->byvalInstanceMap, FastInstanceKind::StructByVal, mtIndex);
+    AttachFastInstanceIndexTables(L, binding, &binding->byvalInstanceMap, FastInstanceKind::StructByVal, mtIndex, /*sealNow*/ !hasIndexer);
     if (hasIndexer)
     {
         auto getIt = binding->byvalInstanceMap.find("get_Item");
@@ -1096,7 +1099,7 @@ void TypeRegistryCommon::AttachByObjInstanceMetatable(lua_State* L, Il2CppClass*
     BindEnumerablePairs(L, klass, mtIndex);
 #if ZLUA_FAST_METATABLE
 #if defined(ZLUA_FASTMT_V2)
-    AttachFastInstanceIndexTables(L, binding, &binding->byobjInstanceMap, FastInstanceKind::StructByObj, mtIndex);
+    AttachFastInstanceIndexTables(L, binding, &binding->byobjInstanceMap, FastInstanceKind::StructByObj, mtIndex, /*sealNow*/ !hasIndexer);
     if (hasIndexer)
     {
         auto getIt = binding->byobjInstanceMap.find("get_Item");
@@ -1136,9 +1139,27 @@ void TypeRegistryCommon::AttachReferenceInstanceMetatable(lua_State* L, Il2CppCl
     lua_setfield(L, mtIndex, LuaConsts::MetaEq);
     BindOperatorsToInstanceMetatable(L, binding, mtIndex, /*skipEquality*/ false);
     BindEnumerablePairs(L, klass, mtIndex);
+    if (MetadataUtil::IsDelegateClass(klass) &&
+        !il2cpp::vm::Class::IsAbstract(klass) &&
+        !ZLuaIsGenericTypeDefinition(klass) &&
+        il2cpp::vm::Runtime::GetDelegateInvoke(klass) != nullptr)
+    {
+        const MethodMarshalCtx* invokeCtx = DelegateBridge::GetOrCreateInvokeMarshalCtx(L, klass);
+        lua_pushlightuserdata(L, (void*)invokeCtx);
+        lua_pushcclosure(L, DelegateInstanceCall, 1);
+        lua_setfield(L, mtIndex, LuaConsts::MetaCall);
+
+        lua_pushlightuserdata(L, klass);
+        lua_pushcclosure(L, DelegateInstanceAdd, 1);
+        lua_setfield(L, mtIndex, LuaConsts::MetaAdd);
+
+        lua_pushlightuserdata(L, klass);
+        lua_pushcclosure(L, DelegateInstanceSub, 1);
+        lua_setfield(L, mtIndex, LuaConsts::MetaSub);
+    }
 #if ZLUA_FAST_METATABLE
 #if defined(ZLUA_FASTMT_V2)
-    AttachFastInstanceIndexTables(L, binding, &binding->byobjInstanceMap, FastInstanceKind::ReferenceByObj, mtIndex);
+    AttachFastInstanceIndexTables(L, binding, &binding->byobjInstanceMap, FastInstanceKind::ReferenceByObj, mtIndex, /*sealNow*/ !hasIndexer);
     if (hasIndexer)
     {
         auto getIt = binding->byobjInstanceMap.find("get_Item");
@@ -1162,29 +1183,11 @@ void TypeRegistryCommon::AttachReferenceInstanceMetatable(lua_State* L, Il2CppCl
     }
 #endif
 #endif
-    if (MetadataUtil::IsDelegateClass(klass) &&
-        !il2cpp::vm::Class::IsAbstract(klass) &&
-        !ZLuaIsGenericTypeDefinition(klass) &&
-        il2cpp::vm::Runtime::GetDelegateInvoke(klass) != nullptr)
-    {
-        const MethodMarshalCtx* invokeCtx = DelegateBridge::GetOrCreateInvokeMarshalCtx(L, klass);
-        lua_pushlightuserdata(L, (void*)invokeCtx);
-        lua_pushcclosure(L, DelegateInstanceCall, 1);
-        lua_setfield(L, mtIndex, LuaConsts::MetaCall);
-
-        lua_pushlightuserdata(L, klass);
-        lua_pushcclosure(L, DelegateInstanceAdd, 1);
-        lua_setfield(L, mtIndex, LuaConsts::MetaAdd);
-
-        lua_pushlightuserdata(L, klass);
-        lua_pushcclosure(L, DelegateInstanceSub, 1);
-        lua_setfield(L, mtIndex, LuaConsts::MetaSub);
-    }
     lua_setfield(L, typeTableIndex, LuaConsts::ByObjInstanceMt);
 }
 
 void TypeRegistryCommon::AttachArrayInstanceMetatable(lua_State* L, Il2CppClass* klass, int typeTableIndex, TypeBinding* binding,
-                                                      lua_CFunction arrayIndex, lua_CFunction arrayNewIndex)
+                                                      lua_CFunction arrayIndex, lua_CFunction arrayNewIndex, lua_CFunction arrayLen)
 {
     lua_newtable(L);
 
@@ -1195,12 +1198,17 @@ void TypeRegistryCommon::AttachArrayInstanceMetatable(lua_State* L, Il2CppClass*
                           ObjectInstanceToString, arrayIndex, arrayNewIndex, /*forceSlowDispatch*/ true);
     lua_pushcfunction(L, ObjectInstanceEquals);
     lua_setfield(L, mtIndex, LuaConsts::MetaEq);
+    if (arrayLen != nullptr)
+    {
+        lua_pushcfunction(L, arrayLen);
+        lua_setfield(L, mtIndex, LuaConsts::MetaLen);
+    }
     BindEnumerablePairs(L, klass, mtIndex);
 #if ZLUA_FAST_METATABLE && defined(ZLUA_FASTMT_V2)
     // Only 0-based SZARRAY (T[]) may use FastMetatable kind 3; bounded 1D T[*] needs lower_bound adjustment.
     if (klass->byval_arg.type == IL2CPP_TYPE_SZARRAY && klass->rank == 1)
     {
-        AttachFastInstanceIndexTables(L, binding, &binding->byobjInstanceMap, FastInstanceKind::ReferenceByObj, mtIndex);
+        AttachFastInstanceIndexTables(L, binding, &binding->byobjInstanceMap, FastInstanceKind::ReferenceByObj, mtIndex, /*sealNow*/ false);
         lua_pushlightuserdata(L, binding);
         lua_pushcclosure(L, arrayIndex, 1);
         lua_rawseti(L, mtIndex, 1);

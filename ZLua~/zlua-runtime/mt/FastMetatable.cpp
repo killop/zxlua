@@ -93,9 +93,12 @@ static void PopulateDirectFastInfo(FastMemberCtx* ctx, TypeBinding* binding)
             case IL2CPP_TYPE_R4: ctx->directKind = FastDirectKind::RefObjFieldFloat; return;
             case IL2CPP_TYPE_R8: ctx->directKind = FastDirectKind::RefObjFieldDouble; return;
             case IL2CPP_TYPE_BOOLEAN: ctx->directKind = FastDirectKind::RefObjFieldBool; return;
+            case IL2CPP_TYPE_STRING: ctx->directKind = FastDirectKind::RefObjFieldString; return;
             case IL2CPP_TYPE_VALUETYPE:
             case IL2CPP_TYPE_GENERICINST:
-                if (fklass != nullptr && !fklass->enumtype && !fklass->nullabletype && MetadataUtil::IsValueTypeClass(fklass) && !fklass->has_references)
+                if (fklass != nullptr && !fklass->enumtype && !fklass->nullabletype &&
+                    !MetadataUtil::IsSystemDecimalClass(fklass) &&
+                    MetadataUtil::IsValueTypeClass(fklass) && !fklass->has_references)
                 {
                     ctx->directStructKlass = fklass;
                     ctx->directStructSize = static_cast<uint32_t>(MetadataUtil::GetInstanceSizeWithoutHeader(fklass));
@@ -215,6 +218,7 @@ static void PopulateDirectFastInfo(FastMemberCtx* ctx, TypeBinding* binding)
                         case IL2CPP_TYPE_R4: ctx->directKind = FastDirectKind::RefObjFieldFloat; return;
                         case IL2CPP_TYPE_R8: ctx->directKind = FastDirectKind::RefObjFieldDouble; return;
                         case IL2CPP_TYPE_BOOLEAN: ctx->directKind = FastDirectKind::RefObjFieldBool; return;
+                        case IL2CPP_TYPE_STRING: ctx->directKind = FastDirectKind::RefObjFieldString; return;
                         default: break;
                         }
                     }
@@ -376,6 +380,15 @@ extern "C" LUA_API int zlua_fast_direct_get(lua_State* L, const void* rawCtx, vo
         *outBool = (*reinterpret_cast<const bool*>(reinterpret_cast<const uint8_t*>(o) + ctx->directOffset)) ? 1 : 0;
         return 3;
     }
+    case FastDirectKind::RefObjFieldString:
+    {
+        Il2CppObject* o = ExtractValidatedRefObj(udata, ctx->ownerKlass);
+        if (ZLUA_UNLIKELY(o == nullptr || !lua_checkstack(L, 2)))
+            return 0;
+        Il2CppString* s = *reinterpret_cast<Il2CppString* const*>(reinterpret_cast<const uint8_t*>(o) + ctx->directOffset);
+        StringMarshal::Push(L, s);
+        return 4;
+    }
     case FastDirectKind::RefObjFieldBlittableStruct:
     {
         Il2CppObject* o = ExtractValidatedRefObj(udata, ctx->ownerKlass);
@@ -534,14 +547,14 @@ extern "C" LUA_API int zlua_fast_direct_get(lua_State* L, const void* rawCtx, vo
         {
             caught = e.ex;
         }
+#if defined(ZLUA_FASTMT_V3)
+        zlua_fast_leave_frame(L, &fastFrame);
+#endif
         if (ZLUA_UNLIKELY(caught != nullptr))
         {
             LuaException::CallLuaError(L, caught);
             return 0;
         }
-#if defined(ZLUA_FASTMT_V3)
-        zlua_fast_leave_frame(L, &fastFrame);
-#endif
         return retTag;
     }
     case FastDirectKind::StaticPropInt32:
@@ -595,14 +608,14 @@ extern "C" LUA_API int zlua_fast_direct_get(lua_State* L, const void* rawCtx, vo
         {
             caught = e.ex;
         }
+#if defined(ZLUA_FASTMT_V3)
+        zlua_fast_leave_frame(L, &fastFrame);
+#endif
         if (ZLUA_UNLIKELY(caught != nullptr))
         {
             LuaException::CallLuaError(L, caught);
             return 0;
         }
-#if defined(ZLUA_FASTMT_V3)
-        zlua_fast_leave_frame(L, &fastFrame);
-#endif
         return retTag;
     }
     default:
@@ -825,14 +838,14 @@ extern "C" LUA_API int zlua_fast_direct_set(lua_State* L, const void* rawCtx, vo
         {
             caught = e.ex;
         }
+#if defined(ZLUA_FASTMT_V3)
+        zlua_fast_leave_frame(L, &fastFrame);
+#endif
         if (ZLUA_UNLIKELY(caught != nullptr))
         {
             LuaException::CallLuaError(L, caught);
             return 0;
         }
-#if defined(ZLUA_FASTMT_V3)
-        zlua_fast_leave_frame(L, &fastFrame);
-#endif
         return ok;
     }
     default:
@@ -1810,11 +1823,23 @@ static bool TryPopulateListIC(const Table* mt, const zlua::ZLuaObjectUserData* u
     if (inst == nullptr || inst->type_argc != 1 || inst->type_argv[0] == nullptr)
         return false;
     ZLuaICKind kind = ZLUA_IC_EMPTY;
+    int inlineVecFullTt = 0;
     switch (inst->type_argv[0]->type)
     {
     case IL2CPP_TYPE_I4: kind = ZLUA_IC_LIST_I32; break;
     case IL2CPP_TYPE_R4: kind = ZLUA_IC_LIST_F32; break;
     case IL2CPP_TYPE_R8: kind = ZLUA_IC_LIST_F64; break;
+#if ZLUA_VM_INLINE_VEC
+    case IL2CPP_TYPE_VALUETYPE:
+    {
+        Il2CppClass* elemKlass = il2cpp::vm::Class::FromIl2CppType(inst->type_argv[0]);
+        inlineVecFullTt = zlua::StructMarshal::TryGetCachedInlineVecTag(elemKlass);
+        if (inlineVecFullTt <= 0)
+            return false;
+        kind = ((inlineVecFullTt & 0xFF) == LUA_TZVEC3_TAG) ? ZLUA_IC_LIST_ZVEC3 : ZLUA_IC_LIST_ZVEC2;
+        break;
+    }
+#endif
     default: return false;
     }
     FieldInfo* itemsField = il2cpp::vm::Class::GetFieldFromName(klass, "_items");
@@ -1836,6 +1861,7 @@ static bool TryPopulateListIC(const Table* mt, const zlua::ZLuaObjectUserData* u
     outSlot->kind = static_cast<uint8_t>(kind);
     outSlot->flags = 1;
     outSlot->ptrA = mt;
+    outSlot->ptrC = reinterpret_cast<const void*>(static_cast<uintptr_t>(static_cast<uint32_t>(inlineVecFullTt)));
     outSlot->ptrF = klass;
     outSlot->u32A = static_cast<uint32_t>(itemsField->offset);
     outSlot->u32B = static_cast<uint32_t>(sizeField->offset);
@@ -1851,6 +1877,7 @@ extern "C" LUA_API int zlua_rt_populate_get_ic(lua_State* L, const void* mtOrTab
     (void)L;
     if (mtOrTable == nullptr || outSlot == nullptr)
         return 0;
+    *outSlot = {};
 
     if (isTableObj != 0)
     {
@@ -1910,19 +1937,33 @@ extern "C" LUA_API int zlua_rt_populate_get_ic(lua_State* L, const void* mtOrTab
         if (!ud->header.IsByObj() || ud->obj == nullptr)
             return 0;
         Il2CppClass* klass = ud->obj->klass;
-        if (mt->zlua_mt_kind == 3 && klass->byval_arg.type == IL2CPP_TYPE_SZARRAY && klass->rank == 1 && klass->element_class != nullptr)
+        if (mt->zlua_mt_kind == 3 && IL2CPP_CLASS_IS_ARRAY(klass) && klass->byval_arg.type == IL2CPP_TYPE_SZARRAY && klass->rank == 1 && klass->element_class != nullptr)
         {
             ZLuaICKind kind = ZLUA_IC_EMPTY;
+            uint32_t vecTt = 0;
             switch (klass->element_class->byval_arg.type)
             {
             case IL2CPP_TYPE_I4: kind = ZLUA_IC_SZARRAY_I32; break;
             case IL2CPP_TYPE_R4: kind = ZLUA_IC_SZARRAY_F32; break;
             case IL2CPP_TYPE_R8: kind = ZLUA_IC_SZARRAY_F64; break;
+#if ZLUA_VM_INLINE_VEC
+            case IL2CPP_TYPE_VALUETYPE:
+            {
+                const int fullTt = StructMarshal::TryGetCachedInlineVecTag(klass->element_class);
+                if (fullTt <= 0)
+                    return 0;
+                kind = ((fullTt & 0xFF) == LUA_TZVEC3_TAG) ? ZLUA_IC_SZARRAY_ZVEC3 : ZLUA_IC_SZARRAY_ZVEC2;
+                vecTt = static_cast<uint32_t>(fullTt);
+                break;
+            }
+#endif
             default: return 0;
             }
             outSlot->kind = static_cast<uint8_t>(kind);
             outSlot->flags = 1;
+            outSlot->u32B = vecTt;
             outSlot->ptrA = mt;
+            outSlot->ptrF = klass;
             return 1;
         }
         if (mt->zlua_mt_kind == 2)
@@ -1947,29 +1988,62 @@ extern "C" LUA_API int zlua_rt_populate_get_ic(lua_State* L, const void* mtOrTab
             return 0;
         if (fctx->info.kind == MetaKind::Property && (fctx->info.property == nullptr || fctx->info.property->getter == nullptr))
             return 0;
+        auto resolveVerifiedObjKlass = [&]() -> Il2CppClass* {
+            if (objUd == nullptr || fctx->ownerKlass == nullptr)
+                return nullptr;
+            const ZLuaObjectUserData* ud = static_cast<const ZLuaObjectUserData*>(objUd);
+            if (!ud->header.IsByObj() || ud->obj == nullptr || ud->obj->klass == nullptr)
+                return nullptr;
+            if (ud->obj->klass != fctx->ownerKlass && !il2cpp::vm::Class::IsAssignableFrom(fctx->ownerKlass, ud->obj->klass))
+                return nullptr;
+            return ud->obj->klass;
+        };
+        auto verifyByValOwner = [&]() -> bool {
+            if (objUd == nullptr)
+                return false;
+            const ByValUserDataHeader* bv = static_cast<const ByValUserDataHeader*>(objUd);
+            if (!bv->header.IsByVal() || bv->klass == nullptr)
+                return false;
+            return fctx->ownerKlass == nullptr || bv->klass == fctx->ownerKlass;
+        };
         switch (fctx->directKind)
         {
         case FastDirectKind::RefObjFieldInt32:
-            outSlot->kind = ZLUA_IC_OBJ_FIELD_I32; outSlot->flags = 1; outSlot->ptrA = mt; outSlot->u32A = static_cast<uint32_t>(fctx->directOffset); outSlot->ptrB = fctx; return 1;
+            if (Il2CppClass* ok = resolveVerifiedObjKlass()) { outSlot->kind = ZLUA_IC_OBJ_FIELD_I32; outSlot->flags = 1; outSlot->ptrA = mt; outSlot->u32A = static_cast<uint32_t>(fctx->directOffset); outSlot->ptrB = fctx; outSlot->ptrF = ok; return 1; }
+            return 0;
         case FastDirectKind::RefObjFieldInt64:
-            outSlot->kind = ZLUA_IC_OBJ_FIELD_I64; outSlot->flags = 1; outSlot->ptrA = mt; outSlot->u32A = static_cast<uint32_t>(fctx->directOffset); outSlot->ptrB = fctx; return 1;
+            if (Il2CppClass* ok = resolveVerifiedObjKlass()) { outSlot->kind = ZLUA_IC_OBJ_FIELD_I64; outSlot->flags = 1; outSlot->ptrA = mt; outSlot->u32A = static_cast<uint32_t>(fctx->directOffset); outSlot->ptrB = fctx; outSlot->ptrF = ok; return 1; }
+            return 0;
         case FastDirectKind::RefObjFieldFloat:
-            outSlot->kind = ZLUA_IC_OBJ_FIELD_F32; outSlot->flags = 1; outSlot->ptrA = mt; outSlot->u32A = static_cast<uint32_t>(fctx->directOffset); outSlot->ptrB = fctx; return 1;
+            if (Il2CppClass* ok = resolveVerifiedObjKlass()) { outSlot->kind = ZLUA_IC_OBJ_FIELD_F32; outSlot->flags = 1; outSlot->ptrA = mt; outSlot->u32A = static_cast<uint32_t>(fctx->directOffset); outSlot->ptrB = fctx; outSlot->ptrF = ok; return 1; }
+            return 0;
         case FastDirectKind::RefObjFieldDouble:
-            outSlot->kind = ZLUA_IC_OBJ_FIELD_F64; outSlot->flags = 1; outSlot->ptrA = mt; outSlot->u32A = static_cast<uint32_t>(fctx->directOffset); outSlot->ptrB = fctx; return 1;
+            if (Il2CppClass* ok = resolveVerifiedObjKlass()) { outSlot->kind = ZLUA_IC_OBJ_FIELD_F64; outSlot->flags = 1; outSlot->ptrA = mt; outSlot->u32A = static_cast<uint32_t>(fctx->directOffset); outSlot->ptrB = fctx; outSlot->ptrF = ok; return 1; }
+            return 0;
         case FastDirectKind::RefObjFieldBool:
-            outSlot->kind = ZLUA_IC_OBJ_FIELD_BOOL; outSlot->flags = 1; outSlot->ptrA = mt; outSlot->u32A = static_cast<uint32_t>(fctx->directOffset); outSlot->ptrB = fctx; return 1;
+            if (Il2CppClass* ok = resolveVerifiedObjKlass()) { outSlot->kind = ZLUA_IC_OBJ_FIELD_BOOL; outSlot->flags = 1; outSlot->ptrA = mt; outSlot->u32A = static_cast<uint32_t>(fctx->directOffset); outSlot->ptrB = fctx; outSlot->ptrF = ok; return 1; }
+            return 0;
+        case FastDirectKind::RefObjFieldString:
+            if (Il2CppClass* ok = resolveVerifiedObjKlass()) { outSlot->kind = ZLUA_IC_OBJ_FIELD_STRING; outSlot->flags = 1; outSlot->ptrA = mt; outSlot->u32A = static_cast<uint32_t>(fctx->directOffset); outSlot->ptrB = fctx; outSlot->ptrF = ok; return 1; }
+            return 0;
         case FastDirectKind::ByValFieldInt32:
-            outSlot->kind = ZLUA_IC_BYVAL_FIELD_I32; outSlot->flags = 1; outSlot->ptrA = mt; outSlot->u32A = static_cast<uint32_t>(fctx->directOffset); return 1;
+            if (verifyByValOwner()) { outSlot->kind = ZLUA_IC_BYVAL_FIELD_I32; outSlot->flags = 1; outSlot->ptrA = mt; outSlot->u32A = static_cast<uint32_t>(fctx->directOffset); return 1; }
+            return 0;
         case FastDirectKind::ByValFieldFloat:
-            outSlot->kind = ZLUA_IC_BYVAL_FIELD_F32; outSlot->flags = 1; outSlot->ptrA = mt; outSlot->u32A = static_cast<uint32_t>(fctx->directOffset); return 1;
+            if (verifyByValOwner()) { outSlot->kind = ZLUA_IC_BYVAL_FIELD_F32; outSlot->flags = 1; outSlot->ptrA = mt; outSlot->u32A = static_cast<uint32_t>(fctx->directOffset); return 1; }
+            return 0;
         case FastDirectKind::ByValFieldDouble:
-            outSlot->kind = ZLUA_IC_BYVAL_FIELD_F64; outSlot->flags = 1; outSlot->ptrA = mt; outSlot->u32A = static_cast<uint32_t>(fctx->directOffset); return 1;
+            if (verifyByValOwner()) { outSlot->kind = ZLUA_IC_BYVAL_FIELD_F64; outSlot->flags = 1; outSlot->ptrA = mt; outSlot->u32A = static_cast<uint32_t>(fctx->directOffset); return 1; }
+            return 0;
         case FastDirectKind::RefObjFieldBlittableStruct:
             if (fctx->directStructMtRef > 0 && fctx->directStructSize <= 64)
             {
+                Il2CppClass* ok = resolveVerifiedObjKlass();
+                if (ok == nullptr)
+                    return 0;
 #if ZLUA_VM_INLINE_VEC
-                const int fullTt = StructMarshal::TryGetOrRegisterInlineVecTag(L, fctx->directStructKlass, fctx->directStructMtRef);
+                /* Strictly non-allocating: wait until the first regular read/write registers the inline tag. */
+                const int fullTt = StructMarshal::TryGetCachedInlineVecTag(fctx->directStructKlass);
                 if (fullTt > 0)
                 {
                     outSlot->kind = ((fullTt & 0xFF) == LUA_TZVEC3_TAG) ? ZLUA_IC_OBJ_FIELD_ZVEC3 : ZLUA_IC_OBJ_FIELD_ZVEC2;
@@ -1979,6 +2053,7 @@ extern "C" LUA_API int zlua_rt_populate_get_ic(lua_State* L, const void* mtOrTab
                     outSlot->u32B = static_cast<uint32_t>(fullTt);
                     outSlot->ptrB = fctx;
                     outSlot->ptrC = fctx->directStructKlass;
+                    outSlot->ptrF = ok;
                     return 1;
                 }
 #endif
@@ -1990,6 +2065,7 @@ extern "C" LUA_API int zlua_rt_populate_get_ic(lua_State* L, const void* mtOrTab
                 outSlot->aux16 = static_cast<uint16_t>(fctx->directStructSize);
                 outSlot->ptrB = fctx;
                 outSlot->ptrC = fctx->directStructKlass;
+                outSlot->ptrF = ok;
                 return 1;
             }
             return 0;
@@ -2016,6 +2092,7 @@ extern "C" LUA_API int zlua_rt_populate_set_ic(lua_State* L, const void* mtOrTab
     (void)L;
     if (mtOrTable == nullptr || outSlot == nullptr || isTableObj != 0)
         return 0;
+    *outSlot = {};
 
     const Table* mt = static_cast<const Table*>(mtOrTable);
     if (isKeyInt != 0)
@@ -2026,19 +2103,33 @@ extern "C" LUA_API int zlua_rt_populate_set_ic(lua_State* L, const void* mtOrTab
         if (!ud->header.IsByObj() || ud->obj == nullptr)
             return 0;
         Il2CppClass* klass = ud->obj->klass;
-        if (mt->zlua_mt_kind == 3 && klass->byval_arg.type == IL2CPP_TYPE_SZARRAY && klass->rank == 1 && klass->element_class != nullptr)
+        if (mt->zlua_mt_kind == 3 && IL2CPP_CLASS_IS_ARRAY(klass) && klass->byval_arg.type == IL2CPP_TYPE_SZARRAY && klass->rank == 1 && klass->element_class != nullptr)
         {
             ZLuaICKind kind = ZLUA_IC_EMPTY;
+            uint32_t vecTt = 0;
             switch (klass->element_class->byval_arg.type)
             {
             case IL2CPP_TYPE_I4: kind = ZLUA_IC_SZARRAY_I32; break;
             case IL2CPP_TYPE_R4: kind = ZLUA_IC_SZARRAY_F32; break;
             case IL2CPP_TYPE_R8: kind = ZLUA_IC_SZARRAY_F64; break;
+#if ZLUA_VM_INLINE_VEC
+            case IL2CPP_TYPE_VALUETYPE:
+            {
+                const int fullTt = StructMarshal::TryGetCachedInlineVecTag(klass->element_class);
+                if (fullTt <= 0)
+                    return 0;
+                kind = ((fullTt & 0xFF) == LUA_TZVEC3_TAG) ? ZLUA_IC_SZARRAY_ZVEC3 : ZLUA_IC_SZARRAY_ZVEC2;
+                vecTt = static_cast<uint32_t>(fullTt);
+                break;
+            }
+#endif
             default: return 0;
             }
             outSlot->kind = static_cast<uint8_t>(kind);
             outSlot->flags = 1;
+            outSlot->u32B = vecTt;
             outSlot->ptrA = mt;
+            outSlot->ptrF = klass;
             return 1;
         }
         if (mt->zlua_mt_kind == 2)
@@ -2064,23 +2155,33 @@ extern "C" LUA_API int zlua_rt_populate_set_ic(lua_State* L, const void* mtOrTab
     if (fctx->info.kind == MetaKind::Property && (fctx->info.property == nullptr || fctx->info.property->setter == nullptr))
         return 0;
 
+    if (objUd == nullptr || fctx->ownerKlass == nullptr)
+        return 0;
+    const ZLuaObjectUserData* setUd = static_cast<const ZLuaObjectUserData*>(objUd);
+    if (!setUd->header.IsByObj() || setUd->obj == nullptr || setUd->obj->klass == nullptr)
+        return 0;
+    if (setUd->obj->klass != fctx->ownerKlass && !il2cpp::vm::Class::IsAssignableFrom(fctx->ownerKlass, setUd->obj->klass))
+        return 0;
+    Il2CppClass* verifiedObjKlass = setUd->obj->klass;
+
     switch (fctx->directKind)
     {
     case FastDirectKind::RefObjFieldInt32:
-        outSlot->kind = ZLUA_IC_OBJ_FIELD_I32; outSlot->flags = 1; outSlot->ptrA = mt; outSlot->u32A = static_cast<uint32_t>(fctx->directOffset); return 1;
+        outSlot->kind = ZLUA_IC_OBJ_FIELD_I32; outSlot->flags = 1; outSlot->ptrA = mt; outSlot->u32A = static_cast<uint32_t>(fctx->directOffset); outSlot->ptrF = verifiedObjKlass; return 1;
     case FastDirectKind::RefObjFieldInt64:
-        outSlot->kind = ZLUA_IC_OBJ_FIELD_I64; outSlot->flags = 1; outSlot->ptrA = mt; outSlot->u32A = static_cast<uint32_t>(fctx->directOffset); return 1;
+        outSlot->kind = ZLUA_IC_OBJ_FIELD_I64; outSlot->flags = 1; outSlot->ptrA = mt; outSlot->u32A = static_cast<uint32_t>(fctx->directOffset); outSlot->ptrF = verifiedObjKlass; return 1;
     case FastDirectKind::RefObjFieldFloat:
-        outSlot->kind = ZLUA_IC_OBJ_FIELD_F32; outSlot->flags = 1; outSlot->ptrA = mt; outSlot->u32A = static_cast<uint32_t>(fctx->directOffset); return 1;
+        outSlot->kind = ZLUA_IC_OBJ_FIELD_F32; outSlot->flags = 1; outSlot->ptrA = mt; outSlot->u32A = static_cast<uint32_t>(fctx->directOffset); outSlot->ptrF = verifiedObjKlass; return 1;
     case FastDirectKind::RefObjFieldDouble:
-        outSlot->kind = ZLUA_IC_OBJ_FIELD_F64; outSlot->flags = 1; outSlot->ptrA = mt; outSlot->u32A = static_cast<uint32_t>(fctx->directOffset); return 1;
+        outSlot->kind = ZLUA_IC_OBJ_FIELD_F64; outSlot->flags = 1; outSlot->ptrA = mt; outSlot->u32A = static_cast<uint32_t>(fctx->directOffset); outSlot->ptrF = verifiedObjKlass; return 1;
     case FastDirectKind::RefObjFieldBool:
-        outSlot->kind = ZLUA_IC_OBJ_FIELD_BOOL; outSlot->flags = 1; outSlot->ptrA = mt; outSlot->u32A = static_cast<uint32_t>(fctx->directOffset); return 1;
+        outSlot->kind = ZLUA_IC_OBJ_FIELD_BOOL; outSlot->flags = 1; outSlot->ptrA = mt; outSlot->u32A = static_cast<uint32_t>(fctx->directOffset); outSlot->ptrF = verifiedObjKlass; return 1;
 #if ZLUA_VM_INLINE_VEC
     case FastDirectKind::RefObjFieldBlittableStruct:
         if (fctx->directStructMtRef > 0)
         {
-            const int fullTt = StructMarshal::TryGetOrRegisterInlineVecTag(L, fctx->directStructKlass, fctx->directStructMtRef);
+            /* Strictly non-allocating: wait until the first regular read/write registers the inline tag. */
+            const int fullTt = StructMarshal::TryGetCachedInlineVecTag(fctx->directStructKlass);
             if (fullTt > 0)
             {
                 outSlot->kind = ((fullTt & 0xFF) == LUA_TZVEC3_TAG) ? ZLUA_IC_OBJ_FIELD_ZVEC3 : ZLUA_IC_OBJ_FIELD_ZVEC2;
@@ -2088,6 +2189,7 @@ extern "C" LUA_API int zlua_rt_populate_set_ic(lua_State* L, const void* mtOrTab
                 outSlot->ptrA = mt;
                 outSlot->u32A = static_cast<uint32_t>(fctx->directOffset);
                 outSlot->u32B = static_cast<uint32_t>(fullTt);
+                outSlot->ptrF = verifiedObjKlass;
                 return 1;
             }
         }
@@ -2105,6 +2207,7 @@ extern "C" LUA_API int zlua_rt_populate_call_ic(lua_State* L, const void* rawClo
     (void)L;
     if (rawClosure == nullptr || rawArgsTv == nullptr || outSlot == nullptr)
         return 0;
+    *outSlot = {};
     const CClosure* cl = static_cast<const CClosure*>(rawClosure);
     const TValue* args = static_cast<const TValue*>(rawArgsTv);
     const MethodMarshalCtx* mctx = nullptr;
@@ -2246,7 +2349,9 @@ extern "C" LUA_API int zlua_rt_populate_call_ic(lua_State* L, const void* rawClo
         if (!argUd->header.IsByObj() || argUd->obj == nullptr || argUd->viewKlass == nullptr)
             return 0;
         if (argUd->viewKlass == il2cpp_defaults.object_class ||
-            !il2cpp::vm::Class::IsAssignableFrom(mctx->fastArg0Klass, argUd->viewKlass))
+            !il2cpp::vm::Class::IsAssignableFrom(mctx->fastArg0Klass, argUd->viewKlass) ||
+            argUd->obj->klass == nullptr ||
+            !il2cpp::vm::Class::IsAssignableFrom(mctx->fastArg0Klass, argUd->obj->klass))
             return 0;
         Il2CppClass* rawObjKlass = MetadataUtil::GetXLuaRawObjectClass();
         if (MetadataUtil::IsXLuaRawObject(argUd->obj) ||
@@ -2259,6 +2364,7 @@ extern "C" LUA_API int zlua_rt_populate_call_ic(lua_State* L, const void* rawClo
         outSlot->ptrD = selfMt;
         outSlot->ptrE = argU->metatable;
         outSlot->ptrF = self->klass;
+        outSlot->ptrG = argUd->obj->klass;
         return 1;
     }
     if (mctx->fastSig == FastCallSig::InstRef_Str_RetI4 && nargs == 2 && ttisshrstring(&args[1]))

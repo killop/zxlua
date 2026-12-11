@@ -112,8 +112,6 @@ static int CreateValueTypeInstance(lua_State* L)
     void* payload = alloca(payloadSize);
     std::memset(payload, 0, payloadSize);
     int ret = targetMethodCtx->lua2CsInvoker(L, payload, argStartIdx, targetMethodCtx->method, targetMethodCtx);
-    IL2CPP_ASSERT(ret == 0);
-    (void)ret;
     int mtRef = binding->byValMetatableRef;
     if (ZLUA_UNLIKELY(mtRef <= 0))
     {
@@ -121,7 +119,9 @@ static int CreateValueTypeInstance(lua_State* L)
         binding->byValMetatableRef = mtRef;
     }
     StructMarshal::PushValue(L, payload, klass, mtRef);
-    return 1;
+    if (ret > 0)
+        lua_insert(L, -(ret + 1));
+    return 1 + ret;
     ZLUA_TRY_END(L);
 }
 

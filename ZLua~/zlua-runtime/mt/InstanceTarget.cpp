@@ -39,9 +39,9 @@ UserDataKind InstanceTarget::GetUserDataKind(lua_State* L, int index)
     UserDataHeader* header = (UserDataHeader*)lua_touserdata(L, index);
     if (header == nullptr)
         return UserDataKind::Unknown;
-    if (header->IsByVal() && len >= sizeof(ByValUserDataHeader))
+    if (len >= sizeof(ByValUserDataHeader) && header->IsByVal())
         return UserDataKind::ByVal;
-    if (header->IsByObj() && len >= sizeof(ZLuaObjectUserData))
+    if (len >= sizeof(ZLuaObjectUserData) && header->IsByObj())
         return UserDataKind::ByObj;
     return UserDataKind::Unknown;
 }
@@ -60,13 +60,13 @@ bool InstanceTarget::TryGetUserDataInfo(lua_State* L, int index, UserDataInfo& o
 #endif
     const size_t len = zlua_rawlen(L, index);
     UserDataHeader* header = (UserDataHeader*)lua_touserdata(L, index);
-    if (header != nullptr && header->IsByVal() && len >= sizeof(ByValUserDataHeader))
+    if (header != nullptr && len >= sizeof(ByValUserDataHeader) && header->IsByVal())
     {
         ByValUserDataHeader* byValHeader = (ByValUserDataHeader*)header;
         outInfo = UserDataInfo{UserDataKind::ByVal, byValHeader->klass};
         return true;
     }
-    if (header != nullptr && header->IsByObj() && len >= sizeof(ZLuaObjectUserData))
+    if (header != nullptr && len >= sizeof(ZLuaObjectUserData) && header->IsByObj())
     {
         // Overload / facade must use declared view, not runtime obj->klass (e.g. cast to object).
         ZLuaObjectUserData* ud = (ZLuaObjectUserData*)header;
@@ -138,7 +138,7 @@ void* InstanceTarget::ResolveByValMethodTargetChecked(lua_State* L, int index, I
 #endif
     const size_t len = zlua_rawlen(L, index);
     UserDataHeader* rawHdr = reinterpret_cast<UserDataHeader*>(lua_touserdata(L, index));
-    if (ZLUA_LIKELY(rawHdr != nullptr && rawHdr->IsByVal() && len >= sizeof(ByValUserDataHeader)))
+    if (ZLUA_LIKELY(rawHdr != nullptr && len >= sizeof(ByValUserDataHeader) && rawHdr->IsByVal()))
     {
         ByValUserDataHeader* hdr = reinterpret_cast<ByValUserDataHeader*>(rawHdr);
         if (ZLUA_UNLIKELY(expectedKlass != nullptr && hdr->klass != expectedKlass &&
@@ -150,7 +150,7 @@ void* InstanceTarget::ResolveByValMethodTargetChecked(lua_State* L, int index, I
             return il2cpp::vm::Object::Box(hdr->klass, hdr->Payload());
         return hdr->Payload();
     }
-    if (rawHdr != nullptr && rawHdr->IsByObj() && len >= sizeof(ZLuaObjectUserData))
+    if (rawHdr != nullptr && len >= sizeof(ZLuaObjectUserData) && rawHdr->IsByObj())
     {
         ZLuaObjectUserData* ud = reinterpret_cast<ZLuaObjectUserData*>(rawHdr);
         Il2CppObject* obj = ud->obj;

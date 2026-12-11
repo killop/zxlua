@@ -275,9 +275,9 @@ static int ZLuaMakeMdArrayType(lua_State* L)
     lua_Integer rankVal = 0;
     if (!LuaUtil::IsStrictLuaInteger(L, 2, rankVal))
         LuaException::Throw("zlua.make_mdarray_type expects integer rank");
-    const int rank = (int)rankVal;
-    if (rank < 1 || rank > maxMdArrayRank)
+    if (rankVal < 1 || rankVal > maxMdArrayRank)
         LuaException::Throw("zlua.make_mdarray_type rank must be >= 1 && <= 32");
+    const int rank = static_cast<int>(rankVal);
 
     // bounded=true produces IL2CPP_TYPE_ARRAY even for rank 1 (T[*]) so new_mdarray_by_mdarray_type accepts it.
     Il2CppClass* arrayClass = il2cpp::vm::Class::GetBoundedArrayClass(elementClass, (uint32_t)rank, true);
@@ -317,7 +317,7 @@ static int ZLuaNewSzArrayBySzArrayType(lua_State* L)
 {
     ZLUA_TRY_BEGIN()
     Il2CppClass* arrayClass = ResolveTypeArg(L, 1);
-    if (arrayClass == nullptr || !IL2CPP_CLASS_IS_ARRAY(arrayClass))
+    if (arrayClass == nullptr || !IL2CPP_CLASS_IS_ARRAY(arrayClass) || arrayClass->byval_arg.type != IL2CPP_TYPE_SZARRAY)
         LuaException::Throw("zlua.new_szarray_by_szarray_type expects szarray type table");
     if (arrayClass->rank != 1)
         LuaException::Throw("zlua.new_szarray_by_szarray_type expects rank-1 array type");

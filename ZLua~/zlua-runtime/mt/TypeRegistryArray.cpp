@@ -47,8 +47,8 @@ static int ArrayInstanceLen(lua_State* L)
 {
     ZLUA_TRY_BEGIN()
     Il2CppObject* obj = ObjectMarshal::PopByObjThis(L, 1);
-    IL2CPP_ASSERT(obj != nullptr);
-    IL2CPP_ASSERT(IL2CPP_CLASS_IS_ARRAY(obj->klass));
+    if (ZLUA_UNLIKELY(obj == nullptr || !IL2CPP_CLASS_IS_ARRAY(obj->klass)))
+        LuaException::Throw("zlua: array expected");
 
     Il2CppArray* array = (Il2CppArray*)obj;
 
@@ -253,7 +253,10 @@ static int SetArrayElement(lua_State* L, Il2CppArray* array, il2cpp_array_size_t
 
 static Il2CppArray* GetArrayThis(lua_State* L, int index)
 {
-    return (Il2CppArray*)TypeRegistryCommon::GetByObjThis(L, index);
+    Il2CppObject* obj = TypeRegistryCommon::GetByObjThis(L, index);
+    if (ZLUA_UNLIKELY(obj == nullptr || !IL2CPP_CLASS_IS_ARRAY(obj->klass)))
+        LuaException::Throw("zlua: array expected");
+    return reinterpret_cast<Il2CppArray*>(obj);
 }
 
 static int ArrayInstanceGet(lua_State* L)
@@ -338,12 +341,7 @@ void TypeRegistryArray::CreateTypeTable(lua_State* L, Il2CppClass* klass)
     TypeRegistryCommon::WriteCommonTypeFields(L, klass, typeTableIndex, binding);
     RegisterArrayElementAccessMethods(L, klass);
 
-    TypeRegistryCommon::AttachArrayInstanceMetatable(L, klass, typeTableIndex, binding, ArrayInstanceIndex, ArrayInstanceNewIndex);
-    // both szarray and mdarray support __len
-    lua_getfield(L, typeTableIndex, LuaConsts::ByObjInstanceMt);
-    lua_pushcfunction(L, ArrayInstanceLen);
-    lua_setfield(L, -2, LuaConsts::MetaLen);
-    lua_pop(L, 1);
+    TypeRegistryCommon::AttachArrayInstanceMetatable(L, klass, typeTableIndex, binding, ArrayInstanceIndex, ArrayInstanceNewIndex, ArrayInstanceLen);
 
     TypeRegistryCommon::AttachStaticTypeMetatable(L, klass, typeTableIndex, nullptr, nullptr, nullptr, binding);
 }

@@ -84,6 +84,7 @@ enum class FastDirectKind : uint8_t
     RefObjFieldFloat,
     RefObjFieldDouble,
     RefObjFieldBool,
+    RefObjFieldString,
     RefObjFieldBlittableStruct,
     ByValFieldInt32,
     ByValFieldInt64,

@@ -46,7 +46,7 @@ class TypeRegistryCommon
                                           const char* extraFieldName, TypeBinding* binding);
     static void AttachReferenceInstanceMetatable(lua_State* L, Il2CppClass* klass, int typeTableIndex, TypeBinding* binding);
     static void AttachArrayInstanceMetatable(lua_State* L, Il2CppClass* klass, int typeTableIndex, TypeBinding* binding,
-                                             lua_CFunction arrayIndex, lua_CFunction arrayNewIndex);
+                                             lua_CFunction arrayIndex, lua_CFunction arrayNewIndex, lua_CFunction arrayLen);
     static void AttachByValInstanceMetatable(lua_State* L, Il2CppClass* klass, int typeTableIndex, lua_CFunction tostring, TypeBinding* binding);
     static void AttachByObjInstanceMetatable(lua_State* L, Il2CppClass* klass, int typeTableIndex, lua_CFunction tostring, TypeBinding* binding);
 };

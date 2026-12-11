@@ -27,6 +27,7 @@
 
 #include "MetaBinding.h"
 #include "InstanceTarget.h"
+#include "TypeRegistry.h"
 #include "TypeRegistryCommon.h"
 #if ZLUA_FAST_METATABLE
 #include "FastMetatable.h"
@@ -54,6 +55,7 @@
 #include "AliasXmlTable.h"
 #include "ExtensionXmlTable.h"
 
+#include "metadata/Il2CppTypeCompare.h"
 #include "vm/Class.h"
 #include "vm/Field.h"
 #include "vm/MetadataCache.h"
@@ -255,6 +257,11 @@ struct MethodMarshalShared
     FnLua2CsInvoker lua2CsInvoker;
     int32_t luaArity;
     int32_t paramsParamIndex; // -1 if none
+    uint8_t outParamCount;
+    uint64_t outParamMask;
+    uint64_t byRefOutParamMask;
+    uint16_t outPushTotalSlots;
+    bool hasRefParam;
     bool isExtension;
     bool allDefaultMarshal;
     MethodMarshalCtx* byObjCtx;
@@ -288,10 +295,42 @@ constexpr int kUpvalueIndexClosureKind = 1;
 constexpr int kUpvalueIndexBinding = 2;
 constexpr int kUpvalueIndexGroupsOrCtx = 3;
 
+static bool ShouldSkipStaticColonSelf(lua_State* L, Il2CppClass* ownerKlass, const MethodMarshalCtx* singleCtx)
+{
+    const int top = lua_gettop(L);
+    if (top < 1 || !lua_istable(L, 1))
+        return false;
+    Il2CppClass* tblKlass = TypeRegistry::TryGetClassFromTypeTable(L, 1);
+    if (tblKlass == nullptr)
+        return false;
+    if (ownerKlass != nullptr && !il2cpp::vm::Class::IsAssignableFrom(ownerKlass, tblKlass))
+        return false;
+    if (singleCtx != nullptr)
+    {
+        const int32_t minArity = GetMinLuaArity(singleCtx);
+        const int32_t maxArity = GetMaxLuaArity(singleCtx);
+        if (top >= minArity && top <= maxArity)
+        {
+            for (uint8_t i = 0; i < singleCtx->method->parameters_count; ++i)
+            {
+                if (MetadataUtil::IsOutParameter(singleCtx->method, i))
+                    continue;
+                Il2CppClass* p0 = singleCtx->paramsMeta[i]->typeKlass;
+                if (p0 == il2cpp_defaults.object_class || p0 == il2cpp_defaults.systemtype_class || p0 == MetadataUtil::GetXLuaTableClass())
+                    return false;
+                break;
+            }
+        }
+    }
+    return true;
+}
+
 static int InvokeStaticMethodDirect(lua_State* L)
 {
     ZLUA_TRY_BEGIN()
     const MethodMarshalCtx* ctx = (const MethodMarshalCtx*)lua_touserdata(L, lua_upvalueindex(kUpvalueIndexGroupsOrCtx));
+    if (ZLUA_UNLIKELY(lua_gettop(L) >= 1 && lua_istable(L, 1) && ShouldSkipStaticColonSelf(L, ctx->method->klass, ctx)))
+        return MethodBridge::InvokeLua2CsStaticAt(L, 2, ctx);
     return MethodBridge::InvokeLua2CsStaticFast(L, ctx);
     ZLUA_TRY_END(L);
 }
@@ -311,7 +350,8 @@ static int InvokeExtensionMethodCore(lua_State* L, const MethodMarshalCtx* ctx)
     const int top = lua_gettop(L);
     const int available = top >= 2 ? (top - 2 + 1) : 0;
     const int32_t minArity = GetMinLuaArity(ctx);
-    if (available < minArity)
+    const int32_t maxArity = GetMaxLuaArity(ctx);
+    if (available < minArity || available > maxArity)
     {
         if (!HasParamsArray(ctx) && minArity == ctx->luaArity)
             LuaException::ThrowFormat("zlua: argument mismatch: expected %d argument(s), got %d", minArity, available);
@@ -612,6 +652,10 @@ MethodMarshalCtx* MetaBinding::CreateMethodMarshalCtx(lua_State* L, const Method
         shared->paramsParamIndex = -1;
 
         int32_t luaArity = 0;
+        uint8_t outParamCount = 0;
+        uint64_t outParamMask = 0;
+        uint64_t byRefOutParamMask = 0;
+        bool hasRefParam = false;
         if (method->parameters_count > 0)
         {
             shared->paramsMeta = LuaMetadataAlloc::CallocArray<const MarshalMetaInfo*>(method->parameters_count);
@@ -621,8 +665,32 @@ MethodMarshalCtx* MetaBinding::CreateMethodMarshalCtx(lua_State* L, const Method
                 shared->paramsMeta[i] = meta;
                 // Extension: luaArity excludes CLR param 0 (this) — matches IMT argStart=2.
                 // out: stackSlots == 0 (spec 03-BYREF §5 / 04-METHOD-OVERLOAD §3.3).
+                const bool isOut = MetadataUtil::IsOutParameter(method, static_cast<uint8_t>(i));
+                if (meta->type->byref)
+                {
+                    if (isOut)
+                    {
+                        if (i < 64)
+                            outParamMask |= (1ULL << i);
+                    }
+                    else
+                    {
+                        hasRefParam = true;
+                    }
+                    if (!(shared->isExtension && i == 0) &&
+                        meta->marshalType != LuaMarshalType::OpaqueValue &&
+                        MetadataUtil::IsByRefOutputParameter(method, static_cast<uint8_t>(i)))
+                    {
+                        if (i < 64)
+                            byRefOutParamMask |= (1ULL << i);
+                    }
+                }
                 if (!shared->isExtension || i >= 1)
+                {
                     luaArity += meta->stackSlots;
+                    if (isOut)
+                        outParamCount++;
+                }
             }
 
             // params is always the last CLR parameter (C# rule). Attribute check once at Bind.
@@ -631,6 +699,10 @@ MethodMarshalCtx* MetaBinding::CreateMethodMarshalCtx(lua_State* L, const Method
                 shared->paramsParamIndex = lastParam;
         }
         shared->luaArity = luaArity;
+        shared->outParamCount = outParamCount;
+        shared->outParamMask = outParamMask;
+        shared->byRefOutParamMask = byRefOutParamMask;
+        shared->hasRefParam = hasRefParam;
 
         // params expand cannot use specialized stubs (they assume a single array slot).
         if (shared->paramsParamIndex >= 0)
@@ -719,14 +791,22 @@ MethodMarshalCtx* MetaBinding::CreateMethodMarshalCtx(lua_State* L, const Method
         if (!MetadataUtil::IsVoidType(method->return_type))
             shared->retMeta = MarshalMeta::Create(L, method, -1);
 
+        int outPushTotal = (shared->retMeta != nullptr) ? (shared->retMeta->stackSlots > 0 ? shared->retMeta->stackSlots : 1) : 0;
+        for (int i = 0; i < method->parameters_count && i < 64; i++)
+        {
+            if ((shared->byRefOutParamMask & (1ULL << i)) != 0)
+                outPushTotal += OutPushSlotCount(shared->paramsMeta[i]);
+        }
+        shared->outPushTotalSlots = static_cast<uint16_t>(outPushTotal);
+
         bool needsStackCursor = false;
         bool allDefault = true;
         for (int i = 0; i < method->parameters_count; i++)
         {
             const MarshalMetaInfo* meta = shared->paramsMeta[i];
-            if (meta->marshalType != LuaMarshalType::Default || meta->stackSlots != 1)
+            if (meta->marshalType != LuaMarshalType::Default || meta->stackSlots != 1 || meta->type->byref)
                 allDefault = false;
-            if (meta->marshalType == LuaMarshalType::Table || meta->marshalType == LuaMarshalType::UnpackedValues || meta->stackSlots != 1)
+            if (meta->marshalType == LuaMarshalType::Table || meta->marshalType == LuaMarshalType::UnpackedValues || meta->stackSlots != 1 || meta->type->byref)
             {
                 needsStackCursor = true;
             }
@@ -758,6 +838,11 @@ MethodMarshalCtx* MetaBinding::CreateMethodMarshalCtx(lua_State* L, const Method
     ctx->paramsMeta = shared->paramsMeta;
     ctx->retMeta = shared->retMeta;
     ctx->luaArity = shared->luaArity;
+    ctx->outParamCount = shared->outParamCount;
+    ctx->outParamMask = shared->outParamMask;
+    ctx->byRefOutParamMask = shared->byRefOutParamMask;
+    ctx->outPushTotalSlots = shared->outPushTotalSlots;
+    ctx->hasRefParam = shared->hasRefParam;
     ctx->defaults = shared->defaults;
     ctx->paramsParamIndex = shared->paramsParamIndex;
     if (shared->defaults != nullptr)
@@ -941,6 +1026,13 @@ static int InvokeGtapThenFallback(lua_State* L)
     if (TryInvokeGtap(L, gtap->openMethods, gtap->openCount, binding, gtap->isStatic, gtap->isByVal, &nrets))
         return nrets;
 
+    if (gtap->isStatic && ShouldSkipStaticColonSelf(L, binding != nullptr ? binding->klass : nullptr, nullptr))
+    {
+        lua_remove(L, 1);
+        if (TryInvokeGtap(L, gtap->openMethods, gtap->openCount, binding, gtap->isStatic, gtap->isByVal, &nrets))
+            return nrets;
+    }
+
     const MethodMarshalCtx* fallback = gtap->fallbackMethod;
     if (gtap->fallbackGroups != nullptr)
         fallback = FindBestMethod(L, binding, gtap->fallbackGroups, gtap->isStatic ? 1 : 2);
@@ -967,6 +1059,13 @@ static int InvokeMethodDirectGeneric(lua_State* L)
     int nrets = 0;
     if (TryInvokeGtap(L, openMethods, 1, binding, isStatic, ctx->byVal, &nrets))
         return nrets;
+
+    if (isStatic && ShouldSkipStaticColonSelf(L, binding != nullptr ? binding->klass : ctx->method->klass, nullptr))
+    {
+        lua_remove(L, 1);
+        if (TryInvokeGtap(L, openMethods, 1, binding, isStatic, ctx->byVal, &nrets))
+            return nrets;
+    }
 
     LuaException::ThrowFormat("zlua: cannot invoke open generic method %s without System.Type GTAP prefix "
                               "(use zlua.inflate, or pass zlua.typeof(...) prefixes)",
@@ -1241,6 +1340,22 @@ static int InvokeStaticMethodDispatch(lua_State* L)
     ZLUA_TRY_BEGIN()
     const TypeBinding* binding = (const TypeBinding*)lua_touserdata(L, lua_upvalueindex(kUpvalueIndexBinding));
     const MethodGroups* groups = (const MethodGroups*)lua_touserdata(L, lua_upvalueindex(kUpvalueIndexGroupsOrCtx));
+    const int top = lua_gettop(L);
+    if (ZLUA_UNLIKELY(top >= 1 && lua_istable(L, 1)))
+    {
+        Il2CppClass* tblKlass = TypeRegistry::TryGetClassFromTypeTable(L, 1);
+        if (tblKlass != nullptr && (binding == nullptr || binding->klass == nullptr || il2cpp::vm::Class::IsAssignableFrom(binding->klass, tblKlass)))
+        {
+            MethodOverloadResolutionResult colonRes = MethodOverloadResolver::Resolve(L, groups, 2, top - 1);
+            if (colonRes.kind == MethodOverloadResolutionKind::BestMatch)
+                return MethodBridge::InvokeLua2CsChecked(L, nullptr, 2, colonRes.method);
+            if (colonRes.kind == MethodOverloadResolutionKind::Ambiguous)
+            {
+                std::string typeName = MetadataUtil::GetSignatureTypeName(binding->klass);
+                LuaException::ThrowFormat("zlua: ambiguous method found: %s.%s", typeName.c_str(), colonRes.method->method->name);
+            }
+        }
+    }
     const int argStart = 1;
     const MethodMarshalCtx* ctx = FindBestMethod(L, binding, groups, argStart);
 
@@ -1431,13 +1546,15 @@ static MethodGroups* CreateMethodGroups(lua_State* L, const std::vector<const Me
         const MethodMarshalCtx* ctx = MetaBinding::CreateMethodMarshalCtx(L, method, isByVal);
         const bool hasParams = HasParamsArray(ctx);
         // params: register into all small buckets + large (unbounded expand).
-        const int32_t maxArity = hasParams ? static_cast<int32_t>(kMaxSmallArgCount) : ctx->luaArity;
+        // outParamCount: also register into buckets up to luaArity + outParamCount for trailing xLua out placeholders.
+        const int32_t fullArity = ctx->luaArity + static_cast<int32_t>(ctx->outParamCount);
+        const int32_t maxArity = hasParams ? static_cast<int32_t>(kMaxSmallArgCount) : fullArity;
         for (int32_t arity = GetMinLuaArity(ctx); arity <= maxArity; ++arity)
         {
             if (arity <= static_cast<int32_t>(kMaxSmallArgCount))
                 methodGroups[arity].push_back(ctx);
         }
-        if (hasParams || ctx->luaArity > static_cast<int32_t>(kMaxSmallArgCount))
+        if (hasParams || fullArity > static_cast<int32_t>(kMaxSmallArgCount))
             largeArgCountMethods.push_back(ctx);
     }
 
@@ -1493,7 +1610,7 @@ static MethodGroups* CreateMethodGroups(lua_State* L, const std::vector<const Me
             for (size_t j = 0; j < group.size(); ++j)
             {
                 const MethodMarshalCtx* c = group[j];
-                if (c->isExtension || HasParamsArray(c) || HasOptionalDefaults(c) || c->method->parameters_count != 1 || c->paramsMeta == nullptr)
+                if (c->isExtension || HasParamsArray(c) || HasOptionalDefaults(c) || c->outParamCount > 0 || c->method->parameters_count != 1 || c->paramsMeta == nullptr)
                 {
                     blockedAll = true;
                     break;
@@ -1533,7 +1650,7 @@ static MethodGroups* CreateMethodGroups(lua_State* L, const std::vector<const Me
                     strCand = c;
                     ++strCount;
                 }
-                else if (pm->typeKlass != nullptr && pm->typeKlass->enumtype)
+                else if (pm->typeKlass != nullptr && (pm->typeKlass->enumtype || MetadataUtil::IsSystemDecimalClass(pm->typeKlass)))
                 {
                     numCand = c;
                     ++numCount;
@@ -1617,36 +1734,47 @@ static void SetupCtorMethod(lua_State* L, TypeBinding* binding, const std::vecto
         if (payloadSize > 0 && payloadSize <= 64)
         {
             // Find unique all-float 3-arg (or 2-arg / 4-arg) AOT constructor for direct VM struct creation.
+            // Use the built MethodMarshalCtx/MethodGroups so optional default params and params arrays
+            // that can match the same Lua arity are never bypassed.
             const int targetArities[] = { 3, 2, 4 };
             for (int ti = 0; ti < 3; ++ti)
             {
                 const int arity = targetArities[ti];
-                const MethodInfo* match = nullptr;
-                int arityCount = 0;
-                for (const MethodInfo* cm : ctorMethods)
+                const MethodMarshalCtx* cand = nullptr;
+                if (binding->uniqueCtorMethod != nullptr)
                 {
-                    if (cm->parameters_count == arity)
+                    const MethodMarshalCtx* u = binding->uniqueCtorMethod;
+                    const bool canAccept = arity >= GetMinLuaArity(u) && (HasParamsArray(u) || arity <= u->luaArity);
+                    if (canAccept)
+                        cand = u;
+                }
+                else if (binding->ctorGroups != nullptr && static_cast<size_t>(arity) <= kMaxSmallArgCount)
+                {
+                    const MethodGroup* mg = binding->ctorGroups->smallArgCountMethodGroups[arity];
+                    if (mg != nullptr && mg->methodCount == 1)
+                        cand = mg->methods[0];
+                }
+                if (cand == nullptr || cand->method == nullptr || HasParamsArray(cand) ||
+                    cand->luaArity != arity || cand->method->parameters_count != arity)
+                {
+                    continue;
+                }
+                const MethodInfo* cm = cand->method;
+                bool allFloat = true;
+                for (int p = 0; p < arity; ++p)
+                {
+                    if (cm->parameters[p]->type != IL2CPP_TYPE_R4 || cm->parameters[p]->byref)
                     {
-                        ++arityCount;
-                        bool allFloat = true;
-                        for (int p = 0; p < arity; ++p)
-                        {
-                            if (cm->parameters[p]->type != IL2CPP_TYPE_R4 || cm->parameters[p]->byref)
-                            {
-                                allFloat = false;
-                                break;
-                            }
-                        }
-                        if (allFloat && ZLuaCanDirectCallMethodPointer(cm))
-                            match = cm;
+                        allFloat = false;
+                        break;
                     }
                 }
-                if (arityCount == 1 && match != nullptr)
+                if (allFloat && ZLuaCanDirectCallMethodPointer(cm))
                 {
                     binding->fastStructCtorSig = static_cast<uint8_t>(arity);
                     binding->fastStructPayloadSize = static_cast<uint16_t>(payloadSize);
-                    binding->fastStructCtorMethod = match;
-                    binding->fastStructCtorFn = match->methodPointer;
+                    binding->fastStructCtorMethod = cm;
+                    binding->fastStructCtorFn = cm->methodPointer;
                     break;
                 }
             }
@@ -1709,6 +1837,46 @@ static void RegisterGenericMethodGroup(lua_State* L, TypeBinding* binding, const
     // Full-signature keys are lazy (§3.7); do not Bind-pre-register.
 }
 
+static bool HasSameMethodSignature(const MethodInfo* a, const MethodInfo* b)
+{
+    if (a == nullptr || b == nullptr)
+        return false;
+    if (MetadataUtil::IsStaticMethod(a) != MetadataUtil::IsStaticMethod(b))
+    {
+        // An instance method and an extension method share the same Lua call group; allow deduping by effective Lua params.
+        if (!MetadataUtil::IsExtensionMethod(a) && !MetadataUtil::IsExtensionMethod(b))
+            return false;
+    }
+    const bool aGen = il2cpp::vm::Method::IsGeneric(a);
+    const bool bGen = il2cpp::vm::Method::IsGeneric(b);
+    if (aGen != bGen)
+        return false;
+    if (aGen && MetadataUtil::GetMethodGenericParameterCount(a) != MetadataUtil::GetMethodGenericParameterCount(b))
+        return false;
+    const uint8_t aStart = MetadataUtil::IsExtensionMethod(a) ? 1 : 0;
+    const uint8_t bStart = MetadataUtil::IsExtensionMethod(b) ? 1 : 0;
+    const int aCount = static_cast<int>(a->parameters_count) - static_cast<int>(aStart);
+    const int bCount = static_cast<int>(b->parameters_count) - static_cast<int>(bStart);
+    if (aCount != bCount)
+        return false;
+    for (int i = 0; i < aCount; ++i)
+    {
+        if (!il2cpp::metadata::Il2CppTypeEqualityComparer::AreEqual(a->parameters[aStart + i], b->parameters[bStart + i]))
+            return false;
+    }
+    return true;
+}
+
+static void AppendMethodIfNotHidden(std::vector<const MethodInfo*>& list, const MethodInfo* method)
+{
+    for (size_t i = 0; i < list.size(); ++i)
+    {
+        if (HasSameMethodSignature(list[i], method))
+            return;
+    }
+    list.push_back(method);
+}
+
 static void AddToMethodGroup(const std::vector<const MethodInfo*>& methods, MethodGroupMap& methodGroups, MethodGroupMap& genericMethods)
 {
     std::string alias;
@@ -1720,15 +1888,15 @@ static void AddToMethodGroup(const std::vector<const MethodInfo*>& methods, Meth
         alias.clear();
         if (MetadataUtil::TryReadLuaAlias(method, alias) && !alias.empty())
         {
-            mg[CopyRuntimeAliasKey(alias)].push_back(method);
+            AppendMethodIfNotHidden(mg[CopyRuntimeAliasKey(alias)], method);
         }
         else if (AliasXmlTable::TryGetAlias(method, alias) && !alias.empty())
         {
-            mg[CopyRuntimeAliasKey(alias)].push_back(method);
+            AppendMethodIfNotHidden(mg[CopyRuntimeAliasKey(alias)], method);
         }
         else
         {
-            mg[method->name].push_back(method);
+            AppendMethodIfNotHidden(mg[method->name], method);
         }
     }
 }
@@ -1773,6 +1941,14 @@ static void CollectExtensionMethods(Il2CppClass* klass, std::vector<const Method
                     extensionClasses.push_back(ext);
             }
         }
+    }
+
+    const std::vector<Il2CppClass*>& xluaExtClasses = MetadataUtil::GetXLuaExtensionClasses();
+    for (size_t i = 0; i < xluaExtClasses.size(); ++i)
+    {
+        Il2CppClass* ext = xluaExtClasses[i];
+        if (ext != nullptr && seen.insert(ext).second)
+            extensionClasses.push_back(ext);
     }
 
     for (size_t c = 0; c < extensionClasses.size(); ++c)

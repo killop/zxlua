@@ -155,6 +155,13 @@ Il2CppClass* TypeRegistry::GetClassFromTypeTable(lua_State* L, int index)
 {
     if (!lua_istable(L, index))
         LuaException::Throw("zlua: type table expected");
+    return TryGetClassFromTypeTable(L, index);
+}
+
+Il2CppClass* TypeRegistry::TryGetClassFromTypeTable(lua_State* L, int index)
+{
+    if (!lua_istable(L, index))
+        return nullptr;
     const int absIndex = lua_absindex(L, index);
     lua_pushstring(L, LuaConsts::Klass);
     lua_rawget(L, absIndex);

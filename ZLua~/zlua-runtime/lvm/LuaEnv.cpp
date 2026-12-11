@@ -206,6 +206,14 @@ void LuaEnv::Initialize()
         StructRegistry::Initialize(g_state);
         MetaTableCache::Initialize(g_state);
 #if defined(ZLUA_VM) && ZLUA_FAST_METATABLE
+        static_assert(offsetof(ZLuaObjectUserData, header) == 0, "ZLuaVM expects UserDataHeader at offset 0 of ZLuaObjectUserData");
+        static_assert(offsetof(ZLuaObjectUserData, obj) + 2 * sizeof(void*) == sizeof(ZLuaObjectUserData),
+                      "ZLuaVM expects sizeof(ZLuaObjectUserData) == objPtrOffsetInUd + 2 * sizeof(void*)");
+        static_assert(offsetof(ByValUserDataHeader, header) == 0, "ZLuaVM expects UserDataHeader at offset 0 of ByValUserDataHeader");
+        static_assert(offsetof(ByValUserDataHeader, klass) == sizeof(ByValUserDataHeader) - sizeof(void*),
+                      "ZLuaVM pre-boxing expects ByValUserDataHeader::klass at header tail");
+        static_assert(static_cast<uint8_t>(UserDataKind::ByObj) == 1 && static_cast<uint8_t>(UserDataKind::ByVal) == 2,
+                      "ZLuaVM header kind tags must match UserDataKind");
         zlua_ic_set_runtime_layout(
             static_cast<uint32_t>(offsetof(ZLuaObjectUserData, obj)),
             static_cast<uint32_t>(offsetof(ByValUserDataHeader, pooled)),
@@ -303,17 +311,24 @@ void LuaEnv::AddPendingRef(uintptr_t domainId, int refIndex)
 void LuaEnv::ProcessPendingRefReleases()
 {
     EnsureMainThread();
-    il2cpp::os::FastAutoLock lock(&s_pendingRefReleasesMutex);
-    if (g_state == nullptr)
+    lua_State* L = nullptr;
+    std::vector<int> toRelease;
     {
-        s_pendingRefReleases.clear();
-        return;
+        il2cpp::os::FastAutoLock lock(&s_pendingRefReleasesMutex);
+        if (g_state == nullptr)
+        {
+            s_pendingRefReleases.clear();
+            return;
+        }
+        if (s_pendingRefReleases.empty())
+            return;
+        L = g_state;
+        toRelease.swap(s_pendingRefReleases);
     }
-    if (s_pendingRefReleases.empty())
-        return;
 
-    for (int refIndex : s_pendingRefReleases)
-        luaL_unref(g_state, LUA_REGISTRYINDEX, refIndex);
-    s_pendingRefReleases.clear();
+    // Perform luaL_unref outside the mutex on a detached list so an exception midway
+    // cannot leave already-unreffed indices queued for double-unref on the next tick.
+    for (int refIndex : toRelease)
+        luaL_unref(L, LUA_REGISTRYINDEX, refIndex);
 }
 } // namespace zlua
