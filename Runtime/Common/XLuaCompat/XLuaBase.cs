@@ -47,6 +47,11 @@ namespace XLua
 
         public virtual void Dispose(bool disposeManagedResources)
         {
+            if (disposeManagedResources)
+            {
+                LuaMainThread.EnsureMainThread();
+            }
+
             if (Interlocked.Exchange(ref _disposedFlag, 1) != 0)
             {
                 return;

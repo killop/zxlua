@@ -18,6 +18,7 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
 
+using System;
 using System.Collections;
 using UnityEngine;
 
@@ -64,7 +65,7 @@ namespace ZLua
             _instance = null;
             if (gameObject != null)
             {
-                Object.Destroy(gameObject);
+                UnityEngine.Object.Destroy(gameObject);
             }
         }
 
@@ -96,7 +97,14 @@ namespace ZLua
             while (true)
             {
                 yield return wait;
-                LuaAppDomain.FlushPendingReset();
+                try
+                {
+                    LuaAppDomain.FlushPendingReset();
+                }
+                catch (Exception ex)
+                {
+                    Debug.LogException(ex);
+                }
             }
         }
     }

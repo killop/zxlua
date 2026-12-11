@@ -349,7 +349,53 @@ namespace XLua
             return (T)result;
         }
 
+        internal static Type GetCollectionContract(Type type, out bool dictionary)
+        {
+            dictionary = typeof(IDictionary).IsAssignableFrom(type);
+            if ((!dictionary && !typeof(IList).IsAssignableFrom(type)) || type.IsAbstract)
+                return null;
+            if (type.IsGenericType)
+            {
+                Type definition = type.GetGenericTypeDefinition();
+                if (definition == typeof(List<>) || definition == typeof(Dictionary<,>))
+                    return type;
+            }
+            if (type.GetConstructor(Type.EmptyTypes) == null)
+                return null;
+
+            // The concrete type may bind, reorder or omit the collection's type parameters.
+            Type contract = dictionary ? typeof(IDictionary<,>) : typeof(IList<>);
+            foreach (Type iface in type.GetInterfaces())
+            {
+                if (iface.IsGenericType && iface.GetGenericTypeDefinition() == contract)
+                    return iface;
+            }
+            return null;
+        }
+
+        private const int MaxCastDepth = 32;
+        [ThreadStatic]
+        private static int s_castDepth;
+
         internal object CastToType(Type targetType)
+        {
+            if (s_castDepth >= MaxCastDepth)
+            {
+                throw new LuaException($"zlua: maximum LuaTable.Cast<{targetType.Name}> nesting depth ({MaxCastDepth}) exceeded; possible cyclic table");
+            }
+
+            s_castDepth++;
+            try
+            {
+                return CastToTypeCore(targetType);
+            }
+            finally
+            {
+                s_castDepth--;
+            }
+        }
+
+        private object CastToTypeCore(Type targetType)
         {
             if (targetType == typeof(LuaTable) || targetType == typeof(LuaBase) || targetType == typeof(object))
             {
@@ -392,9 +438,10 @@ namespace XLua
             }
 
             // Generic Dictionary<TKey, TValue>
-            if (targetType.IsGenericType && targetType.GetGenericTypeDefinition() == typeof(Dictionary<,>))
+            Type collection = GetCollectionContract(targetType, out bool dictionary);
+            if (collection != null && dictionary)
             {
-                Type[] args = targetType.GetGenericArguments();
+                Type[] args = collection.GetGenericArguments();
                 Type keyType = args[0];
                 Type valType = args[1];
                 IDictionary dict = (IDictionary)Activator.CreateInstance(targetType);
@@ -424,31 +471,34 @@ namespace XLua
             }
 
             // Generic List<TElement>
-            if (targetType.IsGenericType && targetType.GetGenericTypeDefinition() == typeof(List<>))
+            if (collection != null)
             {
-                Type elemType = targetType.GetGenericArguments()[0];
+                Type elemType = collection.GetGenericArguments()[0];
                 IList list = (IList)Activator.CreateInstance(targetType);
-                int len;
+                var reader = (IXLuaTableReader)Runtime;
+                Type valueType = Nullable.GetUnderlyingType(elemType) ?? elemType;
+                bool acceptsNil = !elemType.IsValueType || valueType != elemType;
+                // For a structurally assignable table, surface errors from the actual
+                // conversion (including exceptions in user constructors and setters).
+                bool convertTables = (valueType.IsArray && valueType.GetArrayRank() == 1)
+                    || (valueType.IsInterface && reader.CanProxyInterface(valueType))
+                    || (valueType.IsValueType && !valueType.IsPrimitive && !valueType.IsEnum && valueType != typeof(decimal))
+                    || (!valueType.IsAbstract && valueType.GetConstructor(Type.EmptyTypes) != null);
                 try
                 {
-                    len = Runtime.TableLength(luaReference);
+                    int length = Runtime.TableLength(luaReference);
+                    for (int offset = 0; offset < length; offset++)
+                    {
+                        if (reader.TryGetListElement(luaReference, offset + 1, valueType, convertTables, out object elem)
+                            && (elem != null || acceptsNil))
+                        {
+                            list.Add(CoerceValue(elem, elemType));
+                        }
+                    }
                 }
                 catch (LuaScriptException ex)
                 {
                     throw WrapLuaException(ex);
-                }
-                for (int i = 1; i <= len; i++)
-                {
-                    object elem;
-                    try
-                    {
-                        elem = Runtime.TableGet(luaReference, i, elemType, out _);
-                    }
-                    catch (LuaScriptException ex)
-                    {
-                        throw WrapLuaException(ex);
-                    }
-                    list.Add(CoerceValue(elem, elemType));
                 }
 
                 return list;
@@ -471,6 +521,8 @@ namespace XLua
             if (targetType.IsValueType || targetType.GetConstructor(Type.EmptyTypes) != null)
             {
                 object instance = Activator.CreateInstance(targetType);
+                var reader = (IXLuaTableReader)Runtime;
+                bool ownOnly = targetType.IsClass;
                 FieldInfo[] fields = targetType.GetFields(BindingFlags.Public | BindingFlags.Instance);
                 for (int i = 0; i < fields.Length; i++)
                 {
@@ -484,7 +536,7 @@ namespace XLua
                     bool found;
                     try
                     {
-                        val = Runtime.TableGet(luaReference, field.Name, field.FieldType, out found);
+                        val = reader.GetMember(luaReference, field.Name, field.FieldType, ownOnly, out found);
                     }
                     catch (LuaScriptException ex)
                     {
@@ -500,7 +552,7 @@ namespace XLua
                 for (int i = 0; i < props.Length; i++)
                 {
                     PropertyInfo prop = props[i];
-                    if (!prop.CanWrite || prop.GetIndexParameters().Length != 0)
+                    if (!prop.CanWrite || prop.SetMethod == null || !prop.SetMethod.IsPublic || prop.GetIndexParameters().Length != 0)
                     {
                         continue;
                     }
@@ -509,7 +561,7 @@ namespace XLua
                     bool found;
                     try
                     {
-                        val = Runtime.TableGet(luaReference, prop.Name, prop.PropertyType, out found);
+                        val = reader.GetMember(luaReference, prop.Name, prop.PropertyType, ownOnly, out found);
                     }
                     catch (LuaScriptException ex)
                     {
@@ -778,6 +830,15 @@ namespace XLua
 
 namespace ZLua
 {
+    internal interface IXLuaTableReader
+    {
+        object GetMember(int tableRef, string key, Type valueType, bool ownOnly, out bool found);
+
+        bool TryGetListElement(int tableRef, int index, Type valueType, bool convertTables, out object value);
+
+        bool CanProxyInterface(Type interfaceType);
+    }
+
     internal delegate bool DirectTryGetByStringFn<TValue>(int tableRef, string key, out TValue value);
 
     internal static class XLuaCompatFastHooks

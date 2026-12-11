@@ -28,10 +28,10 @@ namespace XLua
 
         public override void Dispose(bool disposeManagedResources)
         {
+            base.Dispose(disposeManagedResources);
             _cachedDelegate = null;
             _cachedDelegateType = null;
             _extraDelegates = null;
-            base.Dispose(disposeManagedResources);
         }
 
         public void Action()
@@ -319,6 +319,14 @@ namespace XLua
         public object[] Call(object[] args, Type[] returnTypes)
         {
             EnsureNotDisposed();
+            // xLua delegate signatures can start with void before their out parameters.
+            // It describes the CLR return type and consumes no Lua result.
+            if (returnTypes != null && returnTypes.Length != 0 && returnTypes[0] == typeof(void))
+            {
+                Type[] outputTypes = new Type[returnTypes.Length - 1];
+                Array.Copy(returnTypes, 1, outputTypes, 0, outputTypes.Length);
+                returnTypes = outputTypes;
+            }
             return InvokeFallback(args, returnTypes);
         }
 
@@ -490,6 +498,7 @@ namespace XLua
             {
                 Type t = typeof(T);
                 return t != typeof(object)
+                    && t != typeof(IntPtr)
                     && t != typeof(byte[])
                     && t != typeof(decimal)
                     && Nullable.GetUnderlyingType(t) == null;
@@ -499,6 +508,7 @@ namespace XLua
             {
                 Type t = typeof(T);
                 if (t == typeof(object)
+                    || t == typeof(IntPtr)
                     || t == typeof(byte[])
                     || t == typeof(decimal)
                     || Nullable.GetUnderlyingType(t) != null)
@@ -538,13 +548,39 @@ namespace XLua
 
             private static bool IsCollectionType(Type t)
             {
-                if (!t.IsGenericType)
+                return LuaTable.GetCollectionContract(t, out _) != null;
+            }
+
+            private static bool IsIneligibleNestedType(Type ft, HashSet<Type> visited)
+            {
+                if (ft == null || ft.IsPrimitive || ft.IsEnum || ft == typeof(string) || ft == typeof(decimal)
+                    || ft == typeof(object) || typeof(LuaBase).IsAssignableFrom(ft) || typeof(Delegate).IsAssignableFrom(ft))
                 {
                     return false;
                 }
 
-                Type def = t.GetGenericTypeDefinition();
-                return def == typeof(Dictionary<,>) || def == typeof(List<>);
+                Type nullableUnderlying = Nullable.GetUnderlyingType(ft);
+                if (nullableUnderlying != null)
+                {
+                    return IsIneligibleNestedType(nullableUnderlying, visited);
+                }
+
+                if (ft.IsArray)
+                {
+                    return IsIneligibleNestedType(ft.GetElementType(), visited);
+                }
+
+                if (IsCollectionType(ft) || ft.IsInterface || ft.IsAbstract)
+                {
+                    return true;
+                }
+
+                if (ft.IsClass && ft.GetConstructor(Type.EmptyTypes) == null)
+                {
+                    return true;
+                }
+
+                return HasNestedCollectionMember(ft, visited);
             }
 
             private static bool HasNestedCollectionMember(Type t, HashSet<Type> visited)
@@ -555,6 +591,17 @@ namespace XLua
                     return false;
                 }
 
+                Type nullableUnderlying = Nullable.GetUnderlyingType(t);
+                if (nullableUnderlying != null)
+                {
+                    return IsIneligibleNestedType(nullableUnderlying, visited);
+                }
+
+                if (t.IsArray)
+                {
+                    return IsIneligibleNestedType(t.GetElementType(), visited);
+                }
+
                 if (!visited.Add(t))
                 {
                     return false;
@@ -563,8 +610,7 @@ namespace XLua
                 FieldInfo[] fields = t.GetFields(BindingFlags.Public | BindingFlags.Instance);
                 for (int i = 0; i < fields.Length; i++)
                 {
-                    Type ft = fields[i].FieldType;
-                    if (IsCollectionType(ft) || ft.IsInterface || HasNestedCollectionMember(ft, visited))
+                    if (IsIneligibleNestedType(fields[i].FieldType, visited))
                     {
                         return true;
                     }
@@ -578,8 +624,7 @@ namespace XLua
                         continue;
                     }
 
-                    Type pt = props[i].PropertyType;
-                    if (IsCollectionType(pt) || pt.IsInterface || HasNestedCollectionMember(pt, visited))
+                    if (IsIneligibleNestedType(props[i].PropertyType, visited))
                     {
                         return true;
                     }

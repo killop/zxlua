@@ -46,9 +46,11 @@ namespace XLua
         {
             _runtime = LuaAppDomain.GetXLuaCompatRuntime();
             _moduleLoaderDelegate = ResolveModule;
+            _previousModuleLoader = ResolveResourceModule;
             bool startedRuntime = false;
             bool prevOwnsLifecycle = s_anyOwnsRuntimeLifecycle;
             Func<string, object> prevBaseLoader = s_baseExternalModuleLoader;
+            Func<string, object> prevRuntimeLoader = null;
             bool installedLoader = false;
             bool addedToLive = false;
             LuaEnv prevActiveEnv = s_activeEnv;
@@ -64,14 +66,15 @@ namespace XLua
                 }
                 else
                 {
+                    prevRuntimeLoader = _runtime.GetModuleLoader();
                     if (s_liveEnvs.Count == 0)
                     {
-                        s_baseExternalModuleLoader = _runtime.GetModuleLoader();
+                        s_baseExternalModuleLoader = prevRuntimeLoader;
                     }
-
-                    _previousModuleLoader = s_liveEnvs.Count > 0
-                        ? s_liveEnvs[s_liveEnvs.Count - 1]._moduleLoaderDelegate
-                        : s_baseExternalModuleLoader;
+                    else
+                    {
+                        _previousModuleLoader = s_liveEnvs[s_liveEnvs.Count - 1]._moduleLoaderDelegate;
+                    }
                     _runtime.SetModuleLoader(_moduleLoaderDelegate);
                     installedLoader = true;
                     LuaAppDomain.EnsureFramePump();
@@ -93,7 +96,7 @@ namespace XLua
 
                 if (installedLoader && _runtime.IsInitialized)
                 {
-                    _runtime.SetModuleLoader(_previousModuleLoader);
+                    _runtime.SetModuleLoader(prevRuntimeLoader);
                 }
 
                 if (startedRuntime)
@@ -117,7 +120,7 @@ namespace XLua
                 return;
             }
 
-            Func<string, object> prev = s_baseExternalModuleLoader;
+            Func<string, object> prev = ResolveResourceModule;
             for (int i = 0; i < s_liveEnvs.Count; i++)
             {
                 LuaEnv e = s_liveEnvs[i];
@@ -307,8 +310,11 @@ namespace XLua
             }
 
             _runtime.RegisterTypeAlias(type, alias);
-            // Clear any negative CS.* placeholder table cached before this alias was registered.
-            DoString("if __zlua_xlua_clear_ns_cache then __zlua_xlua_clear_ns_cache() end", "xlua_alias");
+            // Clear any negative CS.* placeholder table AND any previously resolved CS.<alias> entry.
+            using (LuaFunction clearFn = Global.Get<LuaFunction>("__zlua_xlua_clear_ns_cache"))
+            {
+                clearFn?.Call(alias);
+            }
         }
 
         public void Tick()
@@ -399,6 +405,11 @@ namespace XLua
 
         public virtual void Dispose(bool dispose)
         {
+            if (dispose)
+            {
+                LuaMainThread.EnsureMainThread();
+            }
+
             if (_disposed)
             {
                 return;
@@ -454,7 +465,11 @@ namespace XLua
                 if (bytes != null)
                 {
                     byte[] stripped = StripUtf8Bom(bytes);
-                    if (!string.IsNullOrEmpty(filepath) && !string.Equals(filepath, moduleName, StringComparison.Ordinal))
+                    if (string.Equals(filepath, moduleName, StringComparison.Ordinal))
+                    {
+                        return new LuaModuleSource(stripped, "@" + moduleName);
+                    }
+                    if (!string.IsNullOrEmpty(filepath))
                     {
                         string chunkName = filepath.StartsWith("@", StringComparison.Ordinal) || filepath.StartsWith("=", StringComparison.Ordinal)
                             ? filepath
@@ -466,6 +481,12 @@ namespace XLua
                 }
             }
 
+            return _previousModuleLoader(moduleName);
+        }
+
+        // All live facades share one Lua state. Try every explicit loader before its resources.
+        private static object ResolveResourceModule(string moduleName)
+        {
             string resourcePath = moduleName.Replace('.', '/') + ".lua";
             try
             {
@@ -480,29 +501,53 @@ namespace XLua
                 // Ignore if running outside Unity runtime context (e.g. standalone test runner).
             }
 
+            // The host loader is a fallback for XLua's packaged sources. When a streaming
+            // file exists, leave it to the final searcher so package.path can override it.
+            if (s_baseExternalModuleLoader == null || FindStreamingModule(moduleName) != null)
+            {
+                return null;
+            }
+
+            return s_baseExternalModuleLoader(moduleName);
+        }
+
+        private static string FindStreamingModule(string moduleName)
+        {
             try
             {
-                string streamingPath = Path.Combine(Application.streamingAssetsPath, resourcePath);
-                if (!string.IsNullOrEmpty(streamingPath) && File.Exists(streamingPath))
-                {
-                    return StripUtf8Bom(File.ReadAllBytes(streamingPath));
-                }
+                string path = Path.Combine(Application.streamingAssetsPath, moduleName.Replace('.', '/') + ".lua");
+                return File.Exists(path) ? path : null;
             }
             catch
             {
-                // Ignore if Application.streamingAssetsPath is unavailable.
+                return null;
             }
+        }
 
-            if (_previousModuleLoader != null)
+#if ENABLE_IL2CPP
+        [UnityEngine.Scripting.Preserve]
+#endif
+        internal static object LoadStreamingModule(string moduleName)
+        {
+            if (s_activeEnv == null || string.IsNullOrEmpty(moduleName))
             {
-                object fallback = _previousModuleLoader(moduleName);
-                if (fallback != null)
-                {
-                    return fallback;
-                }
+                return null;
             }
 
-            return null;
+            string path = FindStreamingModule(moduleName);
+            if (path == null)
+            {
+                return null;
+            }
+
+            try
+            {
+                return StripUtf8Bom(File.ReadAllBytes(path));
+            }
+            catch
+            {
+                return s_baseExternalModuleLoader?.Invoke(moduleName);
+            }
         }
 
         private static byte[] StripUtf8Bom(byte[] data)

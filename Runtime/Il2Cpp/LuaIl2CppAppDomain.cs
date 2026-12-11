@@ -84,7 +84,10 @@ namespace ZLua
         private static extern int RefHashCodeInternal(int luaRef);
 
         [MethodImpl(MethodImplOptions.InternalCall)]
-        private static extern object TableGetInternal(int tableRef, object key, Type valueType, out bool found);
+        private static extern object TableGetInternal(int tableRef, object key, Type valueType, bool ownOnly, out bool found);
+
+        [MethodImpl(MethodImplOptions.InternalCall)]
+        private static extern object ListElementInternal(int tableRef, int index, Type valueType, bool convertTables, out bool accepted);
 
         [MethodImpl(MethodImplOptions.InternalCall)]
         private static extern void TableSetInternal(int tableRef, object key, object value);
@@ -216,7 +219,7 @@ namespace ZLua
             return GetFunctionInternal(delegateType, luaModule, luaMethodName);
         }
 
-        private sealed class Runtime : ILuaRuntime, IXLuaCompatRuntime
+        private sealed class Runtime : ILuaRuntime, IXLuaCompatRuntime, IXLuaTableReader
         {
             static Runtime()
             {
@@ -297,7 +300,18 @@ namespace ZLua
 
             public int RefHashCode(int luaRef) => RefHashCodeInternal(luaRef);
 
-            public object TableGet(int tableRef, object key, Type valueType, out bool found) => TableGetInternal(tableRef, key, valueType, out found);
+            public object TableGet(int tableRef, object key, Type valueType, out bool found) => TableGetInternal(tableRef, key, valueType, false, out found);
+            public object GetMember(int tableRef, string key, Type valueType, bool ownOnly, out bool found) =>
+                TableGetInternal(tableRef, key, valueType, ownOnly, out found);
+
+            public bool TryGetListElement(int tableRef, int index, Type valueType, bool convertTables, out object value)
+            {
+                value = ListElementInternal(tableRef, index, valueType, convertTables, out bool accepted);
+                return accepted;
+            }
+
+            public bool CanProxyInterface(Type interfaceType) =>
+                XLua.XLuaInterfaceProxyRegistry.IsRegistered(interfaceType);
 
             public void TableSet(int tableRef, object key, object value) => TableSetInternal(tableRef, key, value);
 

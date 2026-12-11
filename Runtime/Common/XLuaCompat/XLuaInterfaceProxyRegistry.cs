@@ -113,28 +113,107 @@ namespace XLua
             _table.Set(key, value);
         }
 
-        protected void AddEvent(string name, Delegate handler)
+        protected void AddEvent<THandler>(string name, THandler handler)
+            where THandler : Delegate
         {
             if (handler == null)
             {
                 return;
             }
 
-            Delegate existing = _table.Get<Delegate>(name);
+            THandler existing = _table.Get<THandler>(name);
             _table.Set(name, Delegate.Combine(existing, handler));
+        }
+
+        protected void RemoveEvent<THandler>(string name, THandler handler)
+            where THandler : Delegate
+        {
+            if (handler == null)
+            {
+                return;
+            }
+
+            THandler existing = _table.Get<THandler>(name);
+            if (existing != null)
+            {
+                _table.Set(name, Delegate.Remove(existing, handler));
+            }
+        }
+
+        protected void AddEvent(string name, Delegate handler)
+        {
+            AddEvent<Delegate>(name, handler);
         }
 
         protected void RemoveEvent(string name, Delegate handler)
         {
-            if (handler == null)
+            RemoveEvent<Delegate>(name, handler);
+        }
+
+        private static bool IsMissingDelegateBridge(ZLua.LuaScriptException ex)
+        {
+            string msg = ex?.Message;
+            return !string.IsNullOrEmpty(msg)
+                && msg.IndexOf("Delegate bridge not found", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        protected static Exception WrapLuaException(ZLua.LuaScriptException ex)
+        {
+            return ex is LuaException ? ex : new LuaException(ex.Message, ex);
+        }
+
+        protected TDelegate TryGetCachedMethod<TDelegate>(string declaringTypeName, string name,
+            ref TDelegate cached, ref uint cachedVersion, ref bool bridgeUnavailable)
+            where TDelegate : Delegate
+        {
+            if (bridgeUnavailable)
             {
-                return;
+                return null;
             }
 
-            Delegate existing = _table.Get<Delegate>(name);
-            if (existing != null)
+            uint ver = _table.GetMutationVersion();
+            if (ver != 0u && ver == cachedVersion && cached != null)
             {
-                _table.Set(name, Delegate.Remove(existing, handler));
+                return cached;
+            }
+
+            using (LuaFunction fn = _table.Get<LuaFunction>(name))
+            {
+                if (fn == null)
+                {
+                    cached = null;
+                    cachedVersion = 0u;
+                    throw new MissingMethodException(declaringTypeName, name);
+                }
+
+                TDelegate del;
+                try
+                {
+                    del = (TDelegate)_table.Runtime.FunctionCastDelegate(fn.LuaReference, typeof(TDelegate), allowNilValueReturn: true);
+                }
+                catch (ZLua.LuaScriptException ex) when (IsMissingDelegateBridge(ex))
+                {
+                    bridgeUnavailable = true;
+                    cached = null;
+                    cachedVersion = 0u;
+                    return null;
+                }
+                catch (ZLua.LuaScriptException ex)
+                {
+                    throw WrapLuaException(ex);
+                }
+
+                if (ver != 0u)
+                {
+                    cached = del;
+                    cachedVersion = ver;
+                }
+                else
+                {
+                    cached = null;
+                    cachedVersion = 0u;
+                }
+                return del;
             }
         }
 
@@ -147,25 +226,37 @@ namespace XLua
                 return cached;
             }
 
-            TDelegate fn = _table.Get<TDelegate>(name);
-            if (fn == null)
+            using (LuaFunction fn = _table.Get<LuaFunction>(name))
             {
-                cached = null;
-                cachedVersion = 0u;
-                throw new MissingMethodException(declaringTypeName, name);
-            }
+                if (fn == null)
+                {
+                    cached = null;
+                    cachedVersion = 0u;
+                    throw new MissingMethodException(declaringTypeName, name);
+                }
 
-            if (ver != 0u)
-            {
-                cached = fn;
-                cachedVersion = ver;
+                TDelegate del;
+                try
+                {
+                    del = (TDelegate)(object)_table.Runtime.FunctionCastDelegate(fn.LuaReference, typeof(TDelegate), allowNilValueReturn: true);
+                }
+                catch (ZLua.LuaScriptException ex)
+                {
+                    throw WrapLuaException(ex);
+                }
+
+                if (ver != 0u)
+                {
+                    cached = del;
+                    cachedVersion = ver;
+                }
+                else
+                {
+                    cached = null;
+                    cachedVersion = 0u;
+                }
+                return del;
             }
-            else
-            {
-                cached = null;
-                cachedVersion = 0u;
-            }
-            return fn;
         }
 
         protected object[] CallMethod(string declaringTypeName, string name, object[] argsWithSelf, Type[] returnTypes)
