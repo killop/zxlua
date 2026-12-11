@@ -32,6 +32,8 @@ namespace ZLua
 
         int NewTableRef();
 
+        int CloneRef(int luaRef);
+
         void ReleaseRef(long domainId, int luaRef, bool fromFinalizer);
 
         bool RefEquals(int refA, int refB);
@@ -96,7 +98,7 @@ namespace ZLua
 
         object[] FunctionCall(int funcRef, object[] args, Type[] returnTypes);
 
-        Delegate FunctionCastDelegate(int funcRef, Type delegateType);
+        Delegate FunctionCastDelegate(int funcRef, Type delegateType, bool allowNilValueReturn = false);
 
         void FunctionSetEnv(int funcRef, int envTableRef);
 

@@ -20,6 +20,14 @@ namespace XLua
         {
         }
 
+        internal uint GetMutationVersion()
+        {
+            if (disposed || DomainId != LuaAppDomain.ActiveDomainId)
+                return 0u;
+            Func<int, uint> hook = XLuaCompatFastHooks.TableGetMutationVersion;
+            return hook != null ? hook(luaReference) : 0u;
+        }
+
         public void Get<TKey, TValue>(TKey key, out TValue value)
         {
             EnsureNotDisposed();
@@ -229,7 +237,16 @@ namespace XLua
                 throw new ArgumentNullException(nameof(action));
             }
 
-            Runtime.TableGetEntries(luaReference, typeof(TKey), typeof(TValue), out object[] keys, out object[] values);
+            object[] keys;
+            object[] values;
+            try
+            {
+                Runtime.TableGetEntries(luaReference, typeof(TKey), typeof(TValue), out keys, out values);
+            }
+            catch (LuaScriptException ex)
+            {
+                throw WrapLuaException(ex);
+            }
             if (keys == null || values == null)
             {
                 return;
@@ -249,14 +266,29 @@ namespace XLua
             get
             {
                 EnsureNotDisposed();
-                return Runtime.TableLength(luaReference);
+                try
+                {
+                    return Runtime.TableLength(luaReference);
+                }
+                catch (LuaScriptException ex)
+                {
+                    throw WrapLuaException(ex);
+                }
             }
         }
 
         public IEnumerable GetKeys()
         {
             EnsureNotDisposed();
-            object[] keys = Runtime.TableGetKeys(luaReference, typeof(object));
+            object[] keys;
+            try
+            {
+                keys = Runtime.TableGetKeys(luaReference, typeof(object));
+            }
+            catch (LuaScriptException ex)
+            {
+                throw WrapLuaException(ex);
+            }
             if (keys == null)
             {
                 yield break;
@@ -271,7 +303,15 @@ namespace XLua
         public IEnumerable<T> GetKeys<T>()
         {
             EnsureNotDisposed();
-            object[] keys = Runtime.TableGetKeys(luaReference, typeof(T));
+            object[] keys;
+            try
+            {
+                keys = Runtime.TableGetKeys(luaReference, typeof(T));
+            }
+            catch (LuaScriptException ex)
+            {
+                throw WrapLuaException(ex);
+            }
             if (keys == null)
             {
                 yield break;
@@ -286,7 +326,14 @@ namespace XLua
         public void SetMetaTable(LuaTable metaTable)
         {
             EnsureNotDisposed();
-            Runtime.TableSetMetaTable(luaReference, metaTable != null ? metaTable.GetValidatedLuaReference() : -1);
+            try
+            {
+                Runtime.TableSetMetaTable(luaReference, metaTable != null ? metaTable.GetValidatedLuaReference() : -1);
+            }
+            catch (LuaScriptException ex)
+            {
+                throw WrapLuaException(ex);
+            }
         }
 
         public T Cast<T>()
@@ -307,6 +354,26 @@ namespace XLua
             if (targetType == typeof(LuaTable) || targetType == typeof(LuaBase) || targetType == typeof(object))
             {
                 return this;
+            }
+
+            if (targetType.IsInterface && XLuaInterfaceProxyRegistry.IsRegistered(targetType))
+            {
+                int clonedRef = Runtime.CloneRef(luaReference);
+                LuaTable ownedTable = LuaBase.CreateTable(clonedRef);
+                try
+                {
+                    if (XLuaInterfaceProxyRegistry.TryCreate(targetType, ownedTable, out object proxy))
+                    {
+                        return proxy;
+                    }
+
+                    ownedTable.Dispose();
+                }
+                catch
+                {
+                    ownedTable.Dispose();
+                    throw;
+                }
             }
 
             // Try backend native cast first (handles arrays / special types).
@@ -331,7 +398,16 @@ namespace XLua
                 Type keyType = args[0];
                 Type valType = args[1];
                 IDictionary dict = (IDictionary)Activator.CreateInstance(targetType);
-                Runtime.TableGetEntries(luaReference, keyType, valType, out object[] keys, out object[] values);
+                object[] keys;
+                object[] values;
+                try
+                {
+                    Runtime.TableGetEntries(luaReference, keyType, valType, out keys, out values);
+                }
+                catch (LuaScriptException ex)
+                {
+                    throw WrapLuaException(ex);
+                }
                 if (keys != null && values != null)
                 {
                     int count = Math.Min(keys.Length, values.Length);
@@ -352,10 +428,26 @@ namespace XLua
             {
                 Type elemType = targetType.GetGenericArguments()[0];
                 IList list = (IList)Activator.CreateInstance(targetType);
-                int len = Runtime.TableLength(luaReference);
+                int len;
+                try
+                {
+                    len = Runtime.TableLength(luaReference);
+                }
+                catch (LuaScriptException ex)
+                {
+                    throw WrapLuaException(ex);
+                }
                 for (int i = 1; i <= len; i++)
                 {
-                    object elem = Runtime.TableGet(luaReference, i, elemType, out _);
+                    object elem;
+                    try
+                    {
+                        elem = Runtime.TableGet(luaReference, i, elemType, out _);
+                    }
+                    catch (LuaScriptException ex)
+                    {
+                        throw WrapLuaException(ex);
+                    }
                     list.Add(CoerceValue(elem, elemType));
                 }
 
@@ -388,7 +480,16 @@ namespace XLua
                         continue;
                     }
 
-                    object val = Runtime.TableGet(luaReference, field.Name, field.FieldType, out bool found);
+                    object val;
+                    bool found;
+                    try
+                    {
+                        val = Runtime.TableGet(luaReference, field.Name, field.FieldType, out found);
+                    }
+                    catch (LuaScriptException ex)
+                    {
+                        throw WrapLuaException(ex);
+                    }
                     if (found)
                     {
                         field.SetValue(instance, CoerceValue(val, field.FieldType));
@@ -404,7 +505,16 @@ namespace XLua
                         continue;
                     }
 
-                    object val = Runtime.TableGet(luaReference, prop.Name, prop.PropertyType, out bool found);
+                    object val;
+                    bool found;
+                    try
+                    {
+                        val = Runtime.TableGet(luaReference, prop.Name, prop.PropertyType, out found);
+                    }
+                    catch (LuaScriptException ex)
+                    {
+                        throw WrapLuaException(ex);
+                    }
                     if (found)
                     {
                         prop.SetValue(instance, CoerceValue(val, prop.PropertyType), null);
@@ -412,6 +522,12 @@ namespace XLua
                 }
 
                 return instance;
+            }
+
+            // Reference class with no parameterless constructor: xLua v2.1.3+ returns null instead of throwing.
+            if (targetType.IsClass)
+            {
+                return null;
             }
 
             throw new InvalidCastException($"Cannot cast LuaTable to {targetType.FullName}");
@@ -678,5 +794,6 @@ namespace ZLua
         internal static Action<int, string, double> TableSetDoubleByString;
         internal static Action<int, string, bool> TableSetBoolByString;
         internal static Action<int, string, string> TableSetStringByString;
+        internal static Func<int, uint> TableGetMutationVersion;
     }
 }

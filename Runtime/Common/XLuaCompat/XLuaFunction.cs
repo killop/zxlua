@@ -337,7 +337,7 @@ namespace XLua
 
             try
             {
-                Delegate del = Runtime.FunctionCastDelegate(luaReference, typeof(T));
+                Delegate del = Runtime.FunctionCastDelegate(luaReference, typeof(T), allowNilValueReturn: true);
                 return (T)(object)del;
             }
             catch (LuaScriptException ex)
@@ -411,7 +411,7 @@ namespace XLua
             TDelegate created;
             try
             {
-                created = (TDelegate)Runtime.FunctionCastDelegate(luaReference, delType);
+                created = (TDelegate)Runtime.FunctionCastDelegate(luaReference, delType, allowNilValueReturn: true);
             }
             catch (LuaScriptException ex) when (IsMissingDelegateBridge(ex))
             {
@@ -511,10 +511,23 @@ namespace XLua
                     return false;
                 }
 
-                // User POCOs containing List<>/Dictionary<,> fields/properties need CastToType.
+                // Interfaces, abstract types, and classes without a public parameterless ctor
+                // cannot be populated directly by ObjectMarshal.Pop from a Lua table; route via CastToType.
+                if (t.IsInterface || t.IsAbstract)
+                {
+                    return false;
+                }
+
+                // User POCOs containing List<>/Dictionary<,> (at any nesting depth) or non-default-constructible
+                // classes need CastToType.
                 if (!t.IsPrimitive && !t.IsEnum && t != typeof(string) && !typeof(LuaBase).IsAssignableFrom(t) && !typeof(Delegate).IsAssignableFrom(t))
                 {
-                    if (HasNestedCollectionMember(t))
+                    if (t.IsClass && !t.IsArray && t.GetConstructor(Type.EmptyTypes) == null)
+                    {
+                        return false;
+                    }
+
+                    if (HasNestedCollectionMember(t, new HashSet<Type>()))
                     {
                         return false;
                     }
@@ -534,12 +547,24 @@ namespace XLua
                 return def == typeof(Dictionary<,>) || def == typeof(List<>);
             }
 
-            private static bool HasNestedCollectionMember(Type t)
+            private static bool HasNestedCollectionMember(Type t, HashSet<Type> visited)
             {
+                if (t == null || t.IsPrimitive || t.IsEnum || t == typeof(string) || t == typeof(decimal)
+                    || t == typeof(object) || typeof(LuaBase).IsAssignableFrom(t) || typeof(Delegate).IsAssignableFrom(t))
+                {
+                    return false;
+                }
+
+                if (!visited.Add(t))
+                {
+                    return false;
+                }
+
                 FieldInfo[] fields = t.GetFields(BindingFlags.Public | BindingFlags.Instance);
                 for (int i = 0; i < fields.Length; i++)
                 {
-                    if (IsCollectionType(fields[i].FieldType))
+                    Type ft = fields[i].FieldType;
+                    if (IsCollectionType(ft) || ft.IsInterface || HasNestedCollectionMember(ft, visited))
                     {
                         return true;
                     }
@@ -548,7 +573,13 @@ namespace XLua
                 PropertyInfo[] props = t.GetProperties(BindingFlags.Public | BindingFlags.Instance);
                 for (int i = 0; i < props.Length; i++)
                 {
-                    if (props[i].CanWrite && IsCollectionType(props[i].PropertyType))
+                    if (!props[i].CanWrite)
+                    {
+                        continue;
+                    }
+
+                    Type pt = props[i].PropertyType;
+                    if (IsCollectionType(pt) || pt.IsInterface || HasNestedCollectionMember(pt, visited))
                     {
                         return true;
                     }

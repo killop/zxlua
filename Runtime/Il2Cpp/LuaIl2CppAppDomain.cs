@@ -72,6 +72,9 @@ namespace ZLua
         private static extern int NewTableRefInternal();
 
         [MethodImpl(MethodImplOptions.InternalCall)]
+        private static extern int CloneRefInternal(int luaRef);
+
+        [MethodImpl(MethodImplOptions.InternalCall)]
         private static extern void ReleaseRefInternal(long domainId, int luaRef, bool fromFinalizer);
 
         [MethodImpl(MethodImplOptions.InternalCall)]
@@ -141,6 +144,9 @@ namespace ZLua
         private static extern void TableSetStringByIntInternal(int tableRef, int key, string value);
 
         [MethodImpl(MethodImplOptions.InternalCall)]
+        private static extern uint TableGetMutationVersionInternal(int tableRef);
+
+        [MethodImpl(MethodImplOptions.InternalCall)]
         private static extern bool TableContainsKeyInternal(int tableRef, object key);
 
         [MethodImpl(MethodImplOptions.InternalCall)]
@@ -168,7 +174,7 @@ namespace ZLua
         private static extern object[] FunctionCallInternal(int funcRef, object[] args, Type[] returnTypes);
 
         [MethodImpl(MethodImplOptions.InternalCall)]
-        private static extern Delegate FunctionCastDelegateInternal(int funcRef, Type delegateType);
+        private static extern Delegate FunctionCastDelegateInternal(int funcRef, Type delegateType, bool allowNilValueReturn);
 
         [MethodImpl(MethodImplOptions.InternalCall)]
         private static extern void FunctionSetEnvInternal(int funcRef, int envTableRef);
@@ -226,6 +232,7 @@ namespace ZLua
                 XLuaCompatFastHooks.TableSetDoubleByString = TableSetDoubleByStringInternal;
                 XLuaCompatFastHooks.TableSetBoolByString = TableSetBoolByStringInternal;
                 XLuaCompatFastHooks.TableSetStringByString = TableSetStringByStringInternal;
+                XLuaCompatFastHooks.TableGetMutationVersion = TableGetMutationVersionInternal;
             }
 
             public void Initialize(Func<string, object> moduleLoader)
@@ -281,6 +288,8 @@ namespace ZLua
             public int GetGlobalTableRef() => GetGlobalTableRefInternal();
 
             public int NewTableRef() => NewTableRefInternal();
+
+            public int CloneRef(int luaRef) => CloneRefInternal(luaRef);
 
             public void ReleaseRef(long domainId, int luaRef, bool fromFinalizer) => ReleaseRefInternal(domainId, luaRef, fromFinalizer);
 
@@ -347,7 +356,8 @@ namespace ZLua
 
             public object[] FunctionCall(int funcRef, object[] args, Type[] returnTypes) => FunctionCallInternal(funcRef, args, returnTypes);
 
-            public Delegate FunctionCastDelegate(int funcRef, Type delegateType) => FunctionCastDelegateInternal(funcRef, delegateType);
+            public Delegate FunctionCastDelegate(int funcRef, Type delegateType, bool allowNilValueReturn = false) =>
+                FunctionCastDelegateInternal(funcRef, delegateType, allowNilValueReturn);
 
             public void FunctionSetEnv(int funcRef, int envTableRef) => FunctionSetEnvInternal(funcRef, envTableRef);
 

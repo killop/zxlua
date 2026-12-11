@@ -33,6 +33,8 @@ namespace ZLua
         private IntPtr _methodMarshalCtx;
         private readonly int _refIndex;
         private int _disposed;
+        // Keep pointer-sized storage in sync with native LuaMethod::flags (bit 0 = nil return yields default(T)).
+        private IntPtr _flags;
 
         internal LuaMethod(IntPtr domainId, int refIndex)
         {

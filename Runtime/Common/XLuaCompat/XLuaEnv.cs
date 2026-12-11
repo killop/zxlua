@@ -46,31 +46,68 @@ namespace XLua
         {
             _runtime = LuaAppDomain.GetXLuaCompatRuntime();
             _moduleLoaderDelegate = ResolveModule;
-            if (!_runtime.IsInitialized)
+            bool startedRuntime = false;
+            bool prevOwnsLifecycle = s_anyOwnsRuntimeLifecycle;
+            Func<string, object> prevBaseLoader = s_baseExternalModuleLoader;
+            bool installedLoader = false;
+            bool addedToLive = false;
+            LuaEnv prevActiveEnv = s_activeEnv;
+            try
             {
-                s_baseExternalModuleLoader = null;
-                s_anyOwnsRuntimeLifecycle = true;
-                _runtime.EnsureInitialized(_moduleLoaderDelegate);
-                LuaAppDomain.EnsureFramePump();
-            }
-            else
-            {
-                if (s_liveEnvs.Count == 0)
+                if (!_runtime.IsInitialized)
                 {
-                    s_baseExternalModuleLoader = _runtime.GetModuleLoader();
+                    s_baseExternalModuleLoader = null;
+                    _runtime.EnsureInitialized(_moduleLoaderDelegate);
+                    startedRuntime = true;
+                    s_anyOwnsRuntimeLifecycle = true;
+                    LuaAppDomain.EnsureFramePump();
+                }
+                else
+                {
+                    if (s_liveEnvs.Count == 0)
+                    {
+                        s_baseExternalModuleLoader = _runtime.GetModuleLoader();
+                    }
+
+                    _previousModuleLoader = s_liveEnvs.Count > 0
+                        ? s_liveEnvs[s_liveEnvs.Count - 1]._moduleLoaderDelegate
+                        : s_baseExternalModuleLoader;
+                    _runtime.SetModuleLoader(_moduleLoaderDelegate);
+                    installedLoader = true;
+                    LuaAppDomain.EnsureFramePump();
                 }
 
-                _previousModuleLoader = s_liveEnvs.Count > 0
-                    ? s_liveEnvs[s_liveEnvs.Count - 1]._moduleLoaderDelegate
-                    : s_baseExternalModuleLoader;
-                _runtime.SetModuleLoader(_moduleLoaderDelegate);
-                LuaAppDomain.EnsureFramePump();
+                _domainId = _runtime.GetDomainId();
+                s_liveEnvs.Add(this);
+                addedToLive = true;
+                s_activeEnv = this;
+                _global = new LuaTable(_runtime.GetGlobalTableRef(), this);
             }
+            catch
+            {
+                if (addedToLive)
+                {
+                    s_liveEnvs.Remove(this);
+                    s_activeEnv = prevActiveEnv;
+                }
 
-            _domainId = _runtime.GetDomainId();
-            s_liveEnvs.Add(this);
-            s_activeEnv = this;
-            _global = new LuaTable(_runtime.GetGlobalTableRef(), this);
+                if (installedLoader && _runtime.IsInitialized)
+                {
+                    _runtime.SetModuleLoader(_previousModuleLoader);
+                }
+
+                if (startedRuntime)
+                {
+                    s_anyOwnsRuntimeLifecycle = prevOwnsLifecycle;
+                    if (_runtime.IsInitialized)
+                    {
+                        _runtime.ShutdownForXLua();
+                    }
+                }
+
+                s_baseExternalModuleLoader = prevBaseLoader;
+                throw;
+            }
         }
 
         private static void RechainModuleLoaders(IXLuaCompatRuntime runtime, long currentDomainId)
