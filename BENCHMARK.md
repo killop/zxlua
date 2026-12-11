@@ -125,4 +125,4 @@
 | **Android / Linux ARM64** | Layer 2（嵌入式 Native JIT） | AAPCS64 + NEON 4S + `mmap(RW)` → `mprotect(RX)` + `__builtin___clear_cache` |
 | **iOS / tvOS / visionOS / WebGL / UWP / 主机** | Layer 1（纯 AOT 增强解释器） | **编译期硬门控 `ZLUA_VM_NATIVE_JIT = 0`**，零 JIT 代码与 W^X 符号编入二进制 |
 
-> 测试条件：Unity `2022.3.62f2`，IL2CPP Win64 Release（`/O2`），同机静默 CPU 顺序执行 4 个独立 Player（`-batchmode -nographics`），每项预热后 5 轮取中位数，并在计时前统一执行 `CHECK|OK` 正确性校验。完整历史变更与代码审核见 [CHANGELOG.md](CHANGELOG.md) 与 [CODE_REVIEW.md](CODE_REVIEW.md)。
+> 测试条件：Unity `2022.3.62f2`，IL2CPP Win64 Release（`/O2`），同机静默 CPU 顺序执行 4 个独立 Player（`-batchmode -nographics`），每项预热后 5 轮取中位数，并在计时前统一执行 `CHECK|OK` 正确性校验。完整历史变更与代码审核见 [CHANGELOG.md](CHANGELOG.md) 与 [CODE-REVIEW.md](CODE-REVIEW.md)。

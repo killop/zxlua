@@ -5,7 +5,7 @@ ZXLua is an enhanced fork of [ZLua](https://github.com/focus-creative-games/zlua
 - **Benchmark (Latest IL2CPP Release)**: [BENCHMARK.md](BENCHMARK.md) (Unity 2022.3.62f2 IL2CPP Release, 4-way 40-case benchmark vs full GenWrap xLua / Upstream ZLua v1.2.0: **40/40 cases at 0.0 B GC** — **5.02× / 2.50×** Pure AOT, **19.78× / 11.27×** Native JIT; 1000-entity `Vector3` update **55.8× AOT / 729× JIT**)
 - **xLua Migration Guide**: [XLUA_COMPAT.md](XLUA_COMPAT.md)
 - **Changelog**: [CHANGELOG.md](CHANGELOG.md)
-- **Code Review Report**: [CODE_REVIEW.md](CODE_REVIEW.md)
+- **Code Review Report**: [CODE-REVIEW.md](CODE-REVIEW.md)
 - Upstream Documentation: [doc.zlua.cn](https://doc.zlua.cn) · Demo: [zlua-demo](https://github.com/focus-creative-games/zlua-demo) · Selection guide: [Why ZLua](https://doc.zlua.cn/docs/concepts/why-zlua)
 
 ---

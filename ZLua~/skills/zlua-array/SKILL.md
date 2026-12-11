@@ -8,7 +8,7 @@ description: >-
 
 # Arrays
 
-C# arrays are ByObj userdata. Indexes are 0-based, matching C#. `List<T>` is a generic type, not an array; see `zlua-generic-method`. `params T[]` is not this API; see `zlua-params`.
+C# arrays are ByObj userdata. An index uses the lower bound of its C# dimension. Ordinary vectors (`T[]`) start at 0. `List<T>` is a generic type, not an array; see `zlua-generic-method`. `params T[]` is not this API; see `zlua-params`.
 
 ## Szarray (`T[]`)
 
@@ -34,7 +34,9 @@ local t = zlua.to_table(arr)   -- Lua table is 1-based; the C# array stays 0-bas
 local bytes = zlua.to_bytes(floatArr)
 ```
 
-`to_bytes` copies raw memory. The element type must be blittable (primitive, or a struct with no reference fields). It does not accept `bool[]` or `char[]`.
+`to_table` copies any one-dimensional array, including a bounded `T[*]`. Lua key `1` holds the element at `GetLowerBound(0)`, key `2` holds the next element, and so on. A source with bounds 4 through 6 produces keys 1 through 3. Empty arrays produce an empty table. Rectangular arrays of rank two or greater are rejected.
+
+`to_bytes` accepts only ordinary vectors (`T[]`) and copies raw memory. The element type must be blittable (primitive, or a struct with no reference fields). It does not accept `bool[]` or `char[]`.
 
 ## Multidimensional arrays
 

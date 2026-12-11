@@ -16,6 +16,8 @@ Overrides the default marshal on a parameter, return, field, property, or type (
 | XML root | `ZLuaMarshalAs` |
 | Settings | `marshalAsXmlPaths` |
 
+Indexers dispatch through accessor methods. To control the result of an indexer, configure the return slot of `get_Item`. For its input value, configure the value parameter of `set_Item`. A marshal rule on the indexed property alone does not propagate to these slots.
+
 Do not mix this file with `ZLuaAlias` or `ZLuaExtensions`.
 
 Hot-update assemblies (including HybridCLR) use the attribute only. XML is ignored. Precompiled, AOT, or third-party assemblies that are not hot-update use XML. Il2Cpp bakes XML at Generate. The Player does not read XML. Mono reads the Settings path list at runtime.

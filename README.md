@@ -5,7 +5,7 @@ ZXLua 基于 [ZLua](https://github.com/focus-creative-games/zlua) 二次开发�
 - **性能基准（最新实测）**：[BENCHMARK.md](BENCHMARK.md)（Unity 2022.3.62f2 IL2CPP Release 四端 40 项实测：vs 满配 GenWrap xLua / 原版 ZLua v1.2.0，**40/40 全项 0.0 B GC**，纯 AOT **5.02× / 2.50×**、Native JIT **19.78× / 11.27×**；1000 实体 `Vector3` 帧更新达 **55.8× (AOT) / 729× (JIT)**）
 - **xLua 兼容层迁移指南**：[XLUA_COMPAT.md](XLUA_COMPAT.md)（支持 `CS.*`、`typeof`、`cast`、`xlua.*`、`uint64.*`、`xlua.util`、运算符/事件/索引器，以及 C# `XLua.LuaEnv`/`LuaTable`/`LuaFunction`/特性，覆盖 Editor Mono 与 Player Il2Cpp）
 - **二次开发与极限性能优化变更日志**：[CHANGELOG.md](CHANGELOG.md)
-- **全量代码审核报告**：[CODE_REVIEW.md](CODE_REVIEW.md)
+- **全量代码审核报告**：[CODE-REVIEW.md](CODE-REVIEW.md)
 - 上游文档：[doc.zlua.cn](https://doc.zlua.cn) · Demo：[zlua-demo](https://github.com/focus-creative-games/zlua-demo) · 选型长文：[为什么选择 ZLua](https://doc.zlua.cn/docs/concepts/why-zlua)
 
 ---
