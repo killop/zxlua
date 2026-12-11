@@ -17,16 +17,16 @@ end
 
 local import_type = __zlua_xlua_import_type
 local import_generic_type = __zlua_xlua_import_generic_type
+local is_fast_getter = __zlua_xlua_is_fast_getter
 
 -- Lua 5.1 pairs() does not honor __pairs metamethods on userdata; polyfill so pairs(csList/csArray) works.
 if _VERSION == 'Lua 5.1' then
     local _raw_pairs = pairs
     local _dbg_getmt = debug and debug.getmetatable
     function pairs(t)
-        local mt = getmetatable(t)
-        if type(mt) ~= 'table' and _dbg_getmt ~= nil then
-            mt = _dbg_getmt(t)
-        end
+        -- Always inspect the real metatable when debug.getmetatable is available so
+        -- a table-valued __metatable protection sentinel can never spoof __pairs.
+        local mt = (_dbg_getmt ~= nil) and _dbg_getmt(t) or getmetatable(t)
         if type(mt) == 'table' then
             local pm = rawget(mt, '__pairs')
             if pm ~= nil then
@@ -335,9 +335,51 @@ function __zlua_xlua_enumerable_pairs(obj)
         return arr_iter_unbox, obj, arrLb - 1
     end
 
+    -- Distinguish dictionaries (IDictionary / IDictionary<,> / IReadOnlyDictionary<,>)
+    -- from sequences (e.g. List<KeyValuePair<string, int>>). Sequences must yield
+    -- (idx, element) so a null KeyValuePair.Key never becomes nil and terminates generic for.
+    local function is_dict_type(dt)
+        if dt == nil then
+            return false
+        end
+        local ns = dt.Namespace
+        local nm = dt.Name
+        if ns == 'System.Collections' and nm == 'IDictionary' then
+            return true
+        end
+        if ns == 'System.Collections.Generic' and (nm == 'IDictionary`2' or nm == 'IReadOnlyDictionary`2' or nm == 'Dictionary`2') then
+            return true
+        end
+        return false
+    end
+
+    local is_dictionary = false
+    do
+        local okObjT, objType = pcall(function() return obj:GetType() end)
+        if okObjT and objType ~= nil then
+            if is_dict_type(objType) then
+                is_dictionary = true
+            else
+                local okIf, ifaces = pcall(function() return objType:GetInterfaces() end)
+                if okIf and ifaces ~= nil then
+                    local okLen, n = pcall(function() return ifaces.Length end)
+                    if okLen and type(n) == 'number' then
+                        for i = 0, n - 1 do
+                            local okI, iface = pcall(function() return ifaces[i] end)
+                            if okI and is_dict_type(iface) then
+                                is_dictionary = true
+                                break
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+
     -- Cache element classification per runtime System.Type so heterogeneous collections
     -- (e.g. List<object>/ArrayList returning System.Object-metatable wrappers) accurately
-    -- distinguish KeyValuePair, boxed primitives/enums, and regular objects.
+    -- distinguish KeyValuePair/DictionaryEntry, boxed primitives/enums, and regular objects.
     local type_kind = {}
     local function classify_userdata(u)
         local ok, t = pcall(function() return u:GetType() end)
@@ -349,7 +391,7 @@ function __zlua_xlua_enumerable_pairs(obj)
             return cached, t
         end
         local kind = 'obj'
-        if t.Name == 'KeyValuePair`2' and t.Namespace == 'System.Collections.Generic' then
+        if is_dictionary and ((t.Name == 'KeyValuePair`2' and t.Namespace == 'System.Collections.Generic') or (t.Name == 'DictionaryEntry' and t.Namespace == 'System.Collections')) then
             kind = 'kvp'
         elseif t.IsPrimitive or t.IsEnum then
             kind = 'unbox'
@@ -368,12 +410,18 @@ function __zlua_xlua_enumerable_pairs(obj)
                 if kind == 'kvp' then
                     local okKv, kvKey, kvVal = pcall(function() return current.Key, current.Value end)
                     if okKv then
-                        return kvKey, kvVal
+                        if kvKey ~= nil then
+                            return kvKey, kvVal
+                        end
+                        return idx, current
                     end
                     if rt ~= nil then
                         local okCast, casted = pcall(xlua.cast, current, rt)
                         if okCast and casted ~= nil then
-                            return casted.Key, casted.Value
+                            local okKv2, kvKey2, kvVal2 = pcall(function() return casted.Key, casted.Value end)
+                            if okKv2 and kvKey2 ~= nil then
+                                return kvKey2, kvVal2
+                            end
                         end
                     end
                 elseif kind == 'unbox' then
@@ -571,11 +619,38 @@ if package and package.preload then
                     rawset(st, k, v)
                 end
             end
-            -- Delegate C# member access through the original metatable (works on Mono, slow IL2CPP, and sealed FastMetatable).
+            -- Delegate C# member access through the original metatable WITHOUT temporarily swapping
+            -- obj's metatable during live C# property getter/setter calls (so re-entrant Lua callbacks
+            -- continue to see attached state fields in st).
+            local orig_index = rawget(csobj_mt, '__index')
+            local orig_newindex = rawget(csobj_mt, '__newindex')
             st.__index = function(obj, k)
                 local v = rawget(st, k)
                 if v ~= nil then
                     return v
+                end
+                if type(orig_index) == 'function' then
+                    return orig_index(obj, k)
+                end
+                if type(orig_index) == 'table' then
+                    if type(k) ~= 'string' then
+                        local idx_get = rawget(csobj_mt, 1)
+                        if idx_get ~= nil then
+                            return idx_get(obj, k)
+                        end
+                    end
+                    local entry = orig_index[k]
+                    if entry ~= nil then
+                        if (is_fast_getter and is_fast_getter(entry))
+                            or (type(orig_newindex) == 'table' and rawget(orig_newindex, k) ~= nil) then
+                            return entry(obj)
+                        end
+                        return entry
+                    end
+                    local idx_get = rawget(csobj_mt, 1)
+                    if idx_get ~= nil then
+                        return idx_get(obj, k)
+                    end
                 end
                 debug.setmetatable(obj, csobj_mt)
                 local ok, res = pcall(function() return obj[k] end)
@@ -589,6 +664,31 @@ if package and package.preload then
                 if rawget(st, k) ~= nil then
                     rawset(st, k, v)
                     return
+                end
+                if type(orig_newindex) == 'function' then
+                    orig_newindex(obj, k, v)
+                    return
+                end
+                if type(orig_newindex) == 'table' then
+                    if type(k) ~= 'string' then
+                        local idx_set = rawget(csobj_mt, 2)
+                        if idx_set ~= nil then
+                            idx_set(obj, k, v)
+                            return
+                        end
+                    end
+                    local setter = rawget(orig_newindex, k)
+                    if setter ~= nil then
+                        setter(obj, v)
+                        return
+                    end
+                    if type(orig_index) == 'table' and rawget(orig_index, k) == nil then
+                        local idx_set = rawget(csobj_mt, 2)
+                        if idx_set ~= nil then
+                            idx_set(obj, k, v)
+                            return
+                        end
+                    end
                 end
                 debug.setmetatable(obj, csobj_mt)
                 local ok, err = pcall(function() obj[k] = v end)

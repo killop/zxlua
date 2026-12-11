@@ -168,7 +168,7 @@ diff --git a/src/lvm.c b/patched/src/lvm.c
  
  
  
-@@ -120,9 +121,107 @@ void luaV_gettable (lua_State *L, const TValue *t, TValue *key, StkId val) {
+@@ -120,9 +121,135 @@ void luaV_gettable (lua_State *L, const TValue *t, TValue *key, StkId val) {
          return;
        }
        /* else will try the tag method */
@@ -203,22 +203,36 @@ diff --git a/src/lvm.c b/patched/src/lvm.c
 +        }
 +        /* memberTable.__index: lazy §3.7 full-signature resolve (seal bypasses normal mt). */
 +        {
-+          TValue savedKey = *key;
-+          const TValue *idx_tm = fasttm(L, idx->metatable, TM_INDEX);
++          TValue keyCopy = *key;
++          ptrdiff_t valOff = savestack(L, val);
++          StkId kAnchor;
++          ptrdiff_t kOff;
++          const TValue *idx_tm;
++          luaD_checkstack(L, 2);
++          kAnchor = L->top;
++          kOff = savestack(L, kAnchor);
++          setobj2s(L, kAnchor, &keyCopy);
++          L->top = kAnchor + 1;
++          idx_tm = fasttm(L, idx->metatable, TM_INDEX);
 +          if (idx_tm != NULL && ttisfunction(idx_tm)) {
-+            ptrdiff_t valOff = savestack(L, val);
 +            TValue idxtv;
 +            sethvalue(L, &idxtv, idx);
-+            callTMres(L, val, idx_tm, &idxtv, &savedKey);
++            callTMres(L, restorestack(L, valOff), idx_tm, &idxtv, kAnchor);
++            kAnchor = restorestack(L, kOff);
 +            val = restorestack(L, valOff);
-+            if (!ttisnil(val))
++            if (!ttisnil(val)) {
++              L->top = kAnchor;
 +              return;
++            }
 +          }
 +          {
 +            const TValue *tn = luaH_getstr(mt, luaS_newliteral(L, "__zlua_typename"));
-+            const char *typeName = (tn != NULL && !ttisnil(tn) && ttisstring(tn))
-+                                       ? getstr(tsvalue(tn)) : "?";
-+            const char *memberName = ttisstring(&savedKey) ? getstr(tsvalue(&savedKey)) : "?";
++            const char *typeName;
++            const char *memberName;
++            kAnchor = restorestack(L, kOff);
++            typeName = (tn != NULL && !ttisnil(tn) && ttisstring(tn))
++                           ? getstr(tsvalue(tn)) : "?";
++            memberName = ttisstring(kAnchor) ? getstr(tsvalue(kAnchor)) : "?";
 +            luaG_runerror(L, "zlua: member not found: %s.%s", typeName, memberName);
 +          }
 +        }
@@ -251,22 +265,36 @@ diff --git a/src/lvm.c b/patched/src/lvm.c
 +        }
 +        /* memberTable.__index: lazy §3.7 full-signature resolve (seal bypasses normal mt). */
 +        {
-+          TValue savedKey = *key;
-+          const TValue *idx_tm = fasttm(L, idx->metatable, TM_INDEX);
++          TValue keyCopy = *key;
++          ptrdiff_t valOff = savestack(L, val);
++          StkId kAnchor;
++          ptrdiff_t kOff;
++          const TValue *idx_tm;
++          luaD_checkstack(L, 2);
++          kAnchor = L->top;
++          kOff = savestack(L, kAnchor);
++          setobj2s(L, kAnchor, &keyCopy);
++          L->top = kAnchor + 1;
++          idx_tm = fasttm(L, idx->metatable, TM_INDEX);
 +          if (idx_tm != NULL && ttisfunction(idx_tm)) {
-+            ptrdiff_t valOff = savestack(L, val);
 +            TValue idxtv;
 +            sethvalue(L, &idxtv, idx);
-+            callTMres(L, val, idx_tm, &idxtv, &savedKey);
++            callTMres(L, restorestack(L, valOff), idx_tm, &idxtv, kAnchor);
++            kAnchor = restorestack(L, kOff);
 +            val = restorestack(L, valOff);
-+            if (!ttisnil(val))
++            if (!ttisnil(val)) {
++              L->top = kAnchor;
 +              return;
++            }
 +          }
 +          {
 +            const TValue *tn = luaH_getstr(mt, luaS_newliteral(L, "__zlua_typename"));
-+            const char *typeName = (tn != NULL && !ttisnil(tn) && ttisstring(tn))
-+                                       ? getstr(tsvalue(tn)) : "?";
-+            const char *memberName = ttisstring(&savedKey) ? getstr(tsvalue(&savedKey)) : "?";
++            const char *typeName;
++            const char *memberName;
++            kAnchor = restorestack(L, kOff);
++            typeName = (tn != NULL && !ttisnil(tn) && ttisstring(tn))
++                           ? getstr(tsvalue(tn)) : "?";
++            memberName = ttisstring(kAnchor) ? getstr(tsvalue(kAnchor)) : "?";
 +            luaG_runerror(L, "zlua: member not found: %s.%s", typeName, memberName);
 +          }
 +        }
@@ -276,7 +304,7 @@ diff --git a/src/lvm.c b/patched/src/lvm.c
      if (ttisfunction(tm)) {
        callTMres(L, val, tm, t, key);
        return;
-@@ -137,6 +236,47 @@ void luaV_settable (lua_State *L, const TValue *t, TValue *key, StkId val) {
+@@ -137,6 +264,59 @@ void luaV_settable (lua_State *L, const TValue *t, TValue *key, StkId val) {
    int loop;
    for (loop = 0; loop < MAXTAGLOOP; loop++) {
      const TValue *tm;
@@ -308,12 +336,24 @@ diff --git a/src/lvm.c b/patched/src/lvm.c
 +          {
 +            /* idx lookup only on failure: distinguish read-only vs missing member. */
 +            Table *idx = hvalue(&mt->zlua_index);
-+            const TValue *idxv = luaH_get(idx, key);
-+            const TValue *tn = luaH_getstr(mt, luaS_newliteral(L, "__zlua_typename"));
-+            const char *typeName = (tn != NULL && !ttisnil(tn) && ttisstring(tn))
-+                                       ? getstr(tsvalue(tn)) : "?";
-+            const char *memberName = ttisstring(key) ? getstr(tsvalue(key)) : "?";
-+            if (!ttisnil(idxv))
++            const int isReadOnly = !ttisnil(luaH_get(idx, key));
++            TValue keyCopy = *key;
++            StkId kAnchor;
++            ptrdiff_t kOff;
++            const TValue *tn;
++            const char *typeName;
++            const char *memberName;
++            luaD_checkstack(L, 2);
++            kAnchor = L->top;
++            kOff = savestack(L, kAnchor);
++            setobj2s(L, kAnchor, &keyCopy);
++            L->top = kAnchor + 1;
++            tn = luaH_getstr(mt, luaS_newliteral(L, "__zlua_typename"));
++            kAnchor = restorestack(L, kOff);
++            typeName = (tn != NULL && !ttisnil(tn) && ttisstring(tn))
++                           ? getstr(tsvalue(tn)) : "?";
++            memberName = ttisstring(kAnchor) ? getstr(tsvalue(kAnchor)) : "?";
++            if (isReadOnly)
 +              luaG_runerror(L, "zlua: property is read-only: %s.%s", typeName, memberName);
 +            luaG_runerror(L, "zlua: member not writable: %s.%s", typeName, memberName);
 +          }

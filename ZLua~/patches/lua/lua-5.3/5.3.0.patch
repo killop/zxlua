@@ -175,7 +175,7 @@ diff --git a/src/lvm.c b/patched/src/lvm.c
  
  
  /*
-@@ -174,9 +176,108 @@ void luaV_gettable (lua_State *L, const TValue *t, TValue *key, StkId val) {
+@@ -174,9 +176,136 @@ void luaV_gettable (lua_State *L, const TValue *t, TValue *key, StkId val) {
          return;
        }
        /* else will try metamethod */
@@ -211,22 +211,36 @@ diff --git a/src/lvm.c b/patched/src/lvm.c
 +        }
 +        /* memberTable.__index: lazy §3.7 full-signature resolve (seal bypasses normal mt). */
 +        {
-+          TValue savedKey = *key;
-+          const TValue *idx_tm = fasttm(L, idx->metatable, TM_INDEX);
++          TValue keyCopy = *key;
++          ptrdiff_t valOff = savestack(L, val);
++          StkId kAnchor;
++          ptrdiff_t kOff;
++          const TValue *idx_tm;
++          luaD_checkstack(L, 2);
++          kAnchor = L->top;
++          kOff = savestack(L, kAnchor);
++          setobj2s(L, kAnchor, &keyCopy);
++          L->top = kAnchor + 1;
++          idx_tm = fasttm(L, idx->metatable, TM_INDEX);
 +          if (idx_tm != NULL && ttisfunction(idx_tm)) {
-+            ptrdiff_t valOff = savestack(L, val);
 +            TValue idxtv;
 +            sethvalue(L, &idxtv, idx);
-+            luaT_callTM(L, idx_tm, &idxtv, &savedKey, val, 1);
++            luaT_callTM(L, idx_tm, &idxtv, kAnchor, restorestack(L, valOff), 1);
++            kAnchor = restorestack(L, kOff);
 +            val = restorestack(L, valOff);
-+            if (!ttisnil(val))
++            if (!ttisnil(val)) {
++              L->top = kAnchor;
 +              return;
++            }
 +          }
 +          {
 +            const TValue *tn = luaH_getstr(mt, luaS_newliteral(L, "__zlua_typename"));
-+            const char *typeName = (tn != NULL && !ttisnil(tn) && ttisstring(tn))
-+                                       ? getstr(tsvalue(tn)) : "?";
-+            const char *memberName = ttisstring(&savedKey) ? getstr(tsvalue(&savedKey)) : "?";
++            const char *typeName;
++            const char *memberName;
++            kAnchor = restorestack(L, kOff);
++            typeName = (tn != NULL && !ttisnil(tn) && ttisstring(tn))
++                           ? getstr(tsvalue(tn)) : "?";
++            memberName = ttisstring(kAnchor) ? getstr(tsvalue(kAnchor)) : "?";
 +            luaG_runerror(L, "zlua: member not found: %s.%s", typeName, memberName);
 +          }
 +        }
@@ -259,22 +273,36 @@ diff --git a/src/lvm.c b/patched/src/lvm.c
 +        }
 +        /* memberTable.__index: lazy §3.7 full-signature resolve (seal bypasses normal mt). */
 +        {
-+          TValue savedKey = *key;
-+          const TValue *idx_tm = fasttm(L, idx->metatable, TM_INDEX);
++          TValue keyCopy = *key;
++          ptrdiff_t valOff = savestack(L, val);
++          StkId kAnchor;
++          ptrdiff_t kOff;
++          const TValue *idx_tm;
++          luaD_checkstack(L, 2);
++          kAnchor = L->top;
++          kOff = savestack(L, kAnchor);
++          setobj2s(L, kAnchor, &keyCopy);
++          L->top = kAnchor + 1;
++          idx_tm = fasttm(L, idx->metatable, TM_INDEX);
 +          if (idx_tm != NULL && ttisfunction(idx_tm)) {
-+            ptrdiff_t valOff = savestack(L, val);
 +            TValue idxtv;
 +            sethvalue(L, &idxtv, idx);
-+            luaT_callTM(L, idx_tm, &idxtv, &savedKey, val, 1);
++            luaT_callTM(L, idx_tm, &idxtv, kAnchor, restorestack(L, valOff), 1);
++            kAnchor = restorestack(L, kOff);
 +            val = restorestack(L, valOff);
-+            if (!ttisnil(val))
++            if (!ttisnil(val)) {
++              L->top = kAnchor;
 +              return;
++            }
 +          }
 +          {
 +            const TValue *tn = luaH_getstr(mt, luaS_newliteral(L, "__zlua_typename"));
-+            const char *typeName = (tn != NULL && !ttisnil(tn) && ttisstring(tn))
-+                                       ? getstr(tsvalue(tn)) : "?";
-+            const char *memberName = ttisstring(&savedKey) ? getstr(tsvalue(&savedKey)) : "?";
++            const char *typeName;
++            const char *memberName;
++            kAnchor = restorestack(L, kOff);
++            typeName = (tn != NULL && !ttisnil(tn) && ttisstring(tn))
++                           ? getstr(tsvalue(tn)) : "?";
++            memberName = ttisstring(kAnchor) ? getstr(tsvalue(kAnchor)) : "?";
 +            luaG_runerror(L, "zlua: member not found: %s.%s", typeName, memberName);
 +          }
 +        }
@@ -284,7 +312,7 @@ diff --git a/src/lvm.c b/patched/src/lvm.c
      if (ttisfunction(tm)) {  /* metamethod is a function */
        luaT_callTM(L, tm, t, key, val, 1);
        return;
-@@ -194,6 +295,47 @@ void luaV_gettable (lua_State *L, const TValue *t, TValue *key, StkId val) {
+@@ -194,6 +323,59 @@ void luaV_gettable (lua_State *L, const TValue *t, TValue *key, StkId val) {
  void luaV_settable (lua_State *L, const TValue *t, TValue *key, StkId val) {
    int loop;  /* counter to avoid infinite loops */
    for (loop = 0; loop < MAXTAGLOOP; loop++) {
@@ -316,12 +344,24 @@ diff --git a/src/lvm.c b/patched/src/lvm.c
 +          {
 +            /* idx lookup only on failure: distinguish read-only vs missing member. */
 +            Table *idx = hvalue(&mt->zlua_index);
-+            const TValue *idxv = luaH_get(idx, key);
-+            const TValue *tn = luaH_getstr(mt, luaS_newliteral(L, "__zlua_typename"));
-+            const char *typeName = (tn != NULL && !ttisnil(tn) && ttisstring(tn))
-+                                       ? getstr(tsvalue(tn)) : "?";
-+            const char *memberName = ttisstring(key) ? getstr(tsvalue(key)) : "?";
-+            if (!ttisnil(idxv))
++            const int isReadOnly = !ttisnil(luaH_get(idx, key));
++            TValue keyCopy = *key;
++            StkId kAnchor;
++            ptrdiff_t kOff;
++            const TValue *tn;
++            const char *typeName;
++            const char *memberName;
++            luaD_checkstack(L, 2);
++            kAnchor = L->top;
++            kOff = savestack(L, kAnchor);
++            setobj2s(L, kAnchor, &keyCopy);
++            L->top = kAnchor + 1;
++            tn = luaH_getstr(mt, luaS_newliteral(L, "__zlua_typename"));
++            kAnchor = restorestack(L, kOff);
++            typeName = (tn != NULL && !ttisnil(tn) && ttisstring(tn))
++                           ? getstr(tsvalue(tn)) : "?";
++            memberName = ttisstring(kAnchor) ? getstr(tsvalue(kAnchor)) : "?";
++            if (isReadOnly)
 +              luaG_runerror(L, "zlua: property is read-only: %s.%s", typeName, memberName);
 +            luaG_runerror(L, "zlua: member not writable: %s.%s", typeName, memberName);
 +          }
@@ -336,7 +376,7 @@ diff --git a/patched/src/zlua_fastmt.c b/patched/src/zlua_fastmt.c
 new file mode 100644
 --- /dev/null
 +++ b/src/zlua_fastmt.c
-@@ -0,0 +1,90 @@
+@@ -0,0 +1,99 @@
 +/*
 +** ZLua sealed-metatable support for PUC-Rio Lua 5.3.0 VM.
 +*/
@@ -405,9 +445,13 @@ new file mode 100644
 +LUA_API void zlua_vm_call_getter (lua_State *L, const TValue *f,
 +                                  const TValue *obj, StkId res) {
 +  ptrdiff_t result = savestack(L, res);
-+  StkId func = L->top;
-+  setobj2s(L, func, f);
-+  setobj2s(L, func + 1, obj);
++  TValue fCopy = *f;
++  TValue objCopy = *obj;
++  StkId func;
++  luaD_checkstack(L, 2);
++  func = L->top;
++  setobj2s(L, func, &fCopy);
++  setobj2s(L, func + 1, &objCopy);
 +  L->top += 2;
 +  /* 5.3.0: luaD_call(..., allowyield); no luaD_callnoyield */
 +  luaD_call(L, func, 1, isLua(L->ci));
@@ -418,10 +462,15 @@ new file mode 100644
 +
 +LUA_API void zlua_vm_call_setter (lua_State *L, const TValue *f,
 +                                  const TValue *obj, StkId val) {
-+  StkId func = L->top;
-+  setobj2s(L, func, f);
-+  setobj2s(L, func + 1, obj);
-+  setobj2s(L, func + 2, val);
++  TValue fCopy = *f;
++  TValue objCopy = *obj;
++  TValue valCopy = *val;
++  StkId func;
++  luaD_checkstack(L, 3);
++  func = L->top;
++  setobj2s(L, func, &fCopy);
++  setobj2s(L, func + 1, &objCopy);
++  setobj2s(L, func + 2, &valCopy);
 +  L->top += 3;
 +  luaD_call(L, func, 0, isLua(L->ci));
 +}
