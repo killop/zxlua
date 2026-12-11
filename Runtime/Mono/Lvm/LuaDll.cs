@@ -840,48 +840,91 @@ namespace ZLua
 #endif
 
 #if ZLUA_MONO_LUA51_API
-        // 5.1 / LuaJIT export lua_tointeger / lua_tonumber (no *_x). lua_Integer is ptrdiff_t (IntPtr).
-        [DllImport(LUA_DLL, EntryPoint = "lua_tointeger", CallingConvention = CALLING_CONVENTION)]
-        private static extern IntPtr lua_tointeger_native(IntPtr luaState, int index);
-
-        public static long lua_tointeger(IntPtr luaState, int index)
-        {
-            return lua_tointeger_native(luaState, index).ToInt64();
-        }
-
+        // 5.1 / LuaJIT export lua_tonumber (no *_x). Avoid native lua_tointeger (32-bit in LuaJIT / UB on NaN/Inf/1e20).
         [DllImport(LUA_DLL, CallingConvention = CALLING_CONVENTION)]
         public static extern double lua_tonumber(IntPtr luaState, int index);
 
+        public static long lua_tointeger(IntPtr luaState, int index)
+        {
+            LuaDataType t = lua_type(luaState, index);
+            if (t != LuaDataType.Number && t != LuaDataType.String)
+            {
+                return 0L;
+            }
+
+            double n = lua_tonumber(luaState, index);
+            if (double.IsNaN(n) || double.IsInfinity(n) || n < -9223372036854775808.0 || n >= 9223372036854775808.0)
+            {
+                return 0L;
+            }
+
+            return (long)n;
+        }
+
         internal static bool lua_try_tointeger(IntPtr luaState, int index, out long value)
         {
-            value = lua_tointeger(luaState, index);
+            if (lua_type(luaState, index) != LuaDataType.Number)
+            {
+                value = 0L;
+                return false;
+            }
+
+            double n = lua_tonumber(luaState, index);
+            if (double.IsNaN(n) || double.IsInfinity(n)
+                || n < -9223372036854775808.0 || n >= 9223372036854775808.0
+                || Math.Truncate(n) != n)
+            {
+                value = 0L;
+                return false;
+            }
+
+            value = (long)n;
             return true;
         }
 #elif ZLUA_MONO_LUA_PRE53
-        // Lua 5.2: lua_Integer is ptrdiff_t (IntPtr) with lua_tointegerx/lua_tonumberx exports.
-        [DllImport(LUA_DLL, EntryPoint = "lua_tointegerx", CallingConvention = CALLING_CONVENTION)]
-        private static extern IntPtr lua_tointegerx_native(IntPtr luaState, int index, IntPtr isNum);
-
-        [DllImport(LUA_DLL, EntryPoint = "lua_tointegerx", CallingConvention = CALLING_CONVENTION)]
-        private static extern IntPtr lua_tointegerx_out_native(IntPtr luaState, int index, out int isNum);
-
-        public static long lua_tointeger(IntPtr luaState, int index)
-        {
-            return lua_tointegerx_native(luaState, index, IntPtr.Zero).ToInt64();
-        }
-
-        internal static bool lua_try_tointeger(IntPtr luaState, int index, out long value)
-        {
-            value = lua_tointegerx_out_native(luaState, index, out int isNum).ToInt64();
-            return isNum != 0;
-        }
-
+        // Lua 5.2: avoid native lua_tointegerx (32-bit on x86 / UB on NaN/Inf/1e20 / accepts fractions).
         [DllImport(LUA_DLL, EntryPoint = "lua_tonumberx", CallingConvention = CALLING_CONVENTION)]
         private static extern double lua_tonumberx(IntPtr luaState, int index, IntPtr isNum);
+
+        [DllImport(LUA_DLL, EntryPoint = "lua_tonumberx", CallingConvention = CALLING_CONVENTION)]
+        private static extern double lua_tonumberx_out(IntPtr luaState, int index, out int isNum);
 
         public static double lua_tonumber(IntPtr luaState, int index)
         {
             return lua_tonumberx(luaState, index, IntPtr.Zero);
+        }
+
+        public static long lua_tointeger(IntPtr luaState, int index)
+        {
+            double n = lua_tonumberx_out(luaState, index, out int isNum);
+            if (isNum == 0 || double.IsNaN(n) || double.IsInfinity(n)
+                || n < -9223372036854775808.0 || n >= 9223372036854775808.0)
+            {
+                return 0L;
+            }
+
+            return (long)n;
+        }
+
+        internal static bool lua_try_tointeger(IntPtr luaState, int index, out long value)
+        {
+            if (lua_type(luaState, index) != LuaDataType.Number)
+            {
+                value = 0L;
+                return false;
+            }
+
+            double n = lua_tonumberx_out(luaState, index, out int isNum);
+            if (isNum == 0 || double.IsNaN(n) || double.IsInfinity(n)
+                || n < -9223372036854775808.0 || n >= 9223372036854775808.0
+                || Math.Truncate(n) != n)
+            {
+                value = 0L;
+                return false;
+            }
+
+            value = (long)n;
+            return true;
         }
 #else
         // lua_tointeger / lua_tonumber 在 Lua 5.4 是宏，真实导出是 *_x 版本。

@@ -265,7 +265,21 @@ namespace ZLua.Emit
                     il.Emit(OpCodes.Ldarg_2);
                     il.Emit(OpCodes.Ldc_I4, i);
                     il.Emit(OpCodes.Ldloc, local);
-                    if (elementType.IsValueType)
+                    if (PointerMarshal.IsPointerLikeType(elementType))
+                    {
+                        if (IntPtr.Size == 8)
+                        {
+                            il.Emit(OpCodes.Conv_I8);
+                        }
+                        else
+                        {
+                            il.Emit(OpCodes.Conv_I4);
+                            il.Emit(OpCodes.Conv_I8);
+                        }
+
+                        il.Emit(OpCodes.Call, BoxNativePointerReturnMethod);
+                    }
+                    else if (elementType.IsValueType)
                     {
                         il.Emit(OpCodes.Box, elementType);
                     }

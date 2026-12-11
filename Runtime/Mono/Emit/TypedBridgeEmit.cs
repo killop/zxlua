@@ -145,14 +145,12 @@ namespace ZLua.Emit
 
             if (declaredType.IsEnum)
             {
-                Type underlying = Enum.GetUnderlyingType(declaredType);
-                if (!TryGetPrimitivePop(underlying, out MethodInfo popUnderlying, out _))
-                {
-                    return FallbackPop(L, indexExpr, declaredType);
-                }
-
-                Expression raw = Expression.Call(popUnderlying, L, indexExpr);
-                return Expression.Convert(raw, declaredType);
+                MethodInfo popEnum = typeof(PrimitiveMarshal).GetMethod(
+                    nameof(PrimitiveMarshal.PopEnumObject),
+                    BindingFlags.NonPublic | BindingFlags.Static);
+                return Expression.Convert(
+                    Expression.Call(popEnum, L, indexExpr, Expression.Constant(declaredType, typeof(Type))),
+                    declaredType);
             }
 
             if (TryGetBlittableStructPop(declaredType, out MethodInfo popStruct))
@@ -185,6 +183,11 @@ namespace ZLua.Emit
                 return Expression.Block(
                     Expression.Call(s_pushActualType, L, Expression.Convert(value, typeof(object))),
                     Expression.Constant(1));
+            }
+
+            if (binding.MarshalType == LuaMarshalType.Bytes || binding.MarshalType == LuaMarshalType.UserData)
+            {
+                return PushMember(L, method.ReturnType, value, binding);
             }
 
             // ByVal/pointer invokers already return object; preserve their

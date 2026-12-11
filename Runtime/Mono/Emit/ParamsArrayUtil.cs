@@ -19,6 +19,7 @@
 // SOFTWARE.
 
 using System;
+using System.Collections.Generic;
 using System.Reflection;
 using ZLua.Marshaling;
 using ZLua.Utils;
@@ -34,9 +35,40 @@ namespace ZLua.Emit
     {
         /// <summary>
         /// Overload arity buckets register params candidates up to this Lua arg count;
-        /// higher counts fall through to a params-only overflow core.
+        /// higher counts use an existing fixed-arity bucket or the params-only overflow core.
         /// </summary>
         internal const int MaxExpandArityBucket = 16;
+
+        internal static void AddParamsToLargeBuckets<T>(
+            Dictionary<int, List<T>> byArity, List<T> paramsOverloads, bool isStatic) where T : MethodBase
+        {
+            foreach (var bucket in byArity)
+            {
+                if (bucket.Key <= MaxExpandArityBucket)
+                {
+                    continue;
+                }
+
+                // A fixed signature created this bucket, so dispatch will skip the overflow core.
+                foreach (T overload in paramsOverloads)
+                {
+                    int minArity;
+                    if (isStatic && overload is MethodInfo method)
+                    {
+                        InterpretedMethodInvoker.GetMethodArityRange(method, isStatic, out minArity, out _);
+                    }
+                    else
+                    {
+                        minArity = DefaultParameterUtil.GetMinLuaArity(overload);
+                    }
+
+                    if (bucket.Key >= minArity)
+                    {
+                        bucket.Value.Add(overload);
+                    }
+                }
+            }
+        }
 
         internal static bool IsParamsParameter(ParameterInfo parameter)
         {

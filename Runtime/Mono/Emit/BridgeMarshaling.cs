@@ -53,19 +53,6 @@ namespace ZLua.Emit
                 return false;
             }
 
-            // Type-level Table/Unpacked is supported via InterpretedMethodInvoker, not Expression PopArg.
-            if (type.IsDefined(typeof(LuaMarshalAsAttribute), inherit: false))
-            {
-                LuaMarshalAsAttribute attr = type.GetCustomAttribute<LuaMarshalAsAttribute>(inherit: false);
-                if (attr != null
-                    && attr.LuaMarshalType != LuaMarshalType.Default
-                    && attr.LuaMarshalType != LuaMarshalType.Table
-                    && attr.LuaMarshalType != LuaMarshalType.UnpackedValues)
-                {
-                    return false;
-                }
-            }
-
             return true;
         }
 
@@ -86,29 +73,6 @@ namespace ZLua.Emit
             if (parameter.IsDefined(typeof(ParamArrayAttribute), inherit: false))
             {
                 return type.IsArray && type.GetArrayRank() == 1 && IsSupportedType(type.GetElementType());
-            }
-
-            if (parameter.IsDefined(typeof(LuaMarshalAsAttribute), inherit: false))
-            {
-                LuaMarshalAsAttribute attr = parameter.GetCustomAttribute<LuaMarshalAsAttribute>(inherit: false);
-                if (attr != null && attr.LuaMarshalType != LuaMarshalType.Default)
-                {
-                    // Table/Unpacked handled by interpreted path; other non-Default still block Expression.
-                    if (attr.LuaMarshalType == LuaMarshalType.Table
-                        || attr.LuaMarshalType == LuaMarshalType.UnpackedValues)
-                    {
-                        return IsSupportedType(type);
-                    }
-
-                    // ActualTypeUserData is return-only; on parameters validation soft-falls to Default.
-                    // Allow Expression emit so the method is still bound.
-                    if (attr.LuaMarshalType == LuaMarshalType.ActualTypeUserData)
-                    {
-                        return IsSupportedType(type);
-                    }
-
-                    return false;
-                }
             }
 
             return IsSupportedType(type);

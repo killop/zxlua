@@ -19,6 +19,7 @@
 // SOFTWARE.
 
 using System;
+using System.Collections.Generic;
 using System.Reflection;
 using ZLua.Marshaling;
 using ZLua.Mt;
@@ -52,9 +53,10 @@ namespace ZLua.Emit
             IntPtr L,
             int argStart,
             LuaArgMatchCandidate[] candidates,
-            out int selectedIndex)
+            out int selectedIndex,
+            int receiverSlot = -1)
         {
-            return SelectCore(L, argStart, candidates, out selectedIndex);
+            return SelectCore(L, argStart, candidates, out selectedIndex, receiverSlot);
         }
 
         /// <summary>
@@ -64,13 +66,18 @@ namespace ZLua.Emit
             IntPtr L,
             int argStart,
             MethodInfo method,
-            out int selectedIndex)
+            out int selectedIndex,
+            bool asExtension = true,
+            int receiverSlot = -1)
         {
             selectedIndex = -1;
             if (!TryScore(
                     L,
                     argStart,
-                    LuaArgMatchCandidate.GetOrCreate(method),
+                    receiverSlot,
+                    LuaArgMatchCandidate.GetOrCreate(method, asExtension),
+                    out _,
+                    out _,
                     out _,
                     out _,
                     out _,
@@ -87,52 +94,86 @@ namespace ZLua.Emit
             IntPtr L,
             int argStart,
             LuaArgMatchCandidate[] candidates,
-            out int selectedIndex)
+            out int selectedIndex,
+            int receiverSlot = -1)
         {
             selectedIndex = -1;
+            int bestOutPlaceholders = int.MaxValue;
             int bestScore = -1;
             int bestOptionalUsed = int.MaxValue;
             int bestParamsExpanded = int.MaxValue;
             int bestParamsKind = int.MaxValue;
+            int bestIsExtension = int.MaxValue;
             int bestCount = 0;
+            List<int> tiedIndices = null;
 
             for (int i = 0; i < candidates.Length; i++)
             {
                 if (!TryScore(
                         L,
                         argStart,
+                        receiverSlot,
                         candidates[i],
                         out int score,
                         out int optionalUsed,
                         out int paramsExpanded,
-                        out int paramsKind))
+                        out int paramsKind,
+                        out int outPlaceholders,
+                        out int receiverScore))
                 {
                     continue;
                 }
 
-                bool better = score > bestScore
-                    || (score == bestScore && optionalUsed < bestOptionalUsed)
-                    || (score == bestScore
+                int isExtension = candidates[i].ParamStart > 0 ? 1 : 0;
+
+                // An ordinary instance call has an implicit identity conversion for self.
+                // Compare an extension receiver and its value arguments in the same score.
+                if (isExtension != 0)
+                    score += receiverScore - 20;
+
+                // Always prefer candidates that do not discard trailing args as xLua out placeholders.
+                bool better = outPlaceholders < bestOutPlaceholders
+                    || (outPlaceholders == bestOutPlaceholders && score > bestScore)
+                    || (outPlaceholders == bestOutPlaceholders
+                        && score == bestScore
+                        && optionalUsed < bestOptionalUsed)
+                    || (outPlaceholders == bestOutPlaceholders
+                        && score == bestScore
                         && optionalUsed == bestOptionalUsed
                         && paramsExpanded < bestParamsExpanded)
-                    || (score == bestScore
+                    || (outPlaceholders == bestOutPlaceholders
+                        && score == bestScore
                         && optionalUsed == bestOptionalUsed
                         && paramsExpanded == bestParamsExpanded
-                        && paramsKind < bestParamsKind);
+                        && paramsKind < bestParamsKind)
+                    || (outPlaceholders == bestOutPlaceholders
+                        && score == bestScore
+                        && optionalUsed == bestOptionalUsed
+                        && paramsExpanded == bestParamsExpanded
+                        && paramsKind == bestParamsKind
+                        && isExtension < bestIsExtension);
 
                 if (better)
                 {
+                    bestOutPlaceholders = outPlaceholders;
                     bestScore = score;
                     bestOptionalUsed = optionalUsed;
                     bestParamsExpanded = paramsExpanded;
                     bestParamsKind = paramsKind;
+                    bestIsExtension = isExtension;
                     selectedIndex = i;
                     bestCount = 1;
+                    if (tiedIndices != null)
+                    {
+                        tiedIndices.Clear();
+                    }
                 }
-                else if (score == bestScore
+                else if (outPlaceholders == bestOutPlaceholders
+                    && score == bestScore
                     && optionalUsed == bestOptionalUsed
                     && paramsExpanded == bestParamsExpanded
-                    && paramsKind == bestParamsKind)
+                    && paramsKind == bestParamsKind
+                    && isExtension == bestIsExtension)
                 {
                     // When two params overloads tie with 0 varargs passed, prefer the first declared overload (xLua compat).
                     if (paramsKind != 0 && paramsExpanded == 0 && optionalUsed > 0)
@@ -140,6 +181,16 @@ namespace ZLua.Emit
                         continue;
                     }
 
+                    if (tiedIndices == null)
+                    {
+                        tiedIndices = new List<int>(4) { selectedIndex };
+                    }
+                    else if (tiedIndices.Count == 0)
+                    {
+                        tiedIndices.Add(selectedIndex);
+                    }
+
+                    tiedIndices.Add(i);
                     bestCount++;
                 }
             }
@@ -152,6 +203,13 @@ namespace ZLua.Emit
 
             if (bestCount > 1)
             {
+                int argumentWinner = PickMostSpecificArguments(L, argStart, receiverSlot, candidates, tiedIndices);
+                if (argumentWinner >= 0)
+                {
+                    selectedIndex = argumentWinner;
+                    return LuaOverloadMatch.BestMatch;
+                }
+
                 selectedIndex = -1;
                 return LuaOverloadMatch.Ambiguous;
             }
@@ -159,21 +217,106 @@ namespace ZLua.Emit
             return LuaOverloadMatch.BestMatch;
         }
 
+        // Only inspect tied candidates. Compare the supplied arguments slot by slot so a
+        // better match at one position cannot outweigh a worse match at another.
+        private static int PickMostSpecificArguments(IntPtr L, int argStart, int receiverSlot,
+            LuaArgMatchCandidate[] candidates, List<int> ties)
+        {
+            int top = LuaDll.lua_gettop(L);
+            var signatures = new Type[ties.Count][];
+            for (int i = 0; i < ties.Count; i++)
+            {
+                signatures[i] = new Type[top + 1];
+                TryScore(L, argStart, receiverSlot, candidates[ties[i]], out _, out _, out _, out _, out _, out _, signatures[i]);
+            }
+
+            for (int i = 0; i < ties.Count; i++)
+            {
+                bool dominates = true;
+                for (int j = 0; j < ties.Count; j++)
+                {
+                    if (i != j && !HasMoreSpecificArguments(L, signatures[i], signatures[j]))
+                    {
+                        dominates = false;
+                        break;
+                    }
+                }
+
+                if (dominates)
+                {
+                    return ties[i];
+                }
+            }
+
+            return -1;
+        }
+
+        private static bool HasMoreSpecificArguments(IntPtr L, Type[] first, Type[] second)
+        {
+            bool moreSpecific = false;
+            for (int slot = 1; slot < first.Length; slot++)
+            {
+                Type a = first[slot];
+                Type b = second[slot];
+                if (a == b)
+                {
+                    continue;
+                }
+
+                if (a == null || b == null || a.IsValueType || b.IsValueType
+                    || LuaDll.lua_type(L, slot) != LuaDataType.UserData
+                    || !b.IsAssignableFrom(a) || a.IsAssignableFrom(b))
+                {
+                    return false;
+                }
+
+                moreSpecific = true;
+            }
+            return moreSpecific;
+        }
+
         private static bool TryScore(
             IntPtr L,
             int argStart,
+            int receiverSlot,
             LuaArgMatchCandidate candidate,
             out int score,
             out int optionalUsed,
             out int paramsExpanded,
-            out int paramsKind)
+            out int paramsKind,
+            out int outPlaceholders,
+            out int receiverScore,
+            Type[] matchedTypes = null)
         {
             score = 0;
             optionalUsed = 0;
             paramsExpanded = 0;
             paramsKind = candidate.ParamsKind;
+            outPlaceholders = 0;
+            receiverScore = 0;
             int paramStart = candidate.ParamStart;
             int top = LuaDll.lua_gettop(L);
+
+            if (paramStart > 0 && candidate.ParameterTypes.Length > 0)
+            {
+                int recvIdx = receiverSlot > 0 ? receiverSlot : (argStart > 1 ? argStart - 1 : 0);
+                if (recvIdx > 0 && recvIdx <= top)
+                {
+                    Type recvType = candidate.ParameterTypes[0];
+                    if (recvType.IsByRef)
+                    {
+                        recvType = recvType.GetElementType();
+                    }
+
+                    if (matchedTypes != null) matchedTypes[recvIdx] = recvType;
+                    if (!TryMatch(L, recvIdx, recvType, out receiverScore))
+                    {
+                        score = -1;
+                        return false;
+                    }
+                }
+            }
+
             int slot = argStart;
             int outCount = 0;
             for (int i = paramStart; i < candidate.Parameters.Length; i++)
@@ -207,6 +350,7 @@ namespace ZLua.Emit
                             return false;
                         }
 
+                        if (matchedTypes != null) matchedTypes[slot] = arrayType;
                         score += arrayPart;
                         slot += 1;
                         continue;
@@ -222,6 +366,7 @@ namespace ZLua.Emit
                             return false;
                         }
 
+                        if (matchedTypes != null) matchedTypes[slot + k] = elementType;
                         score += elemPart;
                     }
 
@@ -239,6 +384,10 @@ namespace ZLua.Emit
                         return false;
                     }
 
+                    if (matchedTypes != null)
+                    {
+                        matchedTypes[slot] = declaredType.IsByRef ? declaredType.GetElementType() : declaredType;
+                    }
                     score += part;
                     slot += need;
                     continue;
@@ -260,6 +409,7 @@ namespace ZLua.Emit
                 int leftover = top - slot + 1;
                 if (outCount > 0 && leftover <= outCount)
                 {
+                    outPlaceholders = leftover;
                     optionalUsed += leftover;
                 }
                 else
@@ -315,6 +465,43 @@ namespace ZLua.Emit
             }
 
             return TryMatch(L, slot, declaredType, out score);
+        }
+
+        private static bool FitsIntegerTarget(Type declaredType, long iv)
+        {
+            if (declaredType == typeof(sbyte)) return iv >= sbyte.MinValue && iv <= sbyte.MaxValue;
+            if (declaredType == typeof(byte)) return iv >= byte.MinValue && iv <= byte.MaxValue;
+            if (declaredType == typeof(short)) return iv >= short.MinValue && iv <= short.MaxValue;
+            if (declaredType == typeof(ushort) || declaredType == typeof(char)) return iv >= ushort.MinValue && iv <= ushort.MaxValue;
+            if (declaredType == typeof(int)) return iv >= int.MinValue && iv <= int.MaxValue;
+            if (declaredType == typeof(uint)) return iv >= uint.MinValue && iv <= uint.MaxValue;
+            if (declaredType == typeof(ulong)) return iv >= 0;
+            return true; // long
+        }
+
+        private static bool FitsFloatToIntegerTarget(Type declaredType, double dv)
+        {
+            if (double.IsNaN(dv) || double.IsInfinity(dv))
+            {
+                return false;
+            }
+
+            if (declaredType == typeof(ulong))
+            {
+                return dv >= 0.0 && dv < 18446744073709551616.0;
+            }
+
+            if (dv < -9223372036854775808.0 || dv >= 9223372036854775808.0)
+            {
+                return false;
+            }
+
+            if (declaredType == typeof(long))
+            {
+                return true;
+            }
+
+            return FitsIntegerTarget(declaredType, (long)dv);
         }
 
         private static bool TryMatch(IntPtr L, int index, Type declaredType, out int score)
@@ -511,23 +698,19 @@ namespace ZLua.Emit
                     return true;
                 }
 
-                // Non-integer floats must be finite and within range to match integral overloads.
-                if (!isLuaInteger)
+                // Reject integers/floats outside the target numeric type's range before ranking overloads.
+                if (isLuaInteger)
                 {
-                    double dv = LuaDll.lua_tonumber(L, index);
-                    if (double.IsNaN(dv) || double.IsInfinity(dv))
+                    long iv = LuaDll.lua_tointeger(L, index);
+                    if (!FitsIntegerTarget(declaredType, iv))
                     {
                         return false;
                     }
-
-                    if (declaredType == typeof(ulong))
-                    {
-                        if (dv < 0.0 || dv >= 18446744073709551616.0)
-                        {
-                            return false;
-                        }
-                    }
-                    else if (dv < -9223372036854775808.0 || dv >= 9223372036854775808.0)
+                }
+                else
+                {
+                    double dv = LuaDll.lua_tonumber(L, index);
+                    if (!FitsFloatToIntegerTarget(declaredType, dv))
                     {
                         return false;
                     }
@@ -724,11 +907,15 @@ namespace ZLua.Emit
 
                 if (luaType == LuaDataType.UserData
                     && ObjectRegistry.TryGetObject(L, index, out object arr)
-                    && arr != null
-                    && declaredType.IsInstanceOfType(arr))
+                    && arr != null)
                 {
-                    score = 20;
-                    return true;
+                    Type viewType = ObjectRegistry.GetViewType(L, index) ?? arr.GetType();
+                    if (declaredType.IsAssignableFrom(viewType) && declaredType.IsInstanceOfType(arr))
+                    {
+                        // CLR assignment also allows signed/unsigned array pairs and array covariance.
+                        score = declaredType == viewType ? 20 : 10;
+                        return true;
+                    }
                 }
 
                 return false;
@@ -799,6 +986,12 @@ namespace ZLua.Emit
                 }
 
                 if (declaredType.IsArray && declaredType.GetArrayRank() == 1 && declaredType.IsSZArray)
+                {
+                    score = 5;
+                    return true;
+                }
+
+                if (declaredType.IsInterface && ZLua.Lvm.LuaTableInterfaceProxyFactory.CanCreateProxy(declaredType))
                 {
                     score = 5;
                     return true;

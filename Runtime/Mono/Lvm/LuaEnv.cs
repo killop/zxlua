@@ -36,10 +36,40 @@ namespace ZLua.Lvm
         private static long s_nextDomainId;
         private static LuaEnv s_activeEnv;
 
+        private readonly struct ModuleFunctionKey : IEquatable<ModuleFunctionKey>
+        {
+            public readonly string ModuleName;
+            public readonly string MethodName;
+
+            public ModuleFunctionKey(string moduleName, string methodName)
+            {
+                ModuleName = moduleName ?? string.Empty;
+                MethodName = methodName ?? string.Empty;
+            }
+
+            public bool Equals(ModuleFunctionKey other)
+            {
+                return string.Equals(ModuleName, other.ModuleName, StringComparison.Ordinal)
+                    && string.Equals(MethodName, other.MethodName, StringComparison.Ordinal);
+            }
+
+            public override bool Equals(object obj) => obj is ModuleFunctionKey other && Equals(other);
+
+            public override int GetHashCode()
+            {
+                unchecked
+                {
+                    int h1 = StringComparer.Ordinal.GetHashCode(ModuleName);
+                    int h2 = StringComparer.Ordinal.GetHashCode(MethodName);
+                    return (h1 * 397) ^ h2;
+                }
+            }
+        }
+
         private readonly long _domainId;
         private readonly List<int> _freePendingRefs = new List<int>();
         private readonly Dictionary<string, int> _moduleRefs = new Dictionary<string, int>(StringComparer.Ordinal);
-        private readonly Dictionary<string, int> _moduleFunctionRefs = new Dictionary<string, int>(StringComparer.Ordinal);
+        private readonly Dictionary<ModuleFunctionKey, int> _moduleFunctionRefs = new Dictionary<ModuleFunctionKey, int>();
         private IntPtr _state;
         private Func<string, object> _moduleLoader;
         private bool _disposed;
@@ -47,6 +77,7 @@ namespace ZLua.Lvm
         private int _displayStringRef = LuaConsts.LuaNoRef;
         private int _printTracebackRef = LuaConsts.LuaNoRef;
         private int _moduleFieldGetHelperRef = LuaConsts.LuaNoRef;
+        private int _collectGarbageRef = LuaConsts.LuaNoRef;
         private bool _printRegistered;
         private bool _moduleLoaderHooksInstalled;
         private bool _emmyDebuggerStarted;
@@ -73,6 +104,7 @@ namespace ZLua.Lvm
         internal bool IsAlive => !_disposed && _state != IntPtr.Zero;
 
         internal int ErrorHandlerRef => EnsureErrorHandlerRef();
+        internal int CollectGarbageRef => _collectGarbageRef;
 
         public LuaEnv()
         {
@@ -88,6 +120,14 @@ namespace ZLua.Lvm
             LuaCallbackGate.EnsureInitialized();
 
             LuaDll.luaL_openlibs(_state);
+            if (LuaDll.lua_getglobal(_state, "collectgarbage") == LuaDataType.Function)
+            {
+                _collectGarbageRef = LuaDll.luaL_ref(_state, LuaConsts.LuaRegistryIndex);
+            }
+            else
+            {
+                LuaDll.lua_pop(_state, 1);
+            }
             RegisterPrint();
             ObjectRegistry.Initialize(_state);
             StructRegistry.Initialize(_state);
@@ -191,11 +231,6 @@ namespace ZLua.Lvm
                 return;
             }
 
-            if (_moduleLoader == null)
-            {
-                throw new InvalidOperationException("Lua module loader is not configured.");
-            }
-
             int oldTop = LuaDll.lua_gettop(L);
             LuaPrintBuffer.EnterManagedPcall();
             try
@@ -238,7 +273,7 @@ namespace ZLua.Lvm
         public int GetOrCreateModuleFunctionRef(string moduleName, string methodName)
         {
             LuaMainThread.EnsureMainThread();
-            string key = moduleName + "::" + methodName;
+            var key = new ModuleFunctionKey(moduleName, methodName);
             if (_moduleFunctionRefs.TryGetValue(key, out int cachedRef))
             {
                 return cachedRef;
@@ -491,6 +526,12 @@ namespace ZLua.Lvm
                     _moduleFieldGetHelperRef = LuaConsts.LuaNoRef;
                 }
 
+                if (_collectGarbageRef != LuaConsts.LuaNoRef)
+                {
+                    LuaDll.luaL_unref(_state, LuaConsts.LuaRegistryIndex, _collectGarbageRef);
+                    _collectGarbageRef = LuaConsts.LuaNoRef;
+                }
+
                 // Close Lua BEFORE tearing down ClosurePin, ObjectRegistry, StructRegistry, etc.
                 // __gc finalizers executed by lua_close may invoke managed C callbacks and read
                 // registry slots / metatables / tostring until lua_close returns.
@@ -576,8 +617,8 @@ namespace ZLua.Lvm
 
             // 5.1: package.loaders + loadstring; 5.2+: package.searchers + load(string).
             const string installSearcherChunk = @"
-local function zlua_module_searcher(modname)
-    local src, chunkname = __zlua_load_module(modname)
+local function zlua_module_searcher(modname, streaming)
+    local src, chunkname = __zlua_load_module(modname, streaming)
     if src == nil then
         return nil
     end
@@ -591,6 +632,7 @@ end
 
 local searchers = package.searchers or package.loaders
 table.insert(searchers, 2, zlua_module_searcher)
+table.insert(searchers, function(modname) return zlua_module_searcher(modname, true) end)
 ";
             DoStringIgnoreResult(installSearcherChunk);
             _moduleLoaderHooksInstalled = true;
@@ -630,7 +672,9 @@ table.insert(searchers, 2, zlua_module_searcher)
                     return 1;
                 }
 
-                object loaded = env._moduleLoader(moduleName);
+                object loaded = LuaDll.lua_toboolean(luaState, 2) != 0
+                    ? XLua.LuaEnv.LoadStreamingModule(moduleName)
+                    : env._moduleLoader(moduleName);
                 string chunkName = null;
                 if (loaded is LuaModuleSource moduleSource)
                 {
@@ -656,8 +700,9 @@ table.insert(searchers, 2, zlua_module_searcher)
                     return 1;
                 }
 
-                if (loaded is byte[] bytes)
+                if (loaded.GetType() == typeof(byte[]))
                 {
+                    byte[] bytes = (byte[])loaded;
                     BytesMarshal.PushByteArray(luaState, bytes);
                     if (!string.IsNullOrEmpty(chunkName))
                     {

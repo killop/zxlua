@@ -21,6 +21,7 @@
 using System;
 using System.Collections.Concurrent;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using ZLua.Marshaling;
 using ZLua.Utils;
 
@@ -32,14 +33,27 @@ namespace ZLua.Emit
     /// </summary>
     internal static class DefaultParameterUtil
     {
+        private sealed class ArityRegistryCache
+        {
+            public readonly ConcurrentDictionary<MethodBase, bool> HasOptionalDefaults =
+                new ConcurrentDictionary<MethodBase, bool>();
+            public readonly ConcurrentDictionary<MethodBase, int> MinLuaArity =
+                new ConcurrentDictionary<MethodBase, int>();
+        }
+
         private static readonly ConcurrentDictionary<MethodBase, object[]> s_cachedDefaults =
             new ConcurrentDictionary<MethodBase, object[]>();
 
-        private static readonly ConcurrentDictionary<MethodBase, bool> s_hasOptionalDefaults =
-            new ConcurrentDictionary<MethodBase, bool>();
+        private static readonly ConditionalWeakTable<LuaMarshalAsXmlRegistry, ArityRegistryCache> s_arityByRegistry =
+            new ConditionalWeakTable<LuaMarshalAsXmlRegistry, ArityRegistryCache>();
 
-        private static readonly ConcurrentDictionary<MethodBase, int> s_minLuaArity =
-            new ConcurrentDictionary<MethodBase, int>();
+        private static readonly ArityRegistryCache s_noRegistryArity = new ArityRegistryCache();
+
+        private static ArityRegistryCache GetArityCache()
+        {
+            LuaMarshalAsXmlRegistry registry = LuaMarshalAsXmlRegistry.Current;
+            return registry != null ? s_arityByRegistry.GetOrCreateValue(registry) : s_noRegistryArity;
+        }
 
         /// <summary>
         /// True when at least one trailing CLR parameter (after extension this) has a usable C# default.
@@ -51,7 +65,7 @@ namespace ZLua.Emit
                 return false;
             }
 
-            return s_hasOptionalDefaults.GetOrAdd(method, ComputeHasOptionalDefaults);
+            return GetArityCache().HasOptionalDefaults.GetOrAdd(method, ComputeHasOptionalDefaults);
         }
 
         /// <summary>
@@ -64,7 +78,7 @@ namespace ZLua.Emit
                 return 0;
             }
 
-            return s_minLuaArity.GetOrAdd(method, ComputeMinLuaArity);
+            return GetArityCache().MinLuaArity.GetOrAdd(method, ComputeMinLuaArity);
         }
 
         /// <summary>
@@ -147,6 +161,45 @@ namespace ZLua.Emit
             return min < 0 ? 0 : min;
         }
 
+        private static object NormalizeDefaultValue(Type paramType, object value)
+        {
+            if (paramType.IsByRef)
+            {
+                paramType = paramType.GetElementType();
+            }
+
+            Type nullableUnderlying = Nullable.GetUnderlyingType(paramType);
+            if (value == null)
+            {
+                if (paramType.IsValueType && nullableUnderlying == null)
+                {
+                    // The CLR metadata represents default(T) as null. Array elements are
+                    // zero-initialized even when T declares a parameterless constructor.
+                    return Array.CreateInstance(paramType, 1).GetValue(0);
+                }
+
+                return null;
+            }
+
+            Type targetType = nullableUnderlying ?? paramType;
+            if (targetType.IsInstanceOfType(value))
+            {
+                return value;
+            }
+
+            if (targetType.IsEnum)
+            {
+                return Enum.ToObject(targetType, value);
+            }
+
+            if (value is IConvertible && (targetType.IsPrimitive || targetType == typeof(decimal)))
+            {
+                return Convert.ChangeType(value, targetType, System.Globalization.CultureInfo.InvariantCulture);
+            }
+
+            return value;
+        }
+
         private static object[] BuildCachedDefaults(MethodBase method)
         {
             ParameterInfo[] parameters = method.GetParameters();
@@ -155,7 +208,7 @@ namespace ZLua.Emit
             {
                 if (TryGetDefaultValue(parameters[i], out object value))
                 {
-                    defaults[i] = value;
+                    defaults[i] = NormalizeDefaultValue(parameters[i].ParameterType, value);
                 }
                 else
                 {

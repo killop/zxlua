@@ -21,6 +21,7 @@
 using System;
 using System.Collections.Concurrent;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using ZLua.Marshaling;
 using ZLua.Utils;
 
@@ -32,8 +33,17 @@ namespace ZLua.Emit
     /// </summary>
     internal sealed class LuaArgMatchCandidate
     {
-        private static readonly ConcurrentDictionary<MethodBase, LuaArgMatchCandidate> s_cache =
-            new ConcurrentDictionary<MethodBase, LuaArgMatchCandidate>();
+        private static readonly ConditionalWeakTable<LuaMarshalAsXmlRegistry, ConcurrentDictionary<(MethodBase, bool), LuaArgMatchCandidate>> s_cacheByRegistry =
+            new ConditionalWeakTable<LuaMarshalAsXmlRegistry, ConcurrentDictionary<(MethodBase, bool), LuaArgMatchCandidate>>();
+
+        private static readonly ConcurrentDictionary<(MethodBase, bool), LuaArgMatchCandidate> s_noRegistryCache =
+            new ConcurrentDictionary<(MethodBase, bool), LuaArgMatchCandidate>();
+
+        private static ConcurrentDictionary<(MethodBase, bool), LuaArgMatchCandidate> GetCache()
+        {
+            LuaMarshalAsXmlRegistry registry = LuaMarshalAsXmlRegistry.Current;
+            return registry != null ? s_cacheByRegistry.GetOrCreateValue(registry) : s_noRegistryCache;
+        }
 
         internal readonly MethodBase Method;
         internal readonly ParameterInfo[] Parameters;
@@ -46,11 +56,11 @@ namespace ZLua.Emit
         internal readonly int ParamStart;
         internal readonly int ParamsKind;
 
-        private LuaArgMatchCandidate(MethodBase method)
+        private LuaArgMatchCandidate(MethodBase method, bool asExtension)
         {
             Method = method;
             Parameters = method.GetParameters();
-            ParamStart = ExtensionMethodUtil.IsExtensionMethod(method) ? 1 : 0;
+            ParamStart = (asExtension && ExtensionMethodUtil.IsExtensionMethod(method)) ? 1 : 0;
             ParamsKind = ParamsArrayUtil.HasParamsArray(method) ? 1 : 0;
 
             int n = Parameters.Length;
@@ -83,35 +93,36 @@ namespace ZLua.Emit
         /// Shared cache for ad-hoc single-candidate scoring (e.g. GTAP closed methods).
         /// Overload groups should prefer <see cref="Create"/> once and close over the instance.
         /// </summary>
-        internal static LuaArgMatchCandidate GetOrCreate(MethodBase method)
+        internal static LuaArgMatchCandidate GetOrCreate(MethodBase method, bool asExtension = true)
         {
             if (method == null)
             {
                 throw new ArgumentNullException(nameof(method));
             }
 
-            return s_cache.GetOrAdd(method, m => new LuaArgMatchCandidate(m));
+            bool ext = asExtension && ExtensionMethodUtil.IsExtensionMethod(method);
+            return GetCache().GetOrAdd((method, ext), k => new LuaArgMatchCandidate(k.Item1, k.Item2));
         }
 
         /// <summary>
         /// Build without inserting into the shared cache (overload group owns the instance).
         /// </summary>
-        internal static LuaArgMatchCandidate Create(MethodBase method)
+        internal static LuaArgMatchCandidate Create(MethodBase method, bool isStatic = false)
         {
             if (method == null)
             {
                 throw new ArgumentNullException(nameof(method));
             }
 
-            return new LuaArgMatchCandidate(method);
+            return new LuaArgMatchCandidate(method, asExtension: !isStatic);
         }
 
-        internal static LuaArgMatchCandidate[] CreateAll(MethodBase[] methods)
+        internal static LuaArgMatchCandidate[] CreateAll(MethodBase[] methods, bool isStatic = false)
         {
             var result = new LuaArgMatchCandidate[methods.Length];
             for (int i = 0; i < methods.Length; i++)
             {
-                result[i] = Create(methods[i]);
+                result[i] = Create(methods[i], isStatic);
             }
 
             return result;

@@ -268,7 +268,7 @@ namespace ZLua
             }
         }
 
-        private sealed class Runtime : ILuaRuntime, IXLuaCompatRuntime
+        private sealed class Runtime : ILuaRuntime, IXLuaCompatRuntime, IXLuaTableReader
         {
             public bool IsInitialized => _luaEnv != null && _luaEnv.IsAlive;
 
@@ -353,6 +353,15 @@ namespace ZLua
 
             public object TableGet(int tableRef, object key, Type valueType, out bool found) =>
                 XLuaCompatRuntimeMono.TableGet(LuaEnv, tableRef, key, valueType, out found);
+
+            public object GetMember(int tableRef, string key, Type valueType, bool ownOnly, out bool found) =>
+                XLuaCompatRuntimeMono.TableGet(LuaEnv, tableRef, key, valueType, out found, ownOnly);
+
+            public bool TryGetListElement(int tableRef, int index, Type valueType, bool convertTables, out object value) =>
+                XLuaCompatRuntimeMono.TryGetListElement(LuaEnv, tableRef, index, valueType, convertTables, out value);
+
+            public bool CanProxyInterface(Type interfaceType) =>
+                LuaTableInterfaceProxyFactory.CanCreateProxy(interfaceType);
 
             public void TableSet(int tableRef, object key, object value) =>
                 XLuaCompatRuntimeMono.TableSet(LuaEnv, tableRef, key, value);

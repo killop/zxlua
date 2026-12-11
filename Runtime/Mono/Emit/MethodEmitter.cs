@@ -388,10 +388,9 @@ namespace ZLua.Emit
             }
 
             int argStart = isStatic ? 1 : 2;
+            int receiverSlot = isStatic ? 0 : 1;
             int top = LuaDll.lua_gettop(L);
-            MethodInfo matchedClosed = null;
-            int matchedPrefixCount = 0;
-            int matchCount = 0;
+            Dictionary<int, List<MethodInfo>> closedByPrefix = null;
 
             for (int i = 0; i < openGenerics.Length; i++)
             {
@@ -424,36 +423,76 @@ namespace ZLua.Emit
                     continue;
                 }
 
-                int minArity = DefaultParameterUtil.GetMinLuaArity(closed);
-                int maxArity = InterpretedMethodInvoker.GetMaxLuaArity(closed);
+                InterpretedMethodInvoker.GetMethodArityRange(closed, isStatic, out int minArity, out int maxArity);
                 if (valueArgCount < minArity || valueArgCount > maxArity)
                 {
                     continue;
                 }
 
-                // Remaining args must be applicable to the closed signature.
-                // Zero-arg closed methods (e.g. GetComponent<T>()) skip SelectMethod.
-                if (maxArity > 0 || valueArgCount > 0)
+                if (closedByPrefix == null)
                 {
-                    if (LuaArgMatcher.SelectMethod(L, valueArgStart, closed, out _)
-                        != LuaOverloadMatch.BestMatch)
-                    {
-                        continue;
-                    }
+                    closedByPrefix = new Dictionary<int, List<MethodInfo>>(2);
                 }
 
-                matchCount++;
-                if (matchCount == 1)
+                if (!closedByPrefix.TryGetValue(n, out List<MethodInfo> bucket))
                 {
-                    matchedClosed = closed;
-                    matchedPrefixCount = n;
+                    bucket = new List<MethodInfo>(2);
+                    closedByPrefix[n] = bucket;
                 }
+
+                bucket.Add(closed);
             }
 
-            if (matchCount != 1 || matchedClosed == null)
+            if (closedByPrefix == null || closedByPrefix.Count == 0)
             {
                 return false;
             }
+
+            var resolvedMatches = new List<(MethodInfo Method, int PrefixCount)>(2);
+            foreach (KeyValuePair<int, List<MethodInfo>> kv in closedByPrefix)
+            {
+                int n = kv.Key;
+                List<MethodInfo> bucket = kv.Value;
+                int valueArgStart = argStart + n;
+                var candidates = new LuaArgMatchCandidate[bucket.Count];
+                for (int i = 0; i < bucket.Count; i++)
+                {
+                    candidates[i] = LuaArgMatchCandidate.GetOrCreate(bucket[i], asExtension: !isStatic);
+                }
+
+                LuaOverloadMatch match = LuaArgMatcher.SelectMethod(
+                    L,
+                    valueArgStart,
+                    candidates,
+                    out int selected,
+                    receiverSlot: receiverSlot);
+
+                if (match == LuaOverloadMatch.BestMatch)
+                {
+                    resolvedMatches.Add((bucket[selected], n));
+                }
+                else if (match == LuaOverloadMatch.Ambiguous)
+                {
+                    string sigs = string.Join(", ", bucket.ConvertAll(m => m.ToString()));
+                    LuaCallbackBoundary.Throw(
+                        $"zlua: ambiguous generic method overload for {openGenerics[0].Name}: [{sigs}]");
+                }
+            }
+
+            if (resolvedMatches.Count == 0)
+            {
+                return false;
+            }
+
+            if (resolvedMatches.Count > 1)
+            {
+                string sigs = string.Join(", ", resolvedMatches.ConvertAll(r => r.Method.ToString()));
+                LuaCallbackBoundary.Throw(
+                    $"zlua: ambiguous generic method overload for {openGenerics[0].Name}: [{sigs}]");
+            }
+
+            MethodInfo matchedClosed = resolvedMatches[0].Method;
+            int matchedPrefixCount = resolvedMatches[0].PrefixCount;
 
             for (int i = 0; i < matchedPrefixCount; i++)
             {
@@ -532,9 +571,9 @@ namespace ZLua.Emit
             return TypedBridgeEmit.PopArg(L, slot, paramType);
         }
 
-        private static Func<IntPtr, int> BuildDirectCore(MethodInfo method, bool isStatic, bool isByVal)
+        private static Func<IntPtr, int> BuildDirectCore(MethodInfo method, bool isStatic, bool isByVal, bool skipStaticColonCheck = false)
         {
-            if (ExtensionMethodUtil.IsExtensionMethod(method))
+            if (!isStatic && ExtensionMethodUtil.IsExtensionMethod(method))
             {
                 return BuildExtensionCore(method);
             }
@@ -546,7 +585,7 @@ namespace ZLua.Emit
 
             if (PointerMarshal.MethodRequiresPointerInvoke(method))
             {
-                return BuildPointerCore(method, isStatic);
+                return BuildPointerCore(method, isStatic, skipStaticColonCheck);
             }
 
             Type declaringType = method.DeclaringType;
@@ -554,8 +593,7 @@ namespace ZLua.Emit
             int argStart = isStatic ? 1 : 2;
             bool hasOptional = DefaultParameterUtil.HasOptionalDefaults(method);
             object[] cachedDefaults = hasOptional ? DefaultParameterUtil.GetCachedDefaults(method) : null;
-            int minArgs = hasOptional ? DefaultParameterUtil.GetMinLuaArity(method) : parameters.Length;
-            int maxArgs = parameters.Length;
+            InterpretedMethodInvoker.GetMethodArityRange(method, isStatic, out int minArgs, out int maxArgs);
 
             ParameterExpression L = Expression.Parameter(typeof(IntPtr), "L");
             var locals = new List<ParameterExpression>();
@@ -631,9 +669,14 @@ namespace ZLua.Emit
 
             Expression body = Expression.Block(locals, exprs);
             Func<IntPtr, int> compiled = Expression.Lambda<Func<IntPtr, int>>(body, L).Compile();
-            if (isStatic)
+            if (isStatic && !skipStaticColonCheck)
             {
                 Type firstParamType = parameters.Length > 0 ? parameters[0].ParameterType : null;
+                if (parameters.Length > 0 && ParamsArrayUtil.IsParamsParameter(parameters[0]) && firstParamType != null && firstParamType.IsArray)
+                {
+                    firstParamType = firstParamType.GetElementType();
+                }
+
                 return luaState =>
                 {
                     if (InterpretedMethodInvoker.ShouldSkipStaticColonSelf(luaState, declaringType, firstParamType, minArgs, maxArgs))
@@ -783,16 +826,10 @@ namespace ZLua.Emit
                     && i < cachedDefaults.Length
                     && !ReferenceEquals(cachedDefaults[i], Missing.Value))
                 {
-                    object defObj = cachedDefaults[i];
-                    if (defObj == null && paramType.IsValueType)
-                    {
-                        defObj = Activator.CreateInstance(paramType);
-                    }
-
                     popped = Expression.Condition(
                         Expression.GreaterThanOrEqual(topLocal, Expression.Constant(slot)),
                         popped,
-                        Expression.Constant(defObj, typeof(object)));
+                        Expression.Constant(cachedDefaults[i], typeof(object)));
                 }
 
                 exprs.Add(Expression.Assign(
@@ -825,15 +862,14 @@ namespace ZLua.Emit
             return Expression.Lambda<Func<IntPtr, int>>(body, L).Compile();
         }
 
-        private static Func<IntPtr, int> BuildPointerCore(MethodInfo method, bool isStatic)
+        private static Func<IntPtr, int> BuildPointerCore(MethodInfo method, bool isStatic, bool skipStaticColonCheck = false)
         {
             Type declaringType = method.DeclaringType;
             ParameterInfo[] parameters = method.GetParameters();
             int argStart = isStatic ? 1 : 2;
             bool hasOptional = DefaultParameterUtil.HasOptionalDefaults(method);
             object[] cachedDefaults = hasOptional ? DefaultParameterUtil.GetCachedDefaults(method) : null;
-            int minArgs = hasOptional ? DefaultParameterUtil.GetMinLuaArity(method) : parameters.Length;
-            int maxArgs = parameters.Length;
+            InterpretedMethodInvoker.GetMethodArityRange(method, isStatic, out int minArgs, out int maxArgs);
 
             ParameterExpression L = Expression.Parameter(typeof(IntPtr), "L");
             var locals = new List<ParameterExpression>();
@@ -902,16 +938,10 @@ namespace ZLua.Emit
                     && i < cachedDefaults.Length
                     && !ReferenceEquals(cachedDefaults[i], Missing.Value))
                 {
-                    object defObj = cachedDefaults[i];
-                    if (defObj == null && paramType.IsValueType && !PointerMarshal.IsPointerLikeType(paramType))
-                    {
-                        defObj = Activator.CreateInstance(paramType);
-                    }
-
                     popped = Expression.Condition(
                         Expression.GreaterThanOrEqual(topLocal, Expression.Constant(slot)),
                         popped,
-                        Expression.Constant(defObj, typeof(object)));
+                        Expression.Constant(cachedDefaults[i], typeof(object)));
                 }
 
                 exprs.Add(Expression.Assign(
@@ -940,9 +970,14 @@ namespace ZLua.Emit
 
             Expression body = Expression.Block(locals, exprs);
             Func<IntPtr, int> compiled = Expression.Lambda<Func<IntPtr, int>>(body, L).Compile();
-            if (isStatic)
+            if (isStatic && !skipStaticColonCheck)
             {
                 Type firstParamType = parameters.Length > 0 ? parameters[0].ParameterType : null;
+                if (parameters.Length > 0 && ParamsArrayUtil.IsParamsParameter(parameters[0]) && firstParamType != null && firstParamType.IsArray)
+                {
+                    firstParamType = firstParamType.GetElementType();
+                }
+
                 return luaState =>
                 {
                     if (InterpretedMethodInvoker.ShouldSkipStaticColonSelf(luaState, declaringType, firstParamType, minArgs, maxArgs))
@@ -970,10 +1005,11 @@ namespace ZLua.Emit
                     paramsMethods.Add(method);
                 }
 
-                int minArity = DefaultParameterUtil.GetMinLuaArity(method);
-                int maxArity = hasParams
-                    ? ParamsArrayUtil.MaxExpandArityBucket
-                    : InterpretedMethodInvoker.GetMaxLuaArity(method);
+                InterpretedMethodInvoker.GetMethodArityRange(method, isStatic, out int minArity, out int maxArity);
+                if (hasParams)
+                {
+                    maxArity = ParamsArrayUtil.MaxExpandArityBucket;
+                }
                 for (int arity = minArity; arity <= maxArity; arity++)
                 {
                     if (!byArity.TryGetValue(arity, out List<MethodInfo> list))
@@ -986,6 +1022,7 @@ namespace ZLua.Emit
                 }
             }
 
+            ParamsArrayUtil.AddParamsToLargeBuckets(byArity, paramsMethods, isStatic);
             var cores = new Dictionary<int, Func<IntPtr, int>>();
             foreach (KeyValuePair<int, List<MethodInfo>> kv in byArity)
             {
@@ -995,8 +1032,8 @@ namespace ZLua.Emit
                 {
                     cores[kv.Key] = InterpretedMethodInvoker.NeedsInterpreted(first)
                         || ParamsArrayUtil.HasParamsArray(first)
-                        ? InterpretedMethodInvoker.CompileMethod(first, isStatic, isByVal)
-                        : BuildDirectCore(first, isStatic, isByVal);
+                        ? InterpretedMethodInvoker.CompileMethod(first, isStatic, isByVal, skipStaticColonCheck: isStatic)
+                        : BuildDirectCore(first, isStatic, isByVal, skipStaticColonCheck: isStatic);
                 }
                 else
                 {
@@ -1008,7 +1045,7 @@ namespace ZLua.Emit
             if (paramsMethods.Count == 1)
             {
                 paramsOverflowCore = InterpretedMethodInvoker.CompileMethod(
-                    paramsMethods[0], isStatic, isByVal);
+                    paramsMethods[0], isStatic, isByVal, skipStaticColonCheck: isStatic);
             }
             else if (paramsMethods.Count > 1)
             {
@@ -1017,6 +1054,10 @@ namespace ZLua.Emit
 
             int argStart = isStatic ? 1 : 2;
             Type declaringTypeForStatic = isStatic && methods.Count > 0 ? methods[0].DeclaringType : null;
+            LuaArgMatchCandidate[] staticCandidates = isStatic
+                ? LuaArgMatchCandidate.CreateAll(methods.ToArray(), isStatic: true)
+                : null;
+
             return L =>
             {
                 LuaCallbackBoundary.Enter();
@@ -1032,11 +1073,12 @@ namespace ZLua.Emit
                             if (tblType != null
                                 && (declaringTypeForStatic == null || declaringTypeForStatic.IsAssignableFrom(tblType)))
                             {
-                                int rawCount = LuaDll.lua_gettop(L);
-                                // Strip leading type table from colon call (CS.Foo:Bar(...)) unless exact arity fits a Type/object/LuaTable first param.
-                                bool stripColonSelf = !cores.ContainsKey(rawCount)
-                                    || (cores.ContainsKey(rawCount - 1) && !AnyMethodAcceptsTypeTableFirst(methods));
-                                if (stripColonSelf)
+                                // A type table is an explicit dot-call argument only if the
+                                // selected overload accepts it together with the remaining arguments.
+                                var dot = LuaArgMatcher.SelectMethod(L, 1, staticCandidates, out int selected);
+                                bool keepTypeTable = dot == LuaOverloadMatch.BestMatch
+                                    && FirstParameterAcceptsTypeTable(staticCandidates[selected]);
+                                if (!keepTypeTable && LuaArgMatcher.SelectMethod(L, 2, staticCandidates, out _) != LuaOverloadMatch.None)
                                 {
                                     LuaDll.lua_remove(L, 1);
                                 }
@@ -1094,10 +1136,10 @@ namespace ZLua.Emit
             var compiled = new Func<IntPtr, int>[methods.Count];
             for (int i = 0; i < methods.Count; i++)
             {
-                compiled[i] = InterpretedMethodInvoker.CompileMethod(methods[i], isStatic, isByVal);
+                compiled[i] = InterpretedMethodInvoker.CompileMethod(methods[i], isStatic, isByVal, skipStaticColonCheck: isStatic);
             }
 
-            LuaArgMatchCandidate[] candidates = LuaArgMatchCandidate.CreateAll(methods.ToArray());
+            LuaArgMatchCandidate[] candidates = LuaArgMatchCandidate.CreateAll(methods.ToArray(), isStatic);
             int argStart = isStatic ? 1 : 2;
             string typeName = TypeRegistry.GetLuaFullName(methods[0].DeclaringType);
             return L =>
@@ -1117,25 +1159,18 @@ namespace ZLua.Emit
             };
         }
 
-        private static bool AnyMethodAcceptsTypeTableFirst(List<MethodInfo> methods)
+        private static bool FirstParameterAcceptsTypeTable(LuaArgMatchCandidate candidate)
         {
-            for (int i = 0; i < methods.Count; i++)
+            for (int i = 0; i < candidate.ParameterTypes.Length; i++)
             {
-                ParameterInfo[] ps = methods[i].GetParameters();
-                for (int p = 0; p < ps.Length; p++)
+                if (!candidate.IsOut[i])
                 {
-                    if (InterpretedMethodInvoker.IsOutParameter(ps[p]))
-                    {
-                        continue;
-                    }
-
-                    Type t = ps[p].ParameterType.IsByRef ? ps[p].ParameterType.GetElementType() : ps[p].ParameterType;
-                    if (t == typeof(Type) || t == typeof(object) || t == typeof(XLua.LuaTable))
-                    {
-                        return true;
-                    }
-
-                    break;
+                    Type type = candidate.ParameterTypes[i];
+                    if (type.IsByRef)
+                        type = type.GetElementType();
+                    if (candidate.IsParams[i] && type != null && type.IsArray)
+                        type = type.GetElementType();
+                    return type == typeof(object) || type == typeof(XLua.LuaTable) || type == typeof(XLua.LuaBase);
                 }
             }
 

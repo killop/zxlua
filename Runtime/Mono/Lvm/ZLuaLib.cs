@@ -664,15 +664,11 @@ namespace ZLua.Lvm
             }
         }
 
-        /// <summary>
-        /// Spec: primitives (incl. bool) and POD structs. Unity marks bool as non-blittable
-        /// for marshalling, but managed <c>bool[]</c> is still a contiguous 1-byte layout.
-        /// </summary>
         private static bool IsToBytesElementType(Type elementType)
         {
             if (elementType.IsPrimitive || elementType.IsEnum)
             {
-                return true;
+                return elementType != typeof(bool) && elementType != typeof(char);
             }
 
             return StructMarshal.IsBlittable(elementType);
@@ -978,8 +974,14 @@ namespace ZLua.Lvm
                     return false;
                 }
 
-                values[i] = (int)LuaDll.lua_tointeger(L, -1);
+                long raw = LuaDll.lua_tointeger(L, -1);
                 LuaDll.lua_pop(L, 1);
+                if (raw < int.MinValue || raw > int.MaxValue)
+                {
+                    return false;
+                }
+
+                values[i] = (int)raw;
             }
 
             return true;

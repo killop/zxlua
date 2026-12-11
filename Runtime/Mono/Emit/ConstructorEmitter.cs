@@ -607,7 +607,7 @@ namespace ZLua.Emit
                 int minArity = DefaultParameterUtil.GetMinLuaArity(ctor);
                 int maxArity = hasParams
                     ? ParamsArrayUtil.MaxExpandArityBucket
-                    : InterpretedMethodInvoker.GetLuaArity(ctor);
+                    : InterpretedMethodInvoker.GetMaxLuaArity(ctor);
                 for (int arity = minArity; arity <= maxArity; arity++)
                 {
                     if (!byArity.TryGetValue(arity, out List<ConstructorInfo> list))
@@ -620,6 +620,7 @@ namespace ZLua.Emit
                 }
             }
 
+            ParamsArrayUtil.AddParamsToLargeBuckets(byArity, paramsCtors, isStatic: false);
             var cores = new Dictionary<int, Func<IntPtr, int>>();
             foreach (KeyValuePair<int, List<ConstructorInfo>> kv in byArity)
             {

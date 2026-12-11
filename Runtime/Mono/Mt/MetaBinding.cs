@@ -657,6 +657,48 @@ namespace ZLua.Mt
                 walk = walk.BaseType;
             }
 
+            if (!isStatic && ownerType.IsInterface)
+            {
+                // Walk inherited interfaces (e.g. IList<T> -> IEnumerable<T> -> IEnumerable) and prefer the most-derived declaring interface.
+                Type[] ifaces = ownerType.GetInterfaces();
+                MethodInfo bestMethod = null;
+                for (int idx = 0; idx < ifaces.Length; idx++)
+                {
+                    MethodInfo[] ifaceMethods = ifaces[idx].GetMethods(flags);
+                    for (int i = 0; i < ifaceMethods.Length; i++)
+                    {
+                        MethodInfo candidate = ifaceMethods[i];
+                        if (ShouldSkipSignatureResolve(candidate))
+                        {
+                            continue;
+                        }
+
+                        if (!string.Equals(
+                                BuildMethodSignatureKey(candidate),
+                                signatureKey,
+                                StringComparison.Ordinal))
+                        {
+                            continue;
+                        }
+
+                        if (bestMethod == null
+                            || (bestMethod.DeclaringType != null
+                                && candidate.DeclaringType != null
+                                && bestMethod.DeclaringType.IsAssignableFrom(candidate.DeclaringType)
+                                && !candidate.DeclaringType.IsAssignableFrom(bestMethod.DeclaringType)))
+                        {
+                            bestMethod = candidate;
+                        }
+                    }
+                }
+
+                if (bestMethod != null)
+                {
+                    method = bestMethod;
+                    return true;
+                }
+            }
+
             return false;
         }
 
@@ -963,16 +1005,16 @@ namespace ZLua.Mt
             for (int c = 0; c < extensionClasses.Count; c++)
             {
                 Type extensionClass = extensionClasses[c];
+                if (extensionClass.ContainsGenericParameters)
+                {
+                    continue;
+                }
+
                 MethodInfo[] methods = extensionClass.GetMethods(extFlags);
                 for (int i = 0; i < methods.Length; i++)
                 {
                     MethodInfo method = methods[i];
                     if (!ExtensionMethodUtil.IsExtensionMethod(method))
-                    {
-                        continue;
-                    }
-
-                    if (method.ContainsGenericParameters || method.IsGenericMethodDefinition)
                     {
                         continue;
                     }
@@ -989,7 +1031,7 @@ namespace ZLua.Mt
                         thisType = thisType.GetElementType();
                     }
 
-                    if (thisType == null || !thisType.IsAssignableFrom(type))
+                    if (thisType == null || !CanBindExtensionReceiver(thisType, type))
                     {
                         continue;
                     }
@@ -997,6 +1039,36 @@ namespace ZLua.Mt
                     RegisterInstanceMethod(binding, type, method);
                 }
             }
+        }
+
+        // The explicit method type arguments are supplied at invocation. Register matching
+        // receiver shapes here and let overload resolution check the actual closed parameter.
+        private static bool CanBindExtensionReceiver(Type receiver, Type target)
+        {
+            if (!receiver.ContainsGenericParameters)
+                return receiver.IsAssignableFrom(target);
+            if (receiver.IsGenericParameter)
+                return true;
+            if (receiver.IsArray)
+                return target.IsArray && receiver.GetArrayRank() == target.GetArrayRank();
+            if (!receiver.IsGenericType)
+                return false;
+
+            Type definition = receiver.GetGenericTypeDefinition();
+            for (Type current = target; current != null; current = current.BaseType)
+            {
+                if (current.IsGenericType && current.GetGenericTypeDefinition() == definition)
+                    return true;
+            }
+            if (definition.IsInterface)
+            {
+                foreach (Type iface in target.GetInterfaces())
+                {
+                    if (iface.IsGenericType && iface.GetGenericTypeDefinition() == definition)
+                        return true;
+                }
+            }
+            return false;
         }
 
         private static List<Type> ResolveExtensionClasses(Type type)
@@ -1181,6 +1253,36 @@ namespace ZLua.Mt
             }
         }
 
+        private static bool HasSameLuaInstanceSignature(MethodInfo existingMethod, MethodInfo candidateMethod)
+        {
+            // A generic overload also consumes its leading System.Type arguments in Lua.
+            if (existingMethod.GetGenericArguments().Length != candidateMethod.GetGenericArguments().Length)
+            {
+                return false;
+            }
+
+            ParameterInfo[] ep = existingMethod.GetParameters();
+            ParameterInfo[] cp = candidateMethod.GetParameters();
+            int eStart = ExtensionMethodUtil.IsExtensionMethod(existingMethod) ? 1 : 0;
+            int cStart = ExtensionMethodUtil.IsExtensionMethod(candidateMethod) ? 1 : 0;
+            int eLen = ep.Length - eStart;
+            int cLen = cp.Length - cStart;
+            if (eLen != cLen)
+            {
+                return false;
+            }
+
+            for (int i = 0; i < eLen; i++)
+            {
+                if (ep[eStart + i].ParameterType != cp[cStart + i].ParameterType)
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
         private static void RegisterInstanceMethod(TypeBinding binding, Type ownerType, MethodInfo method)
         {
             string finalName = GetLuaFinalName(method);
@@ -1191,6 +1293,31 @@ namespace ZLua.Mt
                 if (existing.Kind != MetaKind.Method)
                 {
                     return;
+                }
+
+                // In C#, an instance method hides an extension method with the same parameter signature.
+                if (ExtensionMethodUtil.IsExtensionMethod(method))
+                {
+                    if (existing.MethodOverloads == null)
+                    {
+                        if (!ExtensionMethodUtil.IsExtensionMethod(existing.Method)
+                            && HasSameLuaInstanceSignature(existing.Method, method))
+                        {
+                            return;
+                        }
+                    }
+                    else
+                    {
+                        for (int i = 0; i < existing.MethodOverloads.Count; i++)
+                        {
+                            MethodInfo em = existing.MethodOverloads[i];
+                            if (!ExtensionMethodUtil.IsExtensionMethod(em)
+                                && HasSameLuaInstanceSignature(em, method))
+                            {
+                                return;
+                            }
+                        }
+                    }
                 }
 
                 if (existing.MethodOverloads == null)
@@ -1214,6 +1341,82 @@ namespace ZLua.Mt
             {
                 binding.ByValInstanceMap[finalName] = info;
             }
+        }
+
+        private static int GetInheritanceDistance(Type derivedType, Type declaringType)
+        {
+            if (derivedType == null || declaringType == null)
+            {
+                return int.MaxValue;
+            }
+
+            int dist = 0;
+            Type walk = derivedType;
+            while (walk != null)
+            {
+                if (walk == declaringType)
+                {
+                    return dist;
+                }
+
+                walk = walk.BaseType;
+                dist++;
+            }
+
+            if (declaringType.IsInterface && declaringType.IsAssignableFrom(derivedType))
+            {
+                // Count intermediate interfaces strictly between derivedType and declaringType:
+                // e.g. ILeaf : IMid : IGrandBase => dist(ILeaf, IMid) = 1 < dist(ILeaf, IGrandBase) = 2.
+                int ifaceDist = 1;
+                Type[] ifaces = derivedType.GetInterfaces();
+                for (int i = 0; i < ifaces.Length; i++)
+                {
+                    Type iface = ifaces[i];
+                    if (iface != declaringType && declaringType.IsAssignableFrom(iface))
+                    {
+                        ifaceDist++;
+                    }
+                }
+
+                return ifaceDist;
+            }
+
+            return int.MaxValue;
+        }
+
+        private static bool ShouldReplaceExistingMemberWithFieldOrProperty(
+            Type targetType,
+            Type memberDeclaringType,
+            MetaInfo existing)
+        {
+            if (existing.Kind != MetaKind.Method)
+            {
+                return false;
+            }
+
+            int memberDist = GetInheritanceDistance(targetType, memberDeclaringType);
+            int minMethodDist = int.MaxValue;
+            if (existing.MethodOverloads != null)
+            {
+                for (int i = 0; i < existing.MethodOverloads.Count; i++)
+                {
+                    MethodInfo m = existing.MethodOverloads[i];
+                    if (m != null && !ExtensionMethodUtil.IsExtensionMethod(m))
+                    {
+                        int d = GetInheritanceDistance(targetType, m.DeclaringType);
+                        if (d < minMethodDist)
+                        {
+                            minMethodDist = d;
+                        }
+                    }
+                }
+            }
+            else if (existing.Method != null && !ExtensionMethodUtil.IsExtensionMethod(existing.Method))
+            {
+                minMethodDist = GetInheritanceDistance(targetType, existing.Method.DeclaringType);
+            }
+
+            return memberDist < minMethodDist;
         }
 
         private static void CollectFieldsAndProperties(TypeBinding binding, Type type)
@@ -1252,7 +1455,8 @@ namespace ZLua.Mt
                     Dictionary<string, MetaInfo> map = field.IsStatic
                         ? binding.StaticMap
                         : binding.ByObjInstanceMap;
-                    if (map.ContainsKey(field.Name))
+                    if (map.TryGetValue(field.Name, out MetaInfo existingField)
+                        && !ShouldReplaceExistingMemberWithFieldOrProperty(type, walk, existingField))
                     {
                         continue;
                     }
@@ -1294,7 +1498,8 @@ namespace ZLua.Mt
                         continue;
                     }
 
-                    if (map.ContainsKey(prop.Name))
+                    if (map.TryGetValue(prop.Name, out MetaInfo existingProp)
+                        && !ShouldReplaceExistingMemberWithFieldOrProperty(type, walk, existingProp))
                     {
                         continue;
                     }

@@ -33,6 +33,12 @@ namespace ZLua.DelegateImpl
     /// </summary>
     internal static class CSharpToLuaBridgeExpressionBuilder
     {
+        private static readonly MethodInfo PushComposite = typeof(CompositeMarshal).GetMethod(
+            nameof(CompositeMarshal.Push), BindingFlags.NonPublic | BindingFlags.Static);
+
+        private static readonly MethodInfo PopComposite = typeof(CompositeMarshal).GetMethod(
+            nameof(CompositeMarshal.Pop), BindingFlags.NonPublic | BindingFlags.Static);
+
         private static readonly MethodInfo PushObjectMethod = typeof(TypedMarshal).GetMethod(
             nameof(TypedMarshal.PushObject),
             BindingFlags.NonPublic | BindingFlags.Static);
@@ -44,6 +50,57 @@ namespace ZLua.DelegateImpl
         private static readonly MethodInfo PopDelegateValueMethod = typeof(ZLua.Lvm.XLuaCompatRuntimeMono).GetMethod(
             nameof(ZLua.Lvm.XLuaCompatRuntimeMono.PopDelegateValue),
             BindingFlags.NonPublic | BindingFlags.Static);
+
+        private static readonly MethodInfo PushInt64Method = typeof(PrimitiveMarshal).GetMethod(
+            nameof(PrimitiveMarshal.PushInt64), BindingFlags.NonPublic | BindingFlags.Static);
+
+        private static readonly MethodInfo PushUInt64Method = typeof(PrimitiveMarshal).GetMethod(
+            nameof(PrimitiveMarshal.PushUInt64), BindingFlags.NonPublic | BindingFlags.Static);
+
+        private static readonly MethodInfo PushIntPtrMethod = typeof(PrimitiveMarshal).GetMethod(
+            nameof(PrimitiveMarshal.PushIntPtr), BindingFlags.NonPublic | BindingFlags.Static);
+
+        private static readonly MethodInfo PushUIntPtrMethod = typeof(PrimitiveMarshal).GetMethod(
+            nameof(PrimitiveMarshal.PushUIntPtr), BindingFlags.NonPublic | BindingFlags.Static);
+
+        private static readonly MethodInfo PopBoolMethod = typeof(PrimitiveMarshal).GetMethod(
+            nameof(PrimitiveMarshal.PopBool), BindingFlags.NonPublic | BindingFlags.Static);
+
+        private static readonly MethodInfo PopInt8Method = typeof(PrimitiveMarshal).GetMethod(
+            nameof(PrimitiveMarshal.PopInt8), BindingFlags.NonPublic | BindingFlags.Static);
+
+        private static readonly MethodInfo PopUInt8Method = typeof(PrimitiveMarshal).GetMethod(
+            nameof(PrimitiveMarshal.PopUInt8), BindingFlags.NonPublic | BindingFlags.Static);
+
+        private static readonly MethodInfo PopInt16Method = typeof(PrimitiveMarshal).GetMethod(
+            nameof(PrimitiveMarshal.PopInt16), BindingFlags.NonPublic | BindingFlags.Static);
+
+        private static readonly MethodInfo PopUInt16Method = typeof(PrimitiveMarshal).GetMethod(
+            nameof(PrimitiveMarshal.PopUInt16), BindingFlags.NonPublic | BindingFlags.Static);
+
+        private static readonly MethodInfo PopInt32Method = typeof(PrimitiveMarshal).GetMethod(
+            nameof(PrimitiveMarshal.PopInt32), BindingFlags.NonPublic | BindingFlags.Static);
+
+        private static readonly MethodInfo PopUInt32Method = typeof(PrimitiveMarshal).GetMethod(
+            nameof(PrimitiveMarshal.PopUInt32), BindingFlags.NonPublic | BindingFlags.Static);
+
+        private static readonly MethodInfo PopInt64Method = typeof(PrimitiveMarshal).GetMethod(
+            nameof(PrimitiveMarshal.PopInt64), BindingFlags.NonPublic | BindingFlags.Static);
+
+        private static readonly MethodInfo PopUInt64Method = typeof(PrimitiveMarshal).GetMethod(
+            nameof(PrimitiveMarshal.PopUInt64), BindingFlags.NonPublic | BindingFlags.Static);
+
+        private static readonly MethodInfo PopFloatMethod = typeof(PrimitiveMarshal).GetMethod(
+            nameof(PrimitiveMarshal.PopFloat), BindingFlags.NonPublic | BindingFlags.Static);
+
+        private static readonly MethodInfo PopDoubleMethod = typeof(PrimitiveMarshal).GetMethod(
+            nameof(PrimitiveMarshal.PopDouble), BindingFlags.NonPublic | BindingFlags.Static);
+
+        private static readonly MethodInfo PopIntPtrMethod = typeof(PrimitiveMarshal).GetMethod(
+            nameof(PrimitiveMarshal.PopIntPtr), BindingFlags.NonPublic | BindingFlags.Static);
+
+        private static readonly MethodInfo PopUIntPtrMethod = typeof(PrimitiveMarshal).GetMethod(
+            nameof(PrimitiveMarshal.PopUIntPtr), BindingFlags.NonPublic | BindingFlags.Static);
 
         private static readonly MethodInfo PopDecimalMethod = typeof(PrimitiveMarshal).GetMethod(
             nameof(PrimitiveMarshal.PopDecimal),
@@ -147,7 +204,32 @@ namespace ZLua.DelegateImpl
             return LuaMarshalType.Default;
         }
 
-        internal static LuaMarshalType ResolveParameterMarshalType(ParameterInfo parameter)
+        internal static LuaMarshalBinding ResolveBinding(ParameterInfo slot, LuaMarshalDirection direction)
+        {
+            MethodInfo invoke = (MethodInfo)slot.Member;
+            bool isReturn = slot.Position < 0;
+            LuaMarshalType marshalType = isReturn ? ResolveReturnMarshalType(invoke) : ResolveParameterMarshalType(slot);
+            // Only explicit opaque out parameters have an input slot. In particular, an
+            // output-only table may name write-only properties that require no getter.
+            if (direction == LuaMarshalDirection.CSharpToLua && slot.IsOut && slot.ParameterType.IsByRef
+                && marshalType != LuaMarshalType.OpaqueValue)
+            {
+                return LuaMarshalBinding.Default;
+            }
+
+            if (marshalType == LuaMarshalType.Table || marshalType == LuaMarshalType.UnpackedValues)
+            {
+                // Resolve readable input members and writable output members for this delegate's Invoke.
+                Type valueType = slot.ParameterType.IsByRef ? slot.ParameterType.GetElementType() : slot.ParameterType;
+                return isReturn
+                    ? LuaMarshalAsValidation.Current.ResolveReturnBinding(invoke, direction)
+                    : LuaMarshalAsValidation.Current.ResolveParameterBinding(slot, invoke, direction, valueType);
+            }
+
+            return marshalType == LuaMarshalType.Default ? LuaMarshalBinding.Default : new LuaMarshalBinding(marshalType);
+        }
+
+        private static LuaMarshalType ResolveParameterMarshalType(ParameterInfo parameter)
         {
             Type declared = parameter.ParameterType.IsByRef
                 ? parameter.ParameterType.GetElementType()
@@ -183,7 +265,7 @@ namespace ZLua.DelegateImpl
             return LuaMarshalType.Default;
         }
 
-        internal static LuaMarshalType ResolveReturnMarshalType(MethodInfo invokeMethod)
+        private static LuaMarshalType ResolveReturnMarshalType(MethodInfo invokeMethod)
         {
             ParameterInfo ret = invokeMethod.ReturnParameter;
             LuaMarshalAsAttribute attr = ret?.GetCustomAttribute<LuaMarshalAsAttribute>(inherit: false);
@@ -247,6 +329,9 @@ namespace ZLua.DelegateImpl
         {
             switch (marshalType)
             {
+            case LuaMarshalType.Table:
+            case LuaMarshalType.UnpackedValues:
+                return marshalType;
             case LuaMarshalType.Bytes:
                 if (declaredType == typeof(byte[]) || declaredType == typeof(string))
                 {
@@ -305,6 +390,7 @@ namespace ZLua.DelegateImpl
             ParameterExpression luaStateParam,
             Expression valueExpression,
             ParameterInfo parameter,
+            LuaMarshalBinding binding,
             out ParameterExpression opaqueHandleVar,
             out Expression writeBackExpression,
             out bool isMultiReturnOutRef)
@@ -314,7 +400,7 @@ namespace ZLua.DelegateImpl
             isMultiReturnOutRef = false;
 
             Type parameterType = parameter.ParameterType;
-            LuaMarshalType marshalType = ResolveParameterMarshalType(parameter);
+            LuaMarshalType marshalType = binding.MarshalType;
 
             if (parameterType.IsByRef)
             {
@@ -346,6 +432,12 @@ namespace ZLua.DelegateImpl
                 }
 
                 parameterType = elementType;
+            }
+
+            if (binding.IsComposite)
+            {
+                return Expression.Call(PushComposite, luaStateParam, Expression.Convert(valueExpression, typeof(object)),
+                    Expression.Constant(parameterType), Expression.Constant(binding));
             }
 
             if (marshalType == LuaMarshalType.OpaqueValue)
@@ -433,9 +525,19 @@ namespace ZLua.DelegateImpl
                     Expression.Condition(valueExpression, Expression.Constant(1), Expression.Constant(0)));
             }
 
+            if (targetType == typeof(long))
+            {
+                return Expression.Call(PushInt64Method, luaStateParam, valueExpression);
+            }
+
+            if (targetType == typeof(ulong))
+            {
+                return Expression.Call(PushUInt64Method, luaStateParam, valueExpression);
+            }
+
             if (targetType == typeof(int) || targetType == typeof(char) || targetType == typeof(byte)
                 || targetType == typeof(sbyte) || targetType == typeof(short) || targetType == typeof(ushort)
-                || targetType == typeof(uint) || targetType == typeof(long) || targetType == typeof(ulong))
+                || targetType == typeof(uint))
             {
                 return Expression.Call(
                     LuaPushInteger,
@@ -471,20 +573,12 @@ namespace ZLua.DelegateImpl
 
             if (targetType == typeof(IntPtr))
             {
-                return Expression.Call(
-                    LuaPushInteger,
-                    luaStateParam,
-                    Expression.Call(valueExpression, typeof(IntPtr).GetMethod(nameof(IntPtr.ToInt64), Type.EmptyTypes)));
+                return Expression.Call(PushIntPtrMethod, luaStateParam, valueExpression);
             }
 
             if (targetType == typeof(UIntPtr))
             {
-                return Expression.Call(
-                    LuaPushInteger,
-                    luaStateParam,
-                    Expression.Convert(
-                        Expression.Convert(valueExpression, typeof(ulong)),
-                        typeof(long)));
+                return Expression.Call(PushUIntPtrMethod, luaStateParam, valueExpression);
             }
 
             return Expression.Call(
@@ -498,22 +592,13 @@ namespace ZLua.DelegateImpl
             nameof(LuaMethod.NilReturnAsDefault),
             BindingFlags.NonPublic | BindingFlags.Instance);
 
-        internal static Expression BuildPopReturn(
-            ParameterExpression luaStateParam,
-            ParameterExpression targetParam,
-            MethodInfo invokeMethod,
-            Type returnType)
-        {
-            return BuildPopAtIndex(luaStateParam, targetParam, invokeMethod, returnType, -1, useReturnMarshalAttr: true);
-        }
-
         internal static Expression BuildPopAtIndex(
             ParameterExpression luaStateParam,
             ParameterExpression targetParam,
-            MethodInfo invokeMethod,
             Type returnType,
             int stackIndex,
-            bool useReturnMarshalAttr)
+            LuaMarshalBinding binding,
+            bool isByRefOutput = false)
         {
             if (returnType == typeof(void))
             {
@@ -521,9 +606,27 @@ namespace ZLua.DelegateImpl
             }
 
             ConstantExpression idxConst = Expression.Constant(stackIndex);
-            LuaMarshalType marshalType = useReturnMarshalAttr
-                ? ResolveReturnMarshalType(invokeMethod)
-                : LuaMarshalType.Default;
+            LuaMarshalType marshalType = binding.MarshalType;
+            Expression allowNilValueExpr = isByRefOutput
+                ? (Expression)Expression.Constant(true)
+                : (targetParam != null
+                    ? (Expression)Expression.Property(targetParam, NilReturnAsDefaultProperty)
+                    : Expression.Constant(false));
+
+            if (binding.IsComposite)
+            {
+                Expression value = Expression.Convert(Expression.Call(PopComposite, luaStateParam, idxConst,
+                    Expression.Constant(returnType), Expression.Constant(binding)), returnType);
+                // A nil first member of an expanded result is not a nil struct.
+                if (binding.StackSlots == 1)
+                {
+                    value = Expression.Condition(
+                        Expression.AndAlso(allowNilValueExpr, Expression.Call(LuaIsNil, luaStateParam, idxConst)),
+                        Expression.Default(returnType), value);
+                }
+                return value;
+            }
+
             if (marshalType == LuaMarshalType.Bytes)
             {
                 if (returnType == typeof(byte[]))
@@ -556,14 +659,35 @@ namespace ZLua.DelegateImpl
                         Expression.Constant(LuaMarshalType.UserData));
                 }
 
-                return Expression.Convert(
-                    Expression.Call(
-                        PopObjectMarshalMethod,
-                        luaStateParam,
-                        idxConst,
-                        Expression.Constant(returnType),
-                        Expression.Constant(LuaMarshalType.UserData)),
-                    returnType);
+                Expression popUdObj = Expression.Call(
+                    PopObjectMarshalMethod,
+                    luaStateParam,
+                    idxConst,
+                    Expression.Constant(returnType),
+                    Expression.Constant(LuaMarshalType.UserData));
+
+                if (Nullable.GetUnderlyingType(returnType) != null)
+                {
+                    return Expression.Condition(
+                        Expression.Call(LuaIsNil, luaStateParam, idxConst),
+                        Expression.Default(returnType),
+                        Expression.Convert(popUdObj, returnType));
+                }
+
+                if (returnType.IsValueType)
+                {
+                    return Expression.Condition(
+                        Expression.Call(LuaIsNil, luaStateParam, idxConst),
+                        Expression.Condition(
+                            allowNilValueExpr,
+                            Expression.Default(returnType),
+                            Expression.Convert(
+                                Expression.Call(PopObjectMethod, luaStateParam, idxConst, Expression.Constant(returnType)),
+                                returnType)),
+                        Expression.Convert(popUdObj, returnType));
+                }
+
+                return Expression.Convert(popUdObj, returnType);
             }
 
             Type unwrapped = Nullable.GetUnderlyingType(returnType) ?? returnType;
@@ -571,92 +695,65 @@ namespace ZLua.DelegateImpl
             Expression popResult;
             if (unwrapped == typeof(bool))
             {
-                popResult = Expression.NotEqual(
-                    Expression.Call(LuaToBoolean, luaStateParam, idxConst),
-                    Expression.Constant(0));
+                popResult = Expression.Call(PopBoolMethod, luaStateParam, idxConst);
             }
             else if (unwrapped == typeof(char))
             {
                 popResult = Expression.Convert(
-                    Expression.Call(LuaToInteger, luaStateParam, idxConst),
+                    Expression.Call(PopUInt16Method, luaStateParam, idxConst),
                     typeof(char));
             }
             else if (unwrapped == typeof(byte))
             {
-                popResult = Expression.Convert(
-                    Expression.Call(LuaToInteger, luaStateParam, idxConst),
-                    typeof(byte));
+                popResult = Expression.Call(PopUInt8Method, luaStateParam, idxConst);
             }
             else if (unwrapped == typeof(sbyte))
             {
-                popResult = Expression.Convert(
-                    Expression.Call(LuaToInteger, luaStateParam, idxConst),
-                    typeof(sbyte));
+                popResult = Expression.Call(PopInt8Method, luaStateParam, idxConst);
             }
             else if (unwrapped == typeof(short))
             {
-                popResult = Expression.Convert(
-                    Expression.Call(LuaToInteger, luaStateParam, idxConst),
-                    typeof(short));
+                popResult = Expression.Call(PopInt16Method, luaStateParam, idxConst);
             }
             else if (unwrapped == typeof(ushort))
             {
-                popResult = Expression.Convert(
-                    Expression.Call(LuaToInteger, luaStateParam, idxConst),
-                    typeof(ushort));
+                popResult = Expression.Call(PopUInt16Method, luaStateParam, idxConst);
             }
             else if (unwrapped == typeof(int))
             {
-                popResult = Expression.Convert(
-                    Expression.Call(LuaToInteger, luaStateParam, idxConst),
-                    typeof(int));
+                popResult = Expression.Call(PopInt32Method, luaStateParam, idxConst);
             }
             else if (unwrapped == typeof(uint))
             {
-                popResult = Expression.Convert(
-                    Expression.Call(LuaToInteger, luaStateParam, idxConst),
-                    typeof(uint));
+                popResult = Expression.Call(PopUInt32Method, luaStateParam, idxConst);
             }
             else if (unwrapped == typeof(long))
             {
-                popResult = Expression.Call(LuaToInteger, luaStateParam, idxConst);
+                popResult = Expression.Call(PopInt64Method, luaStateParam, idxConst);
             }
             else if (unwrapped == typeof(ulong))
             {
-                popResult = Expression.Convert(
-                    Expression.Call(LuaToInteger, luaStateParam, idxConst),
-                    typeof(ulong));
+                popResult = Expression.Call(PopUInt64Method, luaStateParam, idxConst);
             }
             else if (unwrapped == typeof(float))
             {
-                popResult = Expression.Convert(
-                    Expression.Call(LuaToNumber, luaStateParam, idxConst),
-                    typeof(float));
+                popResult = Expression.Call(PopFloatMethod, luaStateParam, idxConst);
             }
             else if (unwrapped == typeof(double))
             {
-                popResult = Expression.Call(LuaToNumber, luaStateParam, idxConst);
+                popResult = Expression.Call(PopDoubleMethod, luaStateParam, idxConst);
             }
             else if (unwrapped == typeof(decimal))
             {
-                popResult = Expression.Condition(
-                    Expression.Call(LuaIsNil, luaStateParam, idxConst),
-                    Expression.Default(typeof(decimal)),
-                    Expression.Call(PopDecimalMethod, luaStateParam, idxConst));
+                popResult = Expression.Call(PopDecimalMethod, luaStateParam, idxConst);
             }
             else if (unwrapped == typeof(IntPtr))
             {
-                popResult = Expression.New(
-                    typeof(IntPtr).GetConstructor(new[] { typeof(long) }),
-                    Expression.Call(LuaToInteger, luaStateParam, idxConst));
+                popResult = Expression.Call(PopIntPtrMethod, luaStateParam, idxConst);
             }
             else if (unwrapped == typeof(UIntPtr))
             {
-                popResult = Expression.New(
-                    typeof(UIntPtr).GetConstructor(new[] { typeof(ulong) }),
-                    Expression.Convert(
-                        Expression.Call(LuaToInteger, luaStateParam, idxConst),
-                        typeof(ulong)));
+                popResult = Expression.Call(PopUIntPtrMethod, luaStateParam, idxConst);
             }
             else if (unwrapped == typeof(string))
             {
@@ -671,7 +768,8 @@ namespace ZLua.DelegateImpl
                     PopDelegateValueMethod,
                     luaStateParam,
                     idxConst,
-                    Expression.Constant(returnType));
+                    Expression.Constant(returnType),
+                    allowNilValueExpr);
             }
 
             Expression converted = popResult.Type == returnType
@@ -686,11 +784,11 @@ namespace ZLua.DelegateImpl
                     converted);
             }
 
-            if (returnType.IsValueType && targetParam != null)
+            if (returnType.IsValueType)
             {
                 return Expression.Condition(
                     Expression.AndAlso(
-                        Expression.Property(targetParam, NilReturnAsDefaultProperty),
+                        allowNilValueExpr,
                         Expression.Call(LuaIsNil, luaStateParam, idxConst)),
                     Expression.Default(returnType),
                     converted);

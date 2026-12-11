@@ -34,8 +34,10 @@ namespace ZLua
         public const int LuaGlobalsIndex = -10002;
 #elif ZLUA_LUA_5_2 || ZLUA_LUA_5_3 || ZLUA_LUA_5_4
         public const int LuaRegistryIndex = -LuaiMaxStack - 1000;
+        public const int LuaRidxGlobals = 2;
 #else
         public const int LuaRegistryIndex = unchecked((int)(-(int.MaxValue / 2 + 1000)));
+        public const int LuaRidxGlobals = 2;
 #endif
         public const int LuaNoRef = -1;
         public const int LuaRefNil = -2;

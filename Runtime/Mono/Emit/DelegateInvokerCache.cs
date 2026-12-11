@@ -22,6 +22,7 @@ using System;
 using System.Collections.Concurrent;
 using System.Linq.Expressions;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using ZLua.Marshaling;
 using ZLua.Utils;
 
@@ -33,7 +34,11 @@ namespace ZLua.Emit
     /// </summary>
     internal static class DelegateInvokerCache
     {
-        private static readonly ConcurrentDictionary<Type, Func<Delegate, IntPtr, int>> Cache =
+        // Expressions capture the method's rules. A published XML registry is immutable.
+        private static readonly ConditionalWeakTable<LuaMarshalAsXmlRegistry, ConcurrentDictionary<Type, Func<Delegate, IntPtr, int>>> RegistryCaches =
+            new ConditionalWeakTable<LuaMarshalAsXmlRegistry, ConcurrentDictionary<Type, Func<Delegate, IntPtr, int>>>();
+
+        private static readonly ConcurrentDictionary<Type, Func<Delegate, IntPtr, int>> NoRegistryCache =
             new ConcurrentDictionary<Type, Func<Delegate, IntPtr, int>>();
 
         internal static int Invoke(Delegate del, IntPtr L)
@@ -45,7 +50,9 @@ namespace ZLua.Emit
             }
 
             Type delegateType = del.GetType();
-            Func<Delegate, IntPtr, int> invoker = Cache.GetOrAdd(delegateType, BuildInvoker);
+            var registry = LuaMarshalAsXmlRegistry.Current;
+            var cache = registry == null ? NoRegistryCache : RegistryCaches.GetOrCreateValue(registry);
+            Func<Delegate, IntPtr, int> invoker = cache.GetOrAdd(delegateType, BuildInvoker);
             return invoker(del, L);
         }
 
@@ -122,7 +129,7 @@ namespace ZLua.Emit
             {
                 ParameterExpression result = Expression.Variable(invoke.ReturnType, "result");
                 exprs.Add(Expression.Assign(result, call));
-                exprs.Add(TypedBridgeEmit.PushReturn(L, invoke.ReturnType, result));
+                exprs.Add(TypedBridgeEmit.PushMethodReturn(L, invoke, result));
                 return Expression.Lambda<Func<Delegate, IntPtr, int>>(
                     Expression.Block(new[] { result }, exprs),
                     delParam,
@@ -143,6 +150,23 @@ namespace ZLua.Emit
             ParameterInfo[] parameters)
         {
             Type returnType = invoke.ReturnType;
+            LuaMarshalBinding returnBinding = returnType == typeof(void)
+                ? LuaMarshalBinding.Default
+                : LuaMarshalAsValidation.Current.ResolveReturnBinding(invoke, LuaMarshalDirection.CSharpToLua);
+            var paramBindings = new LuaMarshalBinding[parameters.Length];
+            var outBindings = new LuaMarshalBinding[parameters.Length];
+            for (int i = 0; i < parameters.Length; i++)
+            {
+                paramBindings[i] = LuaMarshalAsValidation.Current.ResolveParameterBinding(
+                    parameters[i], invoke, LuaMarshalDirection.LuaToCSharp);
+                if (parameters[i].ParameterType.IsByRef && (parameters[i].IsOut || !parameters[i].IsIn))
+                {
+                    Type elem = parameters[i].ParameterType.GetElementType();
+                    outBindings[i] = LuaMarshalAsValidation.Current.ResolveParameterBinding(
+                        parameters[i], invoke, LuaMarshalDirection.CSharpToLua, elem);
+                }
+            }
+
             bool hasOptional = DefaultParameterUtil.HasOptionalDefaults(invoke);
             object[] cachedDefaults = hasOptional ? DefaultParameterUtil.GetCachedDefaults(invoke) : null;
             int minArgs = 0;
@@ -196,14 +220,14 @@ namespace ZLua.Emit
                         }
 
                         args[i] = slot <= top
-                            ? TypedMarshal.PopObject(L, slot++, elem)
+                            ? CompositeMarshal.Pop(L, slot++, elem, paramBindings[i])
                             : (elem != null && elem.IsValueType ? Activator.CreateInstance(elem) : null);
                         continue;
                     }
 
                     if (slot <= top)
                     {
-                        args[i] = TypedMarshal.PopObject(L, slot++, pType);
+                        args[i] = CompositeMarshal.Pop(L, slot++, pType, paramBindings[i]);
                     }
                     else if (cachedDefaults != null && i < cachedDefaults.Length && !ReferenceEquals(cachedDefaults[i], Missing.Value))
                     {
@@ -216,11 +240,24 @@ namespace ZLua.Emit
                 }
 
                 object result = invoke.Invoke(del, args);
+                int neededPushSlots = (returnType != typeof(void) ? (returnBinding.StackSlots > 0 ? returnBinding.StackSlots : 1) : 0) + 4;
+                for (int i = 0; i < parameters.Length; i++)
+                {
+                    if (outBindings[i] != null)
+                    {
+                        neededPushSlots += outBindings[i].StackSlots > 0 ? outBindings[i].StackSlots : 1;
+                    }
+                }
+
+                if (LuaDll.lua_checkstack(L, neededPushSlots) == 0)
+                {
+                    LuaCallbackBoundary.Throw("zlua: Lua stack overflow pushing delegate results");
+                }
+
                 int pushed = 0;
                 if (returnType != typeof(void))
                 {
-                    TypedMarshal.PushObject(L, result, returnType);
-                    pushed++;
+                    pushed += CompositeMarshal.Push(L, result, returnType, returnBinding);
                 }
 
                 for (int i = 0; i < parameters.Length; i++)
@@ -237,8 +274,8 @@ namespace ZLua.Emit
                     }
                     else if (p.IsOut || !p.IsIn)
                     {
-                        TypedMarshal.PushObject(L, args[i], p.ParameterType.GetElementType());
-                        pushed++;
+                        Type elem = p.ParameterType.GetElementType();
+                        pushed += CompositeMarshal.Push(L, args[i], elem, outBindings[i] ?? LuaMarshalBinding.Default);
                     }
                 }
 

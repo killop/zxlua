@@ -49,25 +49,27 @@ namespace ZLua.Lvm
             _table.Set(key, value);
         }
 
-        protected void AddEvent(string name, Delegate handler)
+        protected void AddEvent<TDelegate>(string name, TDelegate handler)
+            where TDelegate : Delegate
         {
             if (handler == null)
             {
                 return;
             }
 
-            Delegate existing = _table.Get<Delegate>(name);
+            TDelegate existing = _table.Get<TDelegate>(name);
             _table.Set(name, Delegate.Combine(existing, handler));
         }
 
-        protected void RemoveEvent(string name, Delegate handler)
+        protected void RemoveEvent<TDelegate>(string name, TDelegate handler)
+            where TDelegate : Delegate
         {
             if (handler == null)
             {
                 return;
             }
 
-            Delegate existing = _table.Get<Delegate>(name);
+            TDelegate existing = _table.Get<TDelegate>(name);
             if (existing != null)
             {
                 _table.Set(name, Delegate.Remove(existing, handler));
@@ -200,11 +202,11 @@ namespace ZLua.Lvm
             "SetIndexer",
             BindingFlags.NonPublic | BindingFlags.Instance);
 
-        private static readonly MethodInfo AddEventMethod = typeof(LuaTableInterfaceProxyBase).GetMethod(
+        private static readonly MethodInfo AddEventOpen = typeof(LuaTableInterfaceProxyBase).GetMethod(
             "AddEvent",
             BindingFlags.NonPublic | BindingFlags.Instance);
 
-        private static readonly MethodInfo RemoveEventMethod = typeof(LuaTableInterfaceProxyBase).GetMethod(
+        private static readonly MethodInfo RemoveEventOpen = typeof(LuaTableInterfaceProxyBase).GetMethod(
             "RemoveEvent",
             BindingFlags.NonPublic | BindingFlags.Instance);
 
@@ -274,6 +276,21 @@ namespace ZLua.Lvm
             }
         }
 
+        internal static bool CanCreateProxy(Type interfaceType)
+        {
+            if (interfaceType == null || !interfaceType.IsInterface || interfaceType.ContainsGenericParameters)
+            {
+                return false;
+            }
+
+            if (XLua.XLuaInterfaceProxyRegistry.IsRegistered(interfaceType))
+            {
+                return true;
+            }
+
+            return s_factoryCache.GetOrAdd(interfaceType, BuildFactory) != null;
+        }
+
         internal static object Create(Type interfaceType, XLua.LuaTable ownedTable)
         {
             if (interfaceType == null || !interfaceType.IsInterface || interfaceType.ContainsGenericParameters)
@@ -285,10 +302,59 @@ namespace ZLua.Lvm
             return factory?.Invoke(ownedTable);
         }
 
+        private static bool IsAccessibleAndSupportedType(Type t)
+        {
+            if (t == null)
+            {
+                return false;
+            }
+
+            if (ZLua.Marshaling.PointerMarshal.IsPointerLikeType(t) || ZLua.Marshaling.PointerMarshal.IsByRefLikeType(t))
+            {
+                return false;
+            }
+
+            if (t.IsByRef || t.IsArray)
+            {
+                return IsAccessibleAndSupportedType(t.GetElementType());
+            }
+
+            if (t.IsGenericType && !t.IsGenericTypeDefinition)
+            {
+                if (!IsAccessibleAndSupportedType(t.GetGenericTypeDefinition()))
+                {
+                    return false;
+                }
+
+                Type[] args = t.GetGenericArguments();
+                for (int i = 0; i < args.Length; i++)
+                {
+                    if (!IsAccessibleAndSupportedType(args[i]))
+                    {
+                        return false;
+                    }
+                }
+
+                return true;
+            }
+
+            if (t.IsNested)
+            {
+                return t.IsNestedPublic && IsAccessibleAndSupportedType(t.DeclaringType);
+            }
+
+            return t.IsPublic;
+        }
+
         private static Func<XLua.LuaTable, object> BuildFactory(Type interfaceType)
         {
             lock (s_emitLock)
             {
+                if (!IsAccessibleAndSupportedType(interfaceType))
+                {
+                    return null;
+                }
+
                 if (s_moduleBuilder == null)
                 {
                     var asmName = new AssemblyName("ZLua.InterfaceProxies.Dynamic");
@@ -307,15 +373,49 @@ namespace ZLua.Lvm
                     }
                 }
 
-                // Reject interfaces with open generic methods that cannot be emitted dynamically.
+                var singleArgIndexerGetters = new HashSet<MethodInfo>();
+                var singleArgIndexerSetters = new HashSet<MethodInfo>();
+
+                // Validate visibility & unsupported CLR signatures (generic methods, ref returns, pointers, ByRefLike).
                 for (int i = 0; i < allInterfaces.Count; i++)
                 {
-                    MethodInfo[] checkMethods = allInterfaces[i].GetMethods(BindingFlags.Public | BindingFlags.Instance);
+                    Type iface = allInterfaces[i];
+                    if (!IsAccessibleAndSupportedType(iface))
+                    {
+                        return null;
+                    }
+
+                    PropertyInfo[] props = iface.GetProperties(BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly);
+                    for (int p = 0; p < props.Length; p++)
+                    {
+                        if (props[p].GetIndexParameters().Length == 1)
+                        {
+                            if (props[p].GetMethod != null) singleArgIndexerGetters.Add(props[p].GetMethod);
+                            if (props[p].SetMethod != null) singleArgIndexerSetters.Add(props[p].SetMethod);
+                        }
+                    }
+
+                    MethodInfo[] checkMethods = iface.GetMethods(BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly);
                     for (int m = 0; m < checkMethods.Length; m++)
                     {
-                        if (checkMethods[m].IsGenericMethodDefinition)
+                        MethodInfo cm = checkMethods[m];
+                        if (cm.IsGenericMethodDefinition || cm.ContainsGenericParameters)
                         {
                             return null;
+                        }
+
+                        if (cm.ReturnType.IsByRef || !IsAccessibleAndSupportedType(cm.ReturnType))
+                        {
+                            return null;
+                        }
+
+                        ParameterInfo[] ps = cm.GetParameters();
+                        for (int pi = 0; pi < ps.Length; pi++)
+                        {
+                            if (!IsAccessibleAndSupportedType(ps[pi].ParameterType))
+                            {
+                                return null;
+                            }
                         }
                     }
                 }
@@ -343,7 +443,7 @@ namespace ZLua.Lvm
                     MethodInfo[] methods = iface.GetMethods(BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly);
                     for (int m = 0; m < methods.Length; m++)
                     {
-                        EmitInterfaceMethod(tb, methods[m]);
+                        EmitInterfaceMethod(tb, methods[m], singleArgIndexerGetters, singleArgIndexerSetters);
                     }
                 }
 
@@ -357,21 +457,55 @@ namespace ZLua.Lvm
             }
         }
 
-        private static void EmitInterfaceMethod(TypeBuilder tb, MethodInfo ifaceMethod)
+        private static void EmitLoadArgAsObject(ILGenerator il, int argIndex, Type paramType)
+        {
+            il.Emit(OpCodes.Ldarg, argIndex);
+            if (paramType.IsByRef)
+            {
+                Type elem = paramType.GetElementType();
+                EmitLdind(il, elem);
+                if (elem.IsValueType)
+                {
+                    il.Emit(OpCodes.Box, elem);
+                }
+            }
+            else if (paramType.IsValueType)
+            {
+                il.Emit(OpCodes.Box, paramType);
+            }
+        }
+
+        private static void EmitInterfaceMethod(
+            TypeBuilder tb,
+            MethodInfo ifaceMethod,
+            HashSet<MethodInfo> singleArgIndexerGetters,
+            HashSet<MethodInfo> singleArgIndexerSetters)
         {
             ParameterInfo[] parameters = ifaceMethod.GetParameters();
             var paramTypes = new Type[parameters.Length];
+            var paramReqMods = new Type[parameters.Length][];
+            var paramOptMods = new Type[parameters.Length][];
             for (int i = 0; i < parameters.Length; i++)
             {
                 paramTypes[i] = parameters[i].ParameterType;
+                paramReqMods[i] = parameters[i].GetRequiredCustomModifiers();
+                paramOptMods[i] = parameters[i].GetOptionalCustomModifiers();
             }
+
+            Type[] retReqMods = ifaceMethod.ReturnParameter?.GetRequiredCustomModifiers();
+            Type[] retOptMods = ifaceMethod.ReturnParameter?.GetOptionalCustomModifiers();
 
             string implName = ifaceMethod.DeclaringType.FullName + "." + ifaceMethod.Name;
             MethodBuilder mb = tb.DefineMethod(
                 implName,
                 MethodAttributes.Private | MethodAttributes.HideBySig | MethodAttributes.NewSlot | MethodAttributes.Virtual | MethodAttributes.Final,
+                ifaceMethod.CallingConvention,
                 ifaceMethod.ReturnType,
-                paramTypes);
+                retReqMods,
+                retOptMods,
+                paramTypes,
+                paramReqMods,
+                paramOptMods);
 
             tb.DefineMethodOverride(mb, ifaceMethod);
             ILGenerator il = mb.GetILGenerator();
@@ -391,15 +525,10 @@ namespace ZLua.Lvm
                         return;
                     }
 
-                    if (parameters.Length == 1 && propName == "Item")
+                    if (parameters.Length == 1 && singleArgIndexerGetters.Contains(ifaceMethod))
                     {
                         il.Emit(OpCodes.Ldarg_0);
-                        il.Emit(OpCodes.Ldarg_1);
-                        if (paramTypes[0].IsValueType)
-                        {
-                            il.Emit(OpCodes.Box, paramTypes[0]);
-                        }
-
+                        EmitLoadArgAsObject(il, 1, paramTypes[0]);
                         il.Emit(OpCodes.Call, GetIndexerOpen.MakeGenericMethod(ifaceMethod.ReturnType));
                         il.Emit(OpCodes.Ret);
                         return;
@@ -412,52 +541,37 @@ namespace ZLua.Lvm
                     {
                         il.Emit(OpCodes.Ldarg_0);
                         il.Emit(OpCodes.Ldstr, propName);
-                        il.Emit(OpCodes.Ldarg_1);
-                        if (paramTypes[0].IsValueType)
-                        {
-                            il.Emit(OpCodes.Box, paramTypes[0]);
-                        }
-
+                        EmitLoadArgAsObject(il, 1, paramTypes[0]);
                         il.Emit(OpCodes.Call, SetPropMethod);
                         il.Emit(OpCodes.Ret);
                         return;
                     }
 
-                    if (parameters.Length == 2 && propName == "Item")
+                    if (parameters.Length == 2 && singleArgIndexerSetters.Contains(ifaceMethod))
                     {
                         il.Emit(OpCodes.Ldarg_0);
-                        il.Emit(OpCodes.Ldarg_1);
-                        if (paramTypes[0].IsValueType)
-                        {
-                            il.Emit(OpCodes.Box, paramTypes[0]);
-                        }
-
-                        il.Emit(OpCodes.Ldarg_2);
-                        if (paramTypes[1].IsValueType)
-                        {
-                            il.Emit(OpCodes.Box, paramTypes[1]);
-                        }
-
+                        EmitLoadArgAsObject(il, 1, paramTypes[0]);
+                        EmitLoadArgAsObject(il, 2, paramTypes[1]);
                         il.Emit(OpCodes.Call, SetIndexerMethod);
                         il.Emit(OpCodes.Ret);
                         return;
                     }
                 }
-                else if (name.StartsWith("add_", StringComparison.Ordinal) && parameters.Length == 1)
+                else if (name.StartsWith("add_", StringComparison.Ordinal) && parameters.Length == 1 && typeof(Delegate).IsAssignableFrom(paramTypes[0]))
                 {
                     il.Emit(OpCodes.Ldarg_0);
                     il.Emit(OpCodes.Ldstr, name.Substring(4));
                     il.Emit(OpCodes.Ldarg_1);
-                    il.Emit(OpCodes.Call, AddEventMethod);
+                    il.Emit(OpCodes.Call, AddEventOpen.MakeGenericMethod(paramTypes[0]));
                     il.Emit(OpCodes.Ret);
                     return;
                 }
-                else if (name.StartsWith("remove_", StringComparison.Ordinal) && parameters.Length == 1)
+                else if (name.StartsWith("remove_", StringComparison.Ordinal) && parameters.Length == 1 && typeof(Delegate).IsAssignableFrom(paramTypes[0]))
                 {
                     il.Emit(OpCodes.Ldarg_0);
                     il.Emit(OpCodes.Ldstr, name.Substring(7));
                     il.Emit(OpCodes.Ldarg_1);
-                    il.Emit(OpCodes.Call, RemoveEventMethod);
+                    il.Emit(OpCodes.Call, RemoveEventOpen.MakeGenericMethod(paramTypes[0]));
                     il.Emit(OpCodes.Ret);
                     return;
                 }

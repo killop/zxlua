@@ -63,8 +63,17 @@ namespace ZLua.DelegateImpl
             }
         }
 
-        private static readonly ConcurrentDictionary<FactoryKey, Func<LuaMethod, Delegate>> FactoryCache =
+        private static readonly ConditionalWeakTable<LuaMarshalAsXmlRegistry, ConcurrentDictionary<FactoryKey, Func<LuaMethod, Delegate>>> FactoryCacheByRegistry =
+            new ConditionalWeakTable<LuaMarshalAsXmlRegistry, ConcurrentDictionary<FactoryKey, Func<LuaMethod, Delegate>>>();
+
+        private static readonly ConcurrentDictionary<FactoryKey, Func<LuaMethod, Delegate>> NoRegistryFactoryCache =
             new ConcurrentDictionary<FactoryKey, Func<LuaMethod, Delegate>>();
+
+        private static ConcurrentDictionary<FactoryKey, Func<LuaMethod, Delegate>> GetFactoryCache()
+        {
+            LuaMarshalAsXmlRegistry registry = LuaMarshalAsXmlRegistry.Current;
+            return registry != null ? FactoryCacheByRegistry.GetOrCreateValue(registry) : NoRegistryFactoryCache;
+        }
 
         // Ephemeron keys do not keep delegates (or their Lua registry refs) alive.
         private static readonly ConditionalWeakTable<Delegate, LuaMethod> Targets = new ConditionalWeakTable<Delegate, LuaMethod>();
@@ -90,12 +99,21 @@ namespace ZLua.DelegateImpl
         internal static void Shutdown()
         {
             // Factories bake in the current XML marshal rules and opaque-scope decision.
-            FactoryCache.Clear();
+            NoRegistryFactoryCache.Clear();
+            LuaMarshalAsXmlRegistry current = LuaMarshalAsXmlRegistry.Current;
+            if (current != null && FactoryCacheByRegistry.TryGetValue(current, out ConcurrentDictionary<FactoryKey, Func<LuaMethod, Delegate>> cache))
+            {
+                cache.Clear();
+            }
         }
 
         private static readonly MethodInfo LuaGetTop = typeof(LuaDll).GetMethod(
             nameof(LuaDll.lua_gettop),
             new[] { typeof(IntPtr) });
+
+        private static readonly MethodInfo LuaCheckStack = typeof(LuaDll).GetMethod(
+            nameof(LuaDll.lua_checkstack),
+            new[] { typeof(IntPtr), typeof(int) });
 
         private static readonly MethodInfo LuaSetTop = typeof(LuaDll).GetMethod(
             nameof(LuaDll.lua_settop),
@@ -181,7 +199,7 @@ namespace ZLua.DelegateImpl
 
         private static Func<LuaMethod, Delegate> EnsureFactory(MethodInfo invokeMethod, Type delegateType)
         {
-            return FactoryCache.GetOrAdd(
+            return GetFactoryCache().GetOrAdd(
                 new FactoryKey(invokeMethod, delegateType),
                 _ => CompileFactory(invokeMethod, delegateType));
         }
@@ -206,16 +224,9 @@ namespace ZLua.DelegateImpl
                 }
             }
 
-            bool needsOpaqueScope = false;
-            for (int i = 0; i < parameters.Length; i++)
-            {
-                LuaMarshalType mt = CSharpToLuaBridgeExpressionBuilder.ResolveParameterMarshalType(parameters[i]);
-                if (mt == LuaMarshalType.OpaqueValue)
-                {
-                    needsOpaqueScope = true;
-                    break;
-                }
-            }
+            var inputBindings = parameters.Select(p =>
+                CSharpToLuaBridgeExpressionBuilder.ResolveBinding(p, LuaMarshalDirection.CSharpToLua)).ToArray();
+            bool needsOpaqueScope = inputBindings.Any(binding => binding.MarshalType == LuaMarshalType.OpaqueValue);
 
             ParameterExpression targetParam = Expression.Parameter(typeof(LuaMethod), "target");
             ParameterExpression[] argExprs = parameters
@@ -246,6 +257,7 @@ namespace ZLua.DelegateImpl
                 invokeStatements.Add(Expression.Assign(opaqueStart, Expression.Call(EnterOpaqueScope)));
             }
 
+            int stackCheckInsertIndex = invokeStatements.Count;
             invokeStatements.Add(Expression.Call(targetParam, PushErrorHandlerToStack));
             invokeStatements.Add(Expression.Assign(
                 functionTypeVar,
@@ -266,7 +278,11 @@ namespace ZLua.DelegateImpl
                         Expression.Constant("Lua function reference is invalid.")))));
 
             var writeBacks = new System.Collections.Generic.List<Expression>();
-            var multiReturnParams = new System.Collections.Generic.List<int>();
+            var multiReturnParams = new System.Collections.Generic.List<(int Index, LuaMarshalBinding Binding)>();
+            LuaMarshalBinding returnBinding = returnType == typeof(void) ? LuaMarshalBinding.Default
+                : CSharpToLuaBridgeExpressionBuilder.ResolveBinding(invokeMethod.ReturnParameter, LuaMarshalDirection.LuaToCSharp);
+            int returnSlots = returnType == typeof(void) ? 0 : returnBinding.StackSlots;
+            int nRet = returnSlots;
             int nArgs = 0;
             for (int i = 0; i < parameters.Length; i++)
             {
@@ -274,6 +290,7 @@ namespace ZLua.DelegateImpl
                     luaStateVar,
                     argExprs[i],
                     parameters[i],
+                    inputBindings[i],
                     out ParameterExpression opaqueHandleVar,
                     out Expression writeBack,
                     out bool isMultiReturnOutRef);
@@ -285,7 +302,7 @@ namespace ZLua.DelegateImpl
                 if (push != null)
                 {
                     invokeStatements.Add(push);
-                    nArgs++;
+                    nArgs += inputBindings[i].StackSlots;
                 }
 
                 if (writeBack != null)
@@ -295,11 +312,22 @@ namespace ZLua.DelegateImpl
 
                 if (isMultiReturnOutRef)
                 {
-                    multiReturnParams.Add(i);
+                    LuaMarshalBinding outputBinding = CSharpToLuaBridgeExpressionBuilder.ResolveBinding(
+                        parameters[i], LuaMarshalDirection.LuaToCSharp);
+                    multiReturnParams.Add((i, outputBinding));
+                    nRet += outputBinding.StackSlots;
                 }
             }
 
-            int nRet = (returnType == typeof(void) ? 0 : 1) + multiReturnParams.Count;
+            int requiredStack = nArgs + nRet + 4;
+            invokeStatements.Insert(
+                stackCheckInsertIndex,
+                Expression.IfThen(
+                    Expression.Equal(
+                        Expression.Call(LuaCheckStack, luaStateVar, Expression.Constant(requiredStack)),
+                        Expression.Constant(0)),
+                    Expression.Throw(
+                        Expression.New(LuaScriptExceptionCtor, Expression.Constant("zlua: Lua stack overflow")))));
             invokeStatements.Add(Expression.Assign(
                 pcallResultVar,
                 Expression.Call(
@@ -336,10 +364,10 @@ namespace ZLua.DelegateImpl
                 Expression pop = CSharpToLuaBridgeExpressionBuilder.BuildPopAtIndex(
                     luaStateVar,
                     targetParam,
-                    invokeMethod,
                     returnType,
-                    retStackIdx++,
-                    useReturnMarshalAttr: true);
+                    retStackIdx,
+                    returnBinding);
+                retStackIdx += returnSlots;
                 invokeStatements.Add(Expression.IfThen(
                     Expression.Equal(pcallResultVar, Expression.Constant(0)),
                     Expression.Assign(retVar, pop)));
@@ -347,15 +375,16 @@ namespace ZLua.DelegateImpl
 
             for (int m = 0; m < multiReturnParams.Count; m++)
             {
-                int paramIndex = multiReturnParams[m];
+                var (paramIndex, outputBinding) = multiReturnParams[m];
                 Type elemType = parameters[paramIndex].ParameterType.GetElementType();
                 Expression popOut = CSharpToLuaBridgeExpressionBuilder.BuildPopAtIndex(
                     luaStateVar,
                     targetParam,
-                    invokeMethod,
                     elemType,
-                    retStackIdx++,
-                    useReturnMarshalAttr: false);
+                    retStackIdx,
+                    outputBinding,
+                    isByRefOutput: true);
+                retStackIdx += outputBinding.StackSlots;
                 invokeStatements.Add(Expression.IfThen(
                     Expression.Equal(pcallResultVar, Expression.Constant(0)),
                     Expression.Assign(argExprs[paramIndex], popOut)));
