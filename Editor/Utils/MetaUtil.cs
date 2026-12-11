@@ -328,6 +328,16 @@ public static class MetaUtil
         return t.ElementType == ElementType.TypedByRef;
     }
 
+    public static bool IsDecimal(TypeSig typeSig)
+    {
+        if (typeSig == null)
+        {
+            return false;
+        }
+        TypeSig t = typeSig.RemovePinnedAndModifiers();
+        return t.ElementType == ElementType.ValueType && t.FullName == "System.Decimal";
+    }
+
     public static TypeSig ToSharedTypeSig(ICorLibTypes corTypes, TypeSig typeSig)
     {
         TypeSig t = typeSig.RemovePinnedAndModifiers();

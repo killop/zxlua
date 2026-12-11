@@ -89,7 +89,7 @@ namespace ZLua.CppCodeGen
                             continue;
                         }
                         TypeSig retType = propertyDef.PropertySig.RetType;
-                        if (!MetaUtil.IsStruct(retType))
+                        if (!MetaUtil.IsStruct(retType) || MetaUtil.IsDecimal(retType))
                         {
                             continue;
                         }

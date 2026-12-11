@@ -61,12 +61,17 @@ namespace ZLua.Commands
             // With HybridCLR present ZLua's StripAssembliesTo hook stands down (both
             // packages patch the same native method), so on Unity 2022.3 this
             // directory can come up empty. Mirror HybridCLR's copy of the same artifacts.
-            if (!ZLua.Utils.StrippedAotAssemblyDir.EnsurePopulated(target))
+            if (!ZLua.Utils.StrippedAotAssemblyDir.EnsurePopulated(target, out StrippedAotAssemblySource assemblySource)
+                || (HybridCLRIntegration.Enabled && assemblySource != StrippedAotAssemblySource.HybridCLRMirror))
             {
+                string detail = HybridCLRIntegration.Enabled
+                    ? "HybridCLR is enabled, so ZLua requires a fresh verified mirror from HybridCLR's stripped AOT output (ensure HybridCLR Generate/All ran and no stale dlls are locked)."
+                    : "Run a player build once so Unity produces them, then re-run Generate/All.";
                 throw new BuildFailedException(
-                    $"[ZLua] No stripped AOT assemblies under '{strippedAotAssemblyDir}'. "
-                    + "Run a player build once so Unity produces them, then re-run Generate/All.");
+                    $"[ZLua] Failed to prepare stripped AOT assemblies under '{strippedAotAssemblyDir}'. {detail}");
             }
+
+            UnityEngine.Debug.Log($"[PrebuildCommand] Using stripped AOT assemblies from {assemblySource} ('{strippedAotAssemblyDir}').");
 
             var assemblyNames = Directory.GetFiles(strippedAotAssemblyDir, "*.dll", SearchOption.TopDirectoryOnly)
                 .Select(Path.GetFileNameWithoutExtension)

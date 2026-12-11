@@ -236,6 +236,10 @@ namespace ZLua.CppCodeGen
                 {
                     return $"OpaqueValueMarshal::Push(L, {addressExpr}, {typeExpr});";
                 }
+                if (MetaUtil.IsDecimal(paramType))
+                {
+                    return $"PrimitiveMarshal::PushDecimal(L, {addressExpr});";
+                }
                 if (isStruct)
                 {
                     if (isNullable)
@@ -342,6 +346,10 @@ namespace ZLua.CppCodeGen
                 if (isTypedReference)
                 {
                     return $"OpaqueValueMarshal::PopTypedReference(L, {luaValueIndex}, &{paramName});";
+                }
+                if (MetaUtil.IsDecimal(paramType))
+                {
+                    return $"PrimitiveMarshal::PopDecimal(L, {luaValueIndex}, &{paramName});";
                 }
                 if (isStruct)
                 {

@@ -142,11 +142,11 @@ namespace ZLua.CppCodeGen
             var uniqueStubNames = new HashSet<string>();
             foreach (var binding in sortedBindings)
             {
-                if (!uniqueStubNames.Add(binding.stubName))
+                if (UsesCompositeMarshal(binding) || UsesUnsupportedReturnStub(binding))
                 {
                     continue;
                 }
-                if (UsesCompositeMarshal(binding) || UsesUnsupportedReturnStub(binding))
+                if (!uniqueStubNames.Add(binding.stubName))
                 {
                     continue;
                 }
@@ -219,7 +219,7 @@ namespace ZLua.CppCodeGen
         private static bool UsesUnsupportedReturnStub(MethodBindingInfo binding)
         {
             TypeSig retType = binding.returnMetaInfo?.typeSig?.RemovePinnedAndModifiers();
-            if (retType != null && retType.IsByRef)
+            if (retType != null && (retType.IsByRef || MetaUtil.IsDecimal(retType)))
             {
                 return true;
             }
@@ -227,6 +227,17 @@ namespace ZLua.CppCodeGen
             if (retMarshal != null && retMarshal.marshalType == LuaMarshalType.OpaqueValue)
             {
                 return true;
+            }
+            if (binding.parameters != null)
+            {
+                for (int i = 0; i < binding.parameters.Count; i++)
+                {
+                    TypeSig pType = binding.parameters[i].marshalMetaInfo?.typeSig?.RemovePinnedAndModifiers();
+                    if (pType != null && (pType.IsByRef || MetaUtil.IsDecimal(pType)))
+                    {
+                        return true;
+                    }
+                }
             }
             return false;
         }

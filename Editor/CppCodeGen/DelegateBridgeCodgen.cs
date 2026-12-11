@@ -207,6 +207,8 @@ namespace ZLua.CppCodeGen
             writer.WriteLine("#include <cstring>");
             writer.WriteLine();
             CodegenCommon.AddCommonIncludes(writer);
+            writer.WriteLine("#include \"../bridge/DelegateBridge.h\"");
+            writer.WriteLine("#include \"../utils/MetadataUtil.h\"");
             writer.WriteLine();
             writer.WriteLine("namespace zlua");
             writer.WriteLine("{");
@@ -254,10 +256,11 @@ namespace ZLua.CppCodeGen
             }
             string ns = td.Namespace?.String ?? string.Empty;
             string name = td.Name?.String ?? string.Empty;
+            string asmName = td.Module?.Assembly?.Name?.String ?? string.Empty;
             bool isAllowed =
-                (ns == "UnityEngine" && name == "Vector3") ||
-                (ns == "System.Numerics" && name == "Vector3") ||
-                (ns == "Unity.Mathematics" && name == "float3");
+                (ns == "UnityEngine" && name == "Vector3" && (asmName == "UnityEngine.CoreModule" || asmName == "UnityEngine")) ||
+                (ns == "System.Numerics" && name == "Vector3" && (asmName == "System.Numerics.Vectors" || asmName == "System.Numerics" || asmName == "mscorlib" || asmName == "System.Private.CoreLib" || asmName == "netstandard")) ||
+                (ns == "Unity.Mathematics" && name == "float3" && asmName == "Unity.Mathematics");
             if (!isAllowed)
                 return false;
             int floatCount = 0;
@@ -470,6 +473,8 @@ namespace ZLua.CppCodeGen
                 {
                     writer.WriteLine("struct _Pop2Guard { lua_State* L; ~_Pop2Guard() { lua_pop(L, 2); } } _p2{ L };");
                     writer.WriteLine($"{returnTypeName} _retval{{}};");
+                    writer.WriteLine("if (ZLUA_UNLIKELY((luaMethod->flags & 1u) != 0 && lua_isnil(L, -1)))");
+                    writer.WriteLine("    return _retval;");
                     if (fastRetTag == 6)
                         writer.WriteLine("luaMethod->methodMarshalCtx->retMeta->lua2csWriter(L, -1, &_retval, false, luaMethod->methodMarshalCtx->retMeta);");
                     else
@@ -495,17 +500,32 @@ namespace ZLua.CppCodeGen
             writer.WriteLine("const MethodMarshalCtx* ctx = luaMethod->methodMarshalCtx;");
             writer.WriteLine($"LuaStackGuard guard(L);");
             int paramCount = binding.invokeMethod.ParamInfos.Count;
+            writer.WriteLine($"int _totalPushSlots = {paramCount};");
+            writer.WriteLine("if (ZLUA_UNLIKELY(!ctx->allDefaultMarshal))");
+            writer.WriteLine("{");
+            writer.IncreaseIndent();
+            writer.WriteLine("_totalPushSlots = 0;");
+            writer.WriteLine("for (uint8_t _pi = 0; _pi < ctx->method->parameters_count; ++_pi)");
+            writer.WriteLine("{");
+            writer.IncreaseIndent();
+            writer.WriteLine("const MarshalMetaInfo* _pm = ctx->paramsMeta[_pi];");
+            writer.WriteLine("_totalPushSlots += (_pm != nullptr && _pm->stackSlots > 1) ? _pm->stackSlots : 1;");
+            writer.DecreaseIndent();
+            writer.WriteLine("}");
+            writer.DecreaseIndent();
+            writer.WriteLine("}");
             writer.WriteLine("#if defined(ZLUA_FASTMT_V3)");
-            writer.WriteLine($"const int errfunc = zlua_fast_prepare_call(L, LuaEnv::g_errorHandlerRef, luaMethod->funcRef, {paramCount});");
+            writer.WriteLine("const int errfunc = zlua_fast_prepare_call(L, LuaEnv::g_errorHandlerRef, luaMethod->funcRef, _totalPushSlots + 4);");
             writer.WriteLine("if (ZLUA_UNLIKELY(errfunc <= 0)) LuaException::Throw(\"zlua: Lua stack overflow\");");
             writer.WriteLine("#else");
-            writer.WriteLine($"if (ZLUA_UNLIKELY(!lua_checkstack(L, {paramCount + 4}))) LuaException::Throw(\"zlua: Lua stack overflow\");");
+            writer.WriteLine("if (ZLUA_UNLIKELY(!lua_checkstack(L, _totalPushSlots + 6))) LuaException::Throw(\"zlua: Lua stack overflow\");");
             writer.WriteLine("const int errfunc = guard.GetTop() + 1;");
             writer.WriteLine("lua_rawgeti(L, LUA_REGISTRYINDEX, LuaEnv::g_errorHandlerRef);");
             writer.WriteLine("lua_rawgeti(L, LUA_REGISTRYINDEX, luaMethod->funcRef);");
             writer.WriteLine("#endif");
             writer.WriteLine("const int _funcTop = lua_gettop(L);");
 
+            bool hasByRefParam = binding.invokeMethod.ParamInfos.Any(p => p.type.IsByRef);
             bool usedCtx = false;
             foreach (var param in binding.invokeMethod.ParamInfos)
             {
@@ -513,9 +533,24 @@ namespace ZLua.CppCodeGen
                 string metaExpr = $"ctx->paramsMeta[{param.indexExcludedThis}]";
                 if (param.type.IsByRef)
                 {
-                    // All C#->Lua delegate byref params (ref/in/out) pass caller pointer slot via OpaqueValue handle.
                     usedCtx = true;
-                    writer.WriteLine($"OpaqueValueMarshal::Push(L, &{param.name}, {metaExpr}->type);");
+                    writer.WriteLine("{");
+                    writer.IncreaseIndent();
+                    writer.WriteLine($"const MarshalMetaInfo* _pm = {metaExpr};");
+                    writer.WriteLine("if (_pm->marshalType == LuaMarshalType::OpaqueValue)");
+                    writer.WriteLine("{");
+                    writer.IncreaseIndent();
+                    writer.WriteLine($"OpaqueValueMarshal::Push(L, &{param.name}, _pm->type);");
+                    writer.DecreaseIndent();
+                    writer.WriteLine("}");
+                    writer.WriteLine($"else if (!MetadataUtil::IsOutParameter(ctx->method, {param.indexExcludedThis}))");
+                    writer.WriteLine("{");
+                    writer.IncreaseIndent();
+                    writer.WriteLine($"_pm->cs2luaWriter(L, {param.name}, _pm);");
+                    writer.DecreaseIndent();
+                    writer.WriteLine("}");
+                    writer.DecreaseIndent();
+                    writer.WriteLine("}");
                 }
                 else if (!binding.hasSharedNonDefaultMarshal && CodegenCommon.CanEmitDirectDefaultPrimitiveMarshal(param.type, marshalAs))
                 {
@@ -542,7 +577,61 @@ namespace ZLua.CppCodeGen
             }
 
             writer.WriteLine("const int _nargs = lua_gettop(L) - _funcTop;");
-            if (!isVoidReturn)
+            if (hasByRefParam)
+            {
+                if (isVoidReturn)
+                {
+                    writer.WriteLine("const int _retSlots = 0;");
+                }
+                else
+                {
+                    writer.WriteLine("const int _retSlots = (ctx->retMeta != nullptr && ctx->retMeta->stackSlots > 0) ? ctx->retMeta->stackSlots : 1;");
+                }
+                writer.WriteLine("int _totalRets = _retSlots;");
+                writer.WriteLine("for (uint8_t _pi = 0; _pi < ctx->method->parameters_count; ++_pi)");
+                writer.WriteLine("{");
+                writer.IncreaseIndent();
+                writer.WriteLine("const MarshalMetaInfo* _pm = ctx->paramsMeta[_pi];");
+                writer.WriteLine("if (_pm->type->byref && _pm->marshalType != LuaMarshalType::OpaqueValue && MetadataUtil::IsByRefOutputParameter(ctx->method, _pi))");
+                writer.WriteLine("    _totalRets += OutPushSlotCount(_pm);");
+                writer.DecreaseIndent();
+                writer.WriteLine("}");
+                writer.WriteLine("if (ZLUA_UNLIKELY(_totalRets > 1 && !lua_checkstack(L, _totalRets + 2))) LuaException::Throw(\"zlua: Lua stack overflow\");");
+                writer.WriteLine("LuaUtil::PCall(L, _nargs, _totalRets, errfunc);");
+                writer.WriteLine("int _retCursor = lua_gettop(L) - _totalRets + 1;");
+                if (!isVoidReturn)
+                {
+                    writer.WriteLine($"{returnTypeName} _retval{{}};");
+                    writer.WriteLine("DelegateBridge::PopDelegateReturn(L, _retCursor, &_retval, ctx->retMeta, (luaMethod->flags & 1u) != 0);");
+                    writer.WriteLine("_retCursor += _retSlots;");
+                }
+                foreach (var param in binding.invokeMethod.ParamInfos)
+                {
+                    if (!param.type.IsByRef)
+                    {
+                        continue;
+                    }
+                    string metaExpr = $"ctx->paramsMeta[{param.indexExcludedThis}]";
+                    writer.WriteLine("{");
+                    writer.IncreaseIndent();
+                    writer.WriteLine($"const MarshalMetaInfo* _pm = {metaExpr};");
+                    writer.WriteLine($"if (_pm->marshalType != LuaMarshalType::OpaqueValue && MetadataUtil::IsByRefOutputParameter(ctx->method, {param.indexExcludedThis}))");
+                    writer.WriteLine("{");
+                    writer.IncreaseIndent();
+                    writer.WriteLine($"DelegateBridge::PopDelegateByRefOut(L, _retCursor, {param.name}, _pm);");
+                    writer.WriteLine("_retCursor += OutPushSlotCount(_pm);");
+                    writer.DecreaseIndent();
+                    writer.WriteLine("}");
+                    writer.DecreaseIndent();
+                    writer.WriteLine("}");
+                }
+                writer.WriteLine("(void)_retCursor;");
+                if (!isVoidReturn)
+                {
+                    writer.WriteLine("return _retval;");
+                }
+            }
+            else if (!isVoidReturn)
             {
                 LuaMarshalAsInfo retMarshalAs =
                     MarshalMetaUtil.GetLuaMarshalAsInfo(binding.invokeMethod.ReturnInfo.type, binding.invokeMethod.ReturnInfo.paramDef, ignoreMarshalAsFromParam: false);
@@ -556,6 +645,7 @@ namespace ZLua.CppCodeGen
                     writer.WriteLine("LuaUtil::PCall(L, _nargs, 1, errfunc);");
                     string retvalName = "_retval";
                     writer.WriteLine($"{returnTypeName} {retvalName}{{}};");
+                    writer.WriteLine($"if (ZLUA_UNLIKELY((luaMethod->flags & 1u) != 0 && lua_isnil(L, -1))) return {retvalName};");
                     writer.WriteLine(
                         CodegenCommon.GeneratePopStatement(invokeDef, "-1", "ctx->retMeta", retvalName, returnType, retMarshalAs));
                     writer.WriteLine($"return {retvalName};");
@@ -565,8 +655,10 @@ namespace ZLua.CppCodeGen
                     writer.WriteLine("{");
                     writer.IncreaseIndent();
                     writer.WriteLine("const int _nrets = (ctx->retMeta != nullptr && ctx->retMeta->stackSlots > 0) ? ctx->retMeta->stackSlots : 1;");
+                    writer.WriteLine("if (ZLUA_UNLIKELY(_nrets > 1 && !lua_checkstack(L, _nrets + 2))) LuaException::Throw(\"zlua: Lua stack overflow\");");
                     writer.WriteLine("LuaUtil::PCall(L, _nargs, _nrets, errfunc);");
                     writer.WriteLine($"{returnTypeName} {retvalName}{{}};");
+                    writer.WriteLine($"if (ZLUA_UNLIKELY((luaMethod->flags & 1u) != 0 && _nrets == 1 && lua_isnil(L, -1))) return {retvalName};");
                     writer.WriteLine($"ctx->retMeta->lua2csWriter(L, -_nrets, &{retvalName}, false, ctx->retMeta);");
                     writer.WriteLine($"return {retvalName};");
                     writer.DecreaseIndent();
@@ -576,9 +668,11 @@ namespace ZLua.CppCodeGen
                 {
                     usedCtx = true;
                     writer.WriteLine("const int _nrets = (ctx->retMeta != nullptr && ctx->retMeta->stackSlots > 0) ? ctx->retMeta->stackSlots : 1;");
+                    writer.WriteLine("if (ZLUA_UNLIKELY(_nrets > 1 && !lua_checkstack(L, _nrets + 2))) LuaException::Throw(\"zlua: Lua stack overflow\");");
                     writer.WriteLine("LuaUtil::PCall(L, _nargs, _nrets, errfunc);");
                     string retvalName = "_retval";
                     writer.WriteLine($"{returnTypeName} {retvalName}{{}};");
+                    writer.WriteLine($"if (ZLUA_UNLIKELY((luaMethod->flags & 1u) != 0 && _nrets == 1 && lua_isnil(L, -1))) return {retvalName};");
                     writer.WriteLine($"ctx->retMeta->lua2csWriter(L, -_nrets, &{retvalName}, false, ctx->retMeta);");
                     writer.WriteLine($"return {retvalName};");
                 }
