@@ -2,7 +2,7 @@
 
 ZXLua is an enhanced fork of [ZLua](https://github.com/focus-creative-games/zlua) with a full **xLua compatibility layer** (Editor Mono + Player Il2Cpp) and a built-in standalone C++ VM (**`ZLuaVM`**) featuring bytecode inline caches (IC), 16-byte non-GC inline `Vec2`/`Vec3` values, and an embedded W^X Native JIT.
 
-- **Benchmark (Latest IL2CPP Release)**: [BENCHMARK.md](BENCHMARK.md) (Unity 2022.3.60f1 IL2CPP Release vs full GenWrap xLua: **23/23 wins, 0.0 B GC across all cases** — **7.96×** Pure AOT / **61.55×** Native JIT)
+- **Benchmark (Latest IL2CPP Release)**: [BENCHMARK.md](BENCHMARK.md) (Unity 2022.3.62f2 IL2CPP Release, 4-way 40-case benchmark vs full GenWrap xLua / Upstream ZLua v1.2.0: **40/40 cases at 0.0 B GC** — **5.02× / 2.50×** Pure AOT, **19.78× / 11.27×** Native JIT; 1000-entity `Vector3` update **55.8× AOT / 729× JIT**)
 - **xLua Migration Guide**: [XLUA_COMPAT.md](XLUA_COMPAT.md)
 - **Changelog**: [CHANGELOG.md](CHANGELOG.md)
 - **Code Review Report**: [CODE_REVIEW.md](CODE_REVIEW.md)
@@ -18,14 +18,14 @@ Compared with xLua / toLua / SLua, ZLua's core strengths are:
 |--|--|
 | **Easier to use** | More modern design; extremely simple; **zero configuration** (no per-type C# Wrap whitelist) |
 | **More complete** | Standard and complete C#↔Lua interop, covering nearly all commonly used C# features |
-| **More efficient** | Unity 2022.3.60f1 IL2CPP Release vs full GenWrap xLua (**23/23 wins, 0.0 B GC across all cases**): `ZLuaVM` Pure AOT (iOS/WebGL/Consoles) **7.96×** overall (**8.23×** Lua→C#, **7.08×** C#→Lua); Embedded Native JIT (PC/macOS/Android) **61.55×** overall (**96.99×** Lua→C#, **11.97×** C#→Lua) — see [BENCHMARK.md](BENCHMARK.md) |
+| **More efficient** | Unity 2022.3.62f2 IL2CPP Release 4-way 40-case benchmark (**40/40 cases at 0.0 B GC**): vs full GenWrap xLua, `ZLuaVM` Pure AOT (iOS/WebGL/Consoles) **5.02×** overall (**5.81×** Lua→C#, **8.21×** C#→Lua compat), Embedded Native JIT (PC/macOS/Android) **19.78×** overall (**31.31×** Lua→C#, **9.56×** C#→Lua compat); vs Upstream ZLua v1.2.0 **2.50×** Pure AOT / **11.27×** Native JIT — see [BENCHMARK.md](BENCHMARK.md) |
 | **Less GC** | Reference types and structs (including structs with reference fields) are **0 GC** by default; plus OpaqueValue and other strategies |
 | **Tiny bridging** | Efficient **C++** stubs with same-signature merging; generated bridge size is about an order of magnitude smaller than xLua-style wrappers translated to C++; supports **0 bridge functions**, and even without generating any bridges, interop is still faster than other solutions' wrapper paths in most cases |
 | **Wider version support** | Lua **5.1–5.5** and **LuaJIT 2.x**; Unity LTS **2022.3 / 6000.0 / 6000.3**; **Tuanjie Engine** (all releases) |
 | **Seamless HybridCLR compatibility** | Natively compatible with HybridCLR v9.0.0+; seamless interop with hot-update code |
 | **More active maintenance** | Full-time professional team; faster bug response and feature iteration |
 
-For complete 23-case IL2CPP Release benchmark results, platform matrix, and methodology, see **[BENCHMARK.md](BENCHMARK.md)**.
+For complete 40-case 4-way IL2CPP Release benchmark results, platform matrix, and methodology, see **[BENCHMARK.md](BENCHMARK.md)**.
 
 ---
 
@@ -33,7 +33,7 @@ For complete 23-case IL2CPP Release benchmark results, platform matrix, and meth
 
 - Extremely easy to use: **zero configuration**, works out of the box. C# and Lua can call each other freely by default—no tedious wrapper lists or complex export setup
 - Unified, complete C#↔Lua interop: access nearly all C# features from Lua with a native, C#-like feel
-- Highly optimized for Il2Cpp and Lua: **23/23** wins with **0.0 B GC** vs full GenWrap xLua (**7.96×** Pure AOT / **61.55×** Native JIT; see [BENCHMARK.md](BENCHMARK.md))
+- Highly optimized for Il2Cpp and Lua: 40-case 4-way IL2CPP Release benchmark with **0.0 B GC across all 40 cases** (**5.02×** Pure AOT / **19.78×** Native JIT vs full GenWrap xLua; **2.50×** / **11.27×** vs Upstream ZLua; see [BENCHMARK.md](BENCHMARK.md))
 - Less GC and stronger, more consistent marshaling: **0 GC** for arbitrary objects, including structs with reference fields that other Lua solutions often cannot pass that way
 - Tiny bridge functions: merge same-signature bridges and emit C++ directly; even a full generate is about an order of magnitude smaller than other solutions' wrappers translated to C++. Supports **0** bridge functions—and even then, interop is still faster than other solutions' wrapper paths in most cases
 - Built-in **EmmyLua** debugging support

@@ -2,7 +2,31 @@
 
 本仓库（**ZXLua**）基于上游 [ZLua v1.2.0](https://github.com/focus-creative-games/zlua) 二次开发，核心变更包含两部分：
 1. **Editor (Mono) + Player (Il2Cpp) 双端完整的 xLua 兼容层**：让现有 xLua 项目的 C# 与 Lua 代码近乎零改动迁移到 ZLua。
-2. **独立 C++ 虚拟机 `ZLuaVM` 与全链路极限性能优化（Step 1–4）**：内置零依赖独立 C++ 虚拟机 `ZLua~/zlua-vm/`（100% Lua 5.3 + 标准 `lua.h` C API 兼容，支持无缝回退标准 Lua 5.1–5.5 / LuaJIT），贯穿零开销 C++ EH、字节码内联缓存（IC）、16 字节非 GC 内联 `Vec2`/`Vec3` `TValue`、以及嵌入式 W^X Native JIT（Windows x86-64 + macOS Apple Silicon / Intel / Universal + Linux x86-64 / ARM64 + Android ARM64；iOS/WebGL/主机编译期硬关零符号）。在真实 Unity 2022.3.60f1 IL2CPP Release 环境下相对满配 GenWrap xLua 实现 **23/23 全胜、全项 0.0 B GC**：纯 AOT 增强解释器（iOS/WebGL/主机最终性能）综合 **7.96×**，嵌入式 Native JIT（PC/Android）综合 **61.55×**。
+2. **独立 C++ 虚拟机 `ZLuaVM` 与全链路极限性能优化（Step 1–4 + IL2CPP 40 项专项调优）**：内置零依赖独立 C++ 虚拟机 `ZLua~/zlua-vm/`（100% Lua 5.3 + 标准 `lua.h` C API 兼容，支持无缝回退标准 Lua 5.1–5.5 / LuaJIT），贯穿零开销 C++ EH、字节码内联缓存（IC）、16 字节非 GC 内联 `Vec2`/`Vec3` `TValue`、以及嵌入式 W^X Native JIT（Windows x86-64 + macOS Apple Silicon / Intel / Universal + Linux x86-64 / ARM64 + Android ARM64；iOS/WebGL/主机编译期硬关零符号）。在真实 Unity 2022.3.62f2 IL2CPP Release 四端 40 项基准下实现 **40/40 全项 0.0 B GC**：相对满配 GenWrap xLua 纯 AOT 综合 **5.02×** / Native JIT 综合 **19.78×**；相对原版 ZLua v1.2.0 纯 AOT **2.50×** / Native JIT **11.27×**。
+
+---
+
+## [Unreleased] - 2026-12-11
+
+### IL2CPP 40 项四端基准专项性能优化（全部 40/40 项 0.0 B GC）
+- **`[CSharpCallLua]` AOT 接口代理零 GC 委托缓存（#35：`786.9 ns / 16.4 B → 45.6 ns / 0.0 B`，自提 17.4×，快于 xLua 2.2×）**：
+  - `zlua_fastmt.{h,cpp}`、`lvm.cpp`、`lapi.cpp` 暴露 `zlua_table_get_mutation_version`（基于 `Table::zlua_shape_ver`，补全数组直写与 `lua_setmetatable` 失效追踪）。
+  - `XLuaCompatInternalCalls.cpp`、`MetadataUtil.cpp`、`XLuaTable.cs`、`LuaIl2CppAppDomain.cs`、`XLuaInterfaceProxyRegistry.cs` 与 `XLuaInterfaceProxyCodegen.cs` 为常规接口方法生成强类型缓存委托字段（`Func<LuaTable,...>` / `Action<LuaTable,...>`），热路径跳过 `object[]` 装箱与重复查表。
+- **GC 安全的 C#→Lua 字符串推送缓存与 `ZLUA_IC_OBJ_FIELD_STRING`（#05：`54.3 → 9.4 ns`；#31：`44.4 → 28.2 ns`）**：
+  - `lstate.{h,cpp}`、`lstring.cpp`、`zlua_fastmt.{h,cpp}`、`StringMarshal.cpp` 新增 64 槽 `Il2CppString* -> TString*` 直映缓存（C# 侧由 Boehm `AllocateFixed` 根固定、Lua 侧随 `luaS_clearcache` 弱清除）。
+  - `MetaBinding.h`、`FastMetatable.cpp`、`zlua_ic.h`、`lvm.cpp` 新增 `FastDirectKind::RefObjFieldString` 与 `ZLUA_IC_OBJ_FIELD_STRING`（覆盖字段与 Roslyn 自动属性直读）。
+- **`out` 参数绑定期位掩码预计算与纯 `out` 快路径（#22：`64.5 → 52.1 ns`）**：
+  - `MarshalDefs.h`、`MetaBinding.cpp`、`MethodBridge.cpp` 预计算 `outParamMask`/`byRefOutParamMask`/`outPushTotalSlots`/`hasRefParam`，纯 `out` 路径跳过每调用 3 次 IL2CPP 自定义特性扫描与 `refSlots`/`isOpaqueRef` 栈清零。
+- **`List<Vector3>` / `Vector3[]` 内联向量 IC 与 Native JIT 双架构直通（#39：`233.4 μs → 17.9 μs` AOT / `1.37 μs` JIT，达 xLua 729× / ZLua 205.7×）**：
+  - `zlua_ic.h`、`lvm.cpp`、`FastMetatable.cpp` 新增 `ZLUA_IC_LIST_ZVEC3/2` 与 `ZLUA_IC_SZARRAY_ZVEC3/2`。
+  - `zlua_jit_ir.h`、`zlua_jit.cpp`、`zlua_jit_x64.cpp`、`zlua_jit_arm64.cpp` 新增 `JOP_SZARRAY_GET/SET_ZVEC3` 与 `JOP_LIST_GET/SET_ZVEC3`（x86-64 Win64/SysV 与 ARM64 全支持）。
+- **纯 Lua `OP_IDIV` / `OP_MOD` 整数算术 Native JIT 支持（#36：`8.9 → 0.5 ns`，达 xLua 17.2× / ZLua 19.2×）**：
+  - `zlua_jit_ir.h`、`zlua_jit.cpp`、`zlua_jit_x64.cpp`、`zlua_jit_arm64.cpp` 新增 `JOP_IDIV_I64`/`JOP_MOD_I64`，正 2 的幂常量直出 1 周期 `SAR/ASR` 与 `AND`，通用除数完整实现 Lua 5.3 向下取整并对 `b == 0` / `INT64_MIN // -1` 安全 Deopt。
+- **文档同步更新**：[BENCHMARK.md](BENCHMARK.md)、[README.md](README.md)、[README_EN.md](README_EN.md) 全量更新为 Unity `2022.3.62f2` IL2CPP Release 四端（xLua GenWrap / 原版 ZLua v1.2.0 / ZXLua Pure AOT / ZXLua Native JIT）40 项实测数据。
+
+### 官方腾讯 xLua 273 项测试集双端适配与第三/四轮全量代码审核修复（26 / 26 清零）
+- **双端 `[CSharpCallLua]` 接口代理与官方 UT 兼容**：新增 IL2CPP AOT 接口代理生成与注册表（`XLuaInterfaceProxyCodegen.cs` / `XLuaInterfaceProxyRegistry.cs`）与 Mono 侧 `LuaTableInterfaceProxy.cs`，并补齐重载决议、装箱值类型、`out`/`ref`、运算符、泛型/数组/枚举兼容；官方腾讯 xLua 273 项 UT 在实机 IL2CPP Release 通过 **`253 / 273` + `IL2CPP_EXTRA_SANITY_PASSED`**，Mono Lua 5.3 通过 **`249 / 273`**。
+- **第三/四轮代码审核 26 / 26 项全部修复并更新 [`CODE_REVIEW.md`](CODE_REVIEW.md)**：修复 `out` 参数误按 `void**` 解引用、递归 JIT `consecDeopts >= 16` 延迟释放防 UAF、`T[]` 元表先写 `__len` 再统一单次密封、`SZARRAY`/`OBJ_FIELD`/`CALL_INST_OBJ_R4` 运行期 `klass` 守卫、`CodePool` 块级复用防热更新耗尽、以及 22 份 PUC-Rio Lua 5.1–5.5 补丁 V3 安全同步等全部问题。
 
 ---
 
