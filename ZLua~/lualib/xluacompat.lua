@@ -46,6 +46,15 @@ local function register_ns_table(tbl)
     return tbl
 end
 
+-- The adaptor may chain a namespace's metatable. Keep identity independent of that metatable.
+function __zlua_xlua_is_ns_table(t)
+    return cs_ns_tables[t] == true
+end
+
+function __zlua_xlua_is_ns_placeholder(t)
+    return cs_ns_tables[t] and rawget(t, '.fqn') ~= nil
+end
+
 local function clear_ns_placeholders()
     for tbl in pairs(cs_ns_tables) do
         for k, v in pairs(tbl) do
@@ -97,13 +106,42 @@ function __zlua_xlua_make_ns_table(fqn)
     return obj
 end
 
-function __zlua_xlua_clear_ns_cache()
-    clear_ns_placeholders()
-end
-
 CS = CS or {}
+local cs_root = CS
 register_ns_table(CS)
 setmetatable(CS, cs_ns_mt)
+
+local function invalidate_ns_path(root, alias_path)
+    if type(root) ~= 'table' or type(alias_path) ~= 'string' or alias_path == '' then
+        return
+    end
+    local cur = root
+    local last_sep = 0
+    while type(cur) == 'table' do
+        local dot = string.find(alias_path, '.', last_sep + 1, true)
+        if dot == nil then
+            local leaf = string.sub(alias_path, last_sep + 1)
+            if leaf ~= '' then
+                rawset(cur, leaf, nil)
+            end
+            break
+        end
+        local seg = string.sub(alias_path, last_sep + 1, dot - 1)
+        cur = rawget(cur, seg)
+        last_sep = dot
+    end
+end
+
+function __zlua_xlua_clear_ns_cache(alias_path)
+    -- Invalidate resolved leaf entries BEFORE clearing intermediate placeholders so cached Lua namespace locals refresh too.
+    if type(alias_path) == 'string' and alias_path ~= '' then
+        invalidate_ns_path(cs_root, alias_path)
+        if CS ~= cs_root and type(CS) == 'table' then
+            invalidate_ns_path(CS, alias_path)
+        end
+    end
+    clear_ns_placeholders()
+end
 
 if package and package.preload then
     package.preload['CS'] = function()
@@ -205,6 +243,12 @@ if not setfenv or not getfenv then
         return info and info.func
     end
 
+    local fenv_fallback = setmetatable({}, { __mode = 'k' })
+    if debug and debug.getregistry then
+        -- LuaFunction.SetEnv on both backends records closures without _ENV here too.
+        debug.getregistry()['zlua.xlua.fenv'] = fenv_fallback
+    end
+
     function setfenv(fn, env)
         if type(env) ~= 'table' then
             error("bad argument #2 to 'setfenv' (table expected)", 2)
@@ -219,17 +263,24 @@ if not setfenv or not getfenv then
             error("bad argument #1 to 'setfenv' (function or valid stack level expected)", 2)
         end
         local i = 1
+        local found_env = false
         while true do
             local name = debug.getupvalue(fn, i)
             if name == '_ENV' then
                 debug.upvaluejoin(fn, i, (function()
                     return env
                 end), 1)
+                found_env = true
                 break
             elseif not name then
                 break
             end
             i = i + 1
+        end
+        if found_env then
+            fenv_fallback[fn] = nil
+        else
+            fenv_fallback[fn] = env
         end
         return fn
     end
@@ -256,6 +307,10 @@ if not setfenv or not getfenv then
                 break
             end
             i = i + 1
+        end
+        local saved = fenv_fallback[fn]
+        if saved ~= nil then
+            return saved
         end
         return _G
     end
@@ -353,10 +408,25 @@ function __zlua_xlua_enumerable_pairs(obj)
         return false
     end
 
+    local function get_runtime_type(v)
+        local ok, t = pcall(function() return v:GetType() end)
+        if ok and t ~= nil then
+            return t
+        end
+        local ok2, asObj = pcall(zlua.cast, v, typeof(CS.System.Object))
+        if ok2 and asObj ~= nil then
+            local ok3, t2 = pcall(function() return asObj:GetType() end)
+            if ok3 and t2 ~= nil then
+                return t2
+            end
+        end
+        return nil
+    end
+
     local is_dictionary = false
     do
-        local okObjT, objType = pcall(function() return obj:GetType() end)
-        if okObjT and objType ~= nil then
+        local objType = get_runtime_type(obj)
+        if objType ~= nil then
             if is_dict_type(objType) then
                 is_dictionary = true
             else
@@ -382,8 +452,8 @@ function __zlua_xlua_enumerable_pairs(obj)
     -- distinguish KeyValuePair/DictionaryEntry, boxed primitives/enums, and regular objects.
     local type_kind = {}
     local function classify_userdata(u)
-        local ok, t = pcall(function() return u:GetType() end)
-        if not ok or t == nil then
+        local t = get_runtime_type(u)
+        if t == nil then
             return 'obj', nil
         end
         local cached = type_kind[t]
@@ -400,11 +470,117 @@ function __zlua_xlua_enumerable_pairs(obj)
         return kind, t
     end
 
+    -- A reference view keeps the original userdata intact. By-value enumerators
+    -- need boxing once so MoveNext, Current and Dispose share the same state.
+    local function interface_view(value, iface)
+        local ok, view = pcall(zlua.cast, value, iface)
+        if ok and view ~= nil then
+            return view
+        end
+        ok, view = pcall(xlua.cast, value, iface)
+        if ok then
+            return view
+        end
+    end
+
     local idx = -1
-    local function lua_iter(cs_iter)
-        if cs_iter:MoveNext() then
+    local enum_obj
+    local okGetEnum, getEnumFn = pcall(function()
+        if type(obj) == 'userdata' then
+            return obj['GetEnumerator()']
+        end
+        return obj.GetEnumerator
+    end)
+    if okGetEnum and type(getEnumFn) == 'function' then
+        enum_obj = getEnumFn(obj)
+    else
+        local view = interface_view(obj, typeof(CS.System.Collections.IEnumerable))
+        enum_obj = view:GetEnumerator()
+    end
+    local iterator = enum_obj
+    local using_interface = false
+    local move_next
+    local move_target
+    local function use_enumerator_interface()
+        local view = move_target or interface_view(iterator, typeof(CS.System.Collections.IEnumerator))
+        if view ~= nil then
+            iterator = view
+            move_target = nil
+            using_interface = true
+            return true
+        end
+    end
+    if type(iterator) == 'userdata' then
+        local ok, method = pcall(function() return iterator['MoveNext()'] end)
+        if ok and type(method) == 'function' then
+            move_next = method
+        else
+            local okVal, isVal = pcall(function()
+                local t = get_runtime_type(iterator)
+                return t ~= nil and t.IsValueType
+            end)
+            if okVal and isVal then
+                -- Value-type enumerators must share one boxed IEnumerator instance across MoveNext/Current/Dispose.
+                use_enumerator_interface()
+            else
+                -- Reference-type enumerators share object identity across views: advance via IEnumerator while preserving typed Current.
+                local view = interface_view(iterator, typeof(CS.System.Collections.IEnumerator))
+                if view ~= nil then
+                    move_target = view
+                end
+            end
+        end
+    end
+    local disposed = false
+    local function dispose_enum()
+        if disposed then
+            return
+        end
+        disposed = true
+        pcall(function()
+            if type(iterator) == 'userdata' then
+                local disp = interface_view(iterator, typeof(CS.System.IDisposable))
+                if disp ~= nil then
+                    disp:Dispose()
+                    return
+                end
+                local direct = enum_obj['Dispose()']
+                if type(direct) == 'function' then direct(enum_obj) end
+            elseif enum_obj ~= nil and type(enum_obj.Dispose) == 'function' then
+                enum_obj:Dispose()
+            end
+        end)
+    end
+
+    local function advance()
+        if move_next ~= nil then return move_next(iterator) end
+        if move_target ~= nil then return move_target:MoveNext() end
+        return iterator:MoveNext()
+    end
+    local function read_current()
+        return iterator.Current
+    end
+    local function lua_iter()
+        local okMove, hasNext = pcall(advance)
+        if not okMove then
+            dispose_enum()
+            error(hasNext, 0)
+        end
+        if hasNext then
             idx = idx + 1
-            local current = cs_iter.Current
+            local okCur, current = pcall(read_current)
+            -- A concrete enumerator can implement only Current explicitly. Promote
+            -- the already-advanced cursor once, keeping public typed getters intact.
+            if not okCur and not using_interface and type(iterator) == 'userdata'
+                and type(current) == 'string' and current:match('zlua: member not found: [^\n]+%.Current$')
+                and use_enumerator_interface() then
+                move_next = nil
+                okCur, current = pcall(read_current)
+            end
+            if not okCur then
+                dispose_enum()
+                error(current, 0)
+            end
             if type(current) == 'userdata' then
                 local kind, rt = classify_userdata(current)
                 if kind == 'kvp' then
@@ -429,12 +605,42 @@ function __zlua_xlua_enumerable_pairs(obj)
                     if okU then
                         current = unboxed
                     end
+                elseif using_interface and rt ~= nil then
+                    local casted = interface_view(current, rt)
+                    if casted ~= nil then
+                        current = casted
+                    end
                 end
             end
             return idx, current
         end
+        dispose_enum()
     end
-    return lua_iter, obj:GetEnumerator(), nil
+    local closer = setmetatable({}, {
+        __close = function()
+            dispose_enum()
+        end,
+    })
+    return lua_iter, iterator, nil, closer
+end
+
+-- Lua 5.4 generic for accepts a closing value, but its built-in pairs requests only
+-- three results from __pairs. Preserve native pairs semantics for every other iterator.
+if _VERSION == 'Lua 5.4' then
+    local native_pairs = pairs
+    local enumerable_pairs = __zlua_xlua_enumerable_pairs
+    local real_metatable = debug and debug.getmetatable or getmetatable
+    function pairs(...)
+        local obj = ...
+        local kind = type(obj)
+        if kind == 'userdata' or kind == 'table' then
+            local mt = real_metatable(obj)
+            if type(mt) == 'table' and rawget(mt, '__pairs') == enumerable_pairs then
+                return enumerable_pairs(obj)
+            end
+        end
+        return native_pairs(...)
+    end
 end
 
 -- 8. Built-in xlua.util module (preloaded so require 'xlua.util' works out of the box)
@@ -487,15 +693,27 @@ if package and package.preload then
         local generator_mt = {
             __index = {
                 MoveNext = function(self)
-                    self.Current = self.co()
-                    if self.Current == move_end then
+                    if self._finished then
                         self.Current = nil
                         return false
-                    else
-                        return true
                     end
+                    local ok, val = pcall(self.co)
+                    if not ok then
+                        self._finished = true
+                        self.Current = nil
+                        error(val, 0)
+                    end
+                    if val == move_end then
+                        self._finished = true
+                        self.Current = nil
+                        return false
+                    end
+                    self.Current = val
+                    return true
                 end,
                 Reset = function(self)
+                    self._finished = false
+                    self.Current = nil
                     self.co = coroutine.wrap(self.w_func)
                 end,
             },
@@ -609,7 +827,8 @@ if package and package.preload then
         end
 
         local function state(csobj, st)
-            local csobj_mt = getmetatable(csobj)
+            local raw_getmt = (debug and debug.getmetatable) or getmetatable
+            local csobj_mt = raw_getmt(csobj)
             if csobj_mt == nil then
                 error('xlua.util.state: target object has no metatable', 2)
             end
@@ -698,7 +917,7 @@ if package and package.preload then
                 end
             end
             debug.setmetatable(csobj, st)
-            if getmetatable(csobj) ~= st then
+            if raw_getmt(csobj) ~= st then
                 error('xlua.util.state: cannot attach per-instance state to an inline value-type struct', 2)
             end
             return st
