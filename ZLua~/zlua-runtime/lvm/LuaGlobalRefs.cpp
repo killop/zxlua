@@ -32,8 +32,29 @@
 
 namespace zlua
 {
+struct ModuleFunctionKey
+{
+    std::string moduleName;
+    std::string methodName;
+
+    bool operator==(const ModuleFunctionKey& other) const
+    {
+        return moduleName == other.moduleName && methodName == other.methodName;
+    }
+};
+
+struct ModuleFunctionKeyHash
+{
+    size_t operator()(const ModuleFunctionKey& key) const
+    {
+        const size_t h1 = std::hash<std::string>{}(key.moduleName);
+        const size_t h2 = std::hash<std::string>{}(key.methodName);
+        return h1 ^ (h2 + 0x9e3779b97f4a7c15ULL + (h1 << 6) + (h1 >> 2));
+    }
+};
+
 static std::unordered_map<std::string, int> s_ModuleRefs;
-static std::unordered_map<std::string, int> s_ModuleFunctionRefs;
+static std::unordered_map<ModuleFunctionKey, int, ModuleFunctionKeyHash> s_ModuleFunctionRefs;
 
 void LuaGlobalRefs::Clear()
 {
@@ -61,11 +82,6 @@ int LuaGlobalRefs::GetModuleRef(const char* moduleName)
     if (it != s_ModuleRefs.end())
     {
         return it->second;
-    }
-
-    if (LuaLoader::GetModuleLoader() == nullptr)
-    {
-        LuaException::Throw("Lua module loader is not configured");
     }
 
     lua_State* L = LuaEnv::GetState();
@@ -139,13 +155,13 @@ int LuaGlobalRefs::FindModuleFunctionRef(const char* moduleName, const char* met
 
 int LuaGlobalRefs::GetOrCreateModuleFunctionRef(const char* moduleName, const char* methodName)
 {
-    std::string key = std::string(moduleName) + "::" + methodName;
+    ModuleFunctionKey key{moduleName != nullptr ? moduleName : "", methodName != nullptr ? methodName : ""};
     auto it = s_ModuleFunctionRefs.find(key);
     if (it != s_ModuleFunctionRefs.end())
         return it->second;
 
     const int functionRef = FindModuleFunctionRef(moduleName, methodName);
-    s_ModuleFunctionRefs[key] = functionRef;
+    s_ModuleFunctionRefs.emplace(std::move(key), functionRef);
     return functionRef;
 }
 } // namespace zlua

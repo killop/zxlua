@@ -54,10 +54,10 @@ void TryBindOneEntry(const LuaAliasXmlEntry& e)
 
     const char* signature = e.signature != nullptr ? e.signature : "()";
     const MethodInfo* method = MetadataUtil::FindMethodByParameterSignature(klass, e.methodName, signature);
-    if (method == nullptr || e.alias == nullptr || e.alias[0] == '\0')
+    if (method == nullptr || method->klass == nullptr || method->klass != klass || e.alias == nullptr || e.alias[0] == '\0')
         return;
 
-    BoundByImage()[assembly->image][method->token] = e.alias;
+    BoundByImage()[method->klass->image][method->token] = e.alias;
 }
 } // namespace
 

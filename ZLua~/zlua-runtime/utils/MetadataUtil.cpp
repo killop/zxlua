@@ -21,6 +21,7 @@
 #include "MetadataUtil.h"
 
 #include "../LuaConsts.h"
+#include "../lvm/LuaEnv.h"
 
 #include "metadata/GenericMetadata.h"
 #include "vm/Assembly.h"
@@ -64,12 +65,19 @@ static Il2CppClass* s_xluaFunctionClass = nullptr;
 static Il2CppClass* s_xluaUserDataClass = nullptr;
 static Il2CppClass* s_xluaRawObjectClass = nullptr;
 static Il2CppClass* s_xluaTableProxyClass = nullptr;
+static Il2CppClass* s_xluaInterfaceProxyRegistryClass = nullptr;
+static const MethodInfo* s_xluaInterfaceProxyIsRegisteredMethod = nullptr;
 static Il2CppClass* s_xluaLuaCallCSharpAttrClass = nullptr;
 static Il2CppClass* s_xluaReflectionUseAttrClass = nullptr;
 static Il2CppClass* s_decimalClass = nullptr;
 static const MethodInfo* s_decimalCtorDouble = nullptr;
+static const MethodInfo* s_decimalCtorInt64 = nullptr;
+static const MethodInfo* s_decimalCtorUInt64 = nullptr;
 static const MethodInfo* s_decimalToDouble = nullptr;
 static FieldInfo* s_xluaBaseLuaRefField = nullptr;
+static FieldInfo* s_xluaBaseDisposedField = nullptr;
+static FieldInfo* s_xluaBaseDisposedFlagField = nullptr;
+static FieldInfo* s_xluaBaseDomainIdField = nullptr;
 static const MethodInfo* s_xluaCreateTableMethod = nullptr;
 static const MethodInfo* s_xluaCreateFunctionMethod = nullptr;
 static const MethodInfo* s_xluaCreateUserDataMethod = nullptr;
@@ -141,6 +149,7 @@ static void ResolveXLuaCompatClasses()
         s_xluaUserDataClass = il2cpp::vm::Class::FromName(commonAsm->image, "XLua", "LuaUserData");
         s_xluaRawObjectClass = il2cpp::vm::Class::FromName(commonAsm->image, "XLua", "RawObject");
         s_xluaTableProxyClass = il2cpp::vm::Class::FromName(commonAsm->image, "XLua", "IXLuaTableProxy");
+        s_xluaInterfaceProxyRegistryClass = il2cpp::vm::Class::FromName(commonAsm->image, "XLua", "XLuaInterfaceProxyRegistry");
         s_xluaLuaCallCSharpAttrClass = il2cpp::vm::Class::FromName(commonAsm->image, "XLua", "LuaCallCSharpAttribute");
         s_xluaReflectionUseAttrClass = il2cpp::vm::Class::FromName(commonAsm->image, "XLua", "ReflectionUseAttribute");
 
@@ -148,6 +157,9 @@ static void ResolveXLuaCompatClasses()
         {
             il2cpp::vm::Class::Init(s_xluaBaseClass);
             s_xluaBaseLuaRefField = il2cpp::vm::Class::GetFieldFromName(s_xluaBaseClass, "luaReference");
+            s_xluaBaseDisposedField = il2cpp::vm::Class::GetFieldFromName(s_xluaBaseClass, "disposed");
+            s_xluaBaseDisposedFlagField = il2cpp::vm::Class::GetFieldFromName(s_xluaBaseClass, "_disposedFlag");
+            s_xluaBaseDomainIdField = il2cpp::vm::Class::GetFieldFromName(s_xluaBaseClass, "_domainId");
             s_xluaCreateTableMethod = MetadataUtil::FindMethod(s_xluaBaseClass, "CreateTable", 1, true);
             s_xluaCreateFunctionMethod = MetadataUtil::FindMethod(s_xluaBaseClass, "CreateFunction", 1, true);
             s_xluaCreateUserDataMethod = MetadataUtil::FindMethod(s_xluaBaseClass, "CreateUserData", 1, true);
@@ -163,6 +175,12 @@ static void ResolveXLuaCompatClasses()
         {
             il2cpp::vm::Class::Init(s_xluaTableProxyClass);
             s_xluaTableProxyGetTableMethod = MetadataUtil::FindMethod(s_xluaTableProxyClass, "get_UnderlyingTable", 0, false);
+        }
+
+        if (s_xluaInterfaceProxyRegistryClass != nullptr)
+        {
+            il2cpp::vm::Class::Init(s_xluaInterfaceProxyRegistryClass);
+            s_xluaInterfaceProxyIsRegisteredMethod = MetadataUtil::FindMethod(s_xluaInterfaceProxyRegistryClass, "IsRegistered", 1, true);
         }
     }
 
@@ -184,6 +202,18 @@ static void ResolveXLuaCompatClasses()
                     !m->parameters[0]->byref && m->parameters[0]->type == IL2CPP_TYPE_R8)
                 {
                     s_decimalCtorDouble = m;
+                }
+                else if (s_decimalCtorInt64 == nullptr && !MetadataUtil::IsStaticMethod(m) &&
+                         std::strcmp(m->name, ".ctor") == 0 && m->parameters_count == 1 &&
+                         !m->parameters[0]->byref && m->parameters[0]->type == IL2CPP_TYPE_I8)
+                {
+                    s_decimalCtorInt64 = m;
+                }
+                else if (s_decimalCtorUInt64 == nullptr && !MetadataUtil::IsStaticMethod(m) &&
+                         std::strcmp(m->name, ".ctor") == 0 && m->parameters_count == 1 &&
+                         !m->parameters[0]->byref && m->parameters[0]->type == IL2CPP_TYPE_U8)
+                {
+                    s_decimalCtorUInt64 = m;
                 }
                 else if (s_decimalToDouble == nullptr && MetadataUtil::IsStaticMethod(m) &&
                          std::strcmp(m->name, "ToDouble") == 0 && m->parameters_count == 1 &&
@@ -226,6 +256,8 @@ bool MetadataUtil::IsSystemDecimalClass(Il2CppClass* klass)
     return klass->image == il2cpp_defaults.corlib && std::strcmp(klass->namespaze, "System") == 0 && std::strcmp(klass->name, "Decimal") == 0;
 }
 const MethodInfo* MetadataUtil::GetDecimalCtorDouble() { return s_decimalCtorDouble; }
+const MethodInfo* MetadataUtil::GetDecimalCtorInt64() { return s_decimalCtorInt64; }
+const MethodInfo* MetadataUtil::GetDecimalCtorUInt64() { return s_decimalCtorUInt64; }
 const MethodInfo* MetadataUtil::GetDecimalToDouble() { return s_decimalToDouble; }
 Il2CppClass* MetadataUtil::GetIEnumerableClass() { return s_iEnumerableClass; }
 Il2CppClass* MetadataUtil::GetWeakReferenceClass() { return s_weakReferenceClass; }
@@ -246,7 +278,20 @@ int32_t MetadataUtil::GetXLuaBaseLuaReference(Il2CppObject* obj)
 {
     if (!IsXLuaBaseObject(obj) || s_xluaBaseLuaRefField == nullptr)
         return -1;
-    return *reinterpret_cast<const int32_t*>(reinterpret_cast<const uint8_t*>(obj) + s_xluaBaseLuaRefField->offset);
+    const uint8_t* base = reinterpret_cast<const uint8_t*>(obj);
+    if (s_xluaBaseDisposedFlagField != nullptr &&
+        *reinterpret_cast<const int32_t*>(base + s_xluaBaseDisposedFlagField->offset) != 0)
+        return -1;
+    if (s_xluaBaseDisposedField != nullptr &&
+        *reinterpret_cast<const uint8_t*>(base + s_xluaBaseDisposedField->offset) != 0)
+        return -1;
+    if (s_xluaBaseDomainIdField != nullptr)
+    {
+        const int64_t domainId = *reinterpret_cast<const int64_t*>(base + s_xluaBaseDomainIdField->offset);
+        if (domainId != 0 && domainId != static_cast<int64_t>(LuaEnv::GetDomainId()))
+            return -1;
+    }
+    return *reinterpret_cast<const int32_t*>(base + s_xluaBaseLuaRefField->offset);
 }
 
 Il2CppObject* MetadataUtil::CreateXLuaTable(int32_t luaRef)
@@ -325,6 +370,19 @@ bool MetadataUtil::TryGetXLuaTableProxyRef(Il2CppObject* obj, int32_t* outLuaRef
     return true;
 }
 
+bool MetadataUtil::CanCastLuaTableToInterface(Il2CppClass* klass)
+{
+    if (klass == nullptr || !il2cpp::vm::Class::IsInterface(klass) || s_xluaInterfaceProxyIsRegisteredMethod == nullptr)
+        return false;
+    Il2CppReflectionType* rt = il2cpp::vm::Reflection::GetTypeObject(&klass->byval_arg);
+    void* params[1] = { rt };
+    Il2CppException* exc = nullptr;
+    Il2CppObject* res = il2cpp::vm::Runtime::Invoke(s_xluaInterfaceProxyIsRegisteredMethod, nullptr, params, &exc);
+    if (exc != nullptr || res == nullptr)
+        return false;
+    return *static_cast<uint8_t*>(ZLuaObjectUnbox(res)) != 0;
+}
+
 static bool ShouldSkipAssemblyForXLuaExtensionScan(const char* name)
 {
     if (name == nullptr || name[0] == '\0')
@@ -398,6 +456,8 @@ void MetadataUtil::RegisterTypeAlias(Il2CppClass* klass, const char* aliasTypeNa
 void MetadataUtil::ClearXLuaTypeLookupCache()
 {
     s_xluaTypeCache.clear();
+    s_xluaExtensionClassesInited = false;
+    s_xluaExtensionClasses.clear();
 }
 
 void MetadataUtil::ClearXLuaTypeCaches()
@@ -1172,23 +1232,118 @@ Il2CppClass* MetadataUtil::ResolveTypeFromName(const char* typeFullName)
     return il2cpp::vm::Class::FromIl2CppType(type, false);
 }
 
-const MethodInfo* MetadataUtil::FindMethodByParameterSignature(Il2CppClass* klass, const char* name, const char* parameterSignature)
+static bool TryParseNonNegativeDigitsC(const char* s, size_t len, int32_t& outVal)
 {
-    static thread_local std::string candidateSignature;
-    for (Il2CppClass* cursor = klass; cursor != nullptr; cursor = cursor->parent)
+    if (s == nullptr || len == 0)
+        return false;
+    int64_t acc = 0;
+    for (size_t i = 0; i < len; ++i)
     {
-        EnsureMethods(cursor);
-        for (uint16_t i = 0; i < cursor->method_count; ++i)
+        if (s[i] < '0' || s[i] > '9')
+            return false;
+        acc = acc * 10 + (s[i] - '0');
+        if (acc > INT32_MAX)
+            return false;
+    }
+    outVal = static_cast<int32_t>(acc);
+    return true;
+}
+
+static int32_t GetMethodGenericArity(const MethodInfo* method)
+{
+    if (method == nullptr || !method->is_generic || method->genericContainerHandle == nullptr)
+        return 0;
+    return il2cpp::vm::MetadataCache::GetGenericContainerCount(method->genericContainerHandle);
+}
+
+static bool ParseMethodNameAndSigArity(
+    const char* name,
+    const char* parameterSignature,
+    std::string& baseNameOut,
+    std::string& paramSigOut,
+    int32_t& expectedArityOut)
+{
+    baseNameOut = name != nullptr ? name : "";
+    int32_t nameArity = -1;
+    const size_t tick = baseNameOut.rfind('`');
+    if (tick != std::string::npos && tick > 0)
+    {
+        int32_t parsed = -1;
+        if (TryParseNonNegativeDigitsC(baseNameOut.c_str() + tick + 1, baseNameOut.size() - tick - 1, parsed))
         {
-            const MethodInfo* method = cursor->methods[i];
-            if (strcmp(method->name, name) != 0)
-                continue;
-            FormatParameterSignature(method, candidateSignature);
-            if (candidateSignature == parameterSignature)
-                return method;
+            nameArity = parsed;
+            baseNameOut.resize(tick);
         }
     }
-    return nullptr;
+
+    paramSigOut = parameterSignature != nullptr ? parameterSignature : "()";
+    int32_t sigArity = -1;
+    if (paramSigOut.size() >= 4 && paramSigOut[0] == '<')
+    {
+        const size_t close = paramSigOut.find('>');
+        if (close != std::string::npos && close > 1 && close + 1 < paramSigOut.size() && paramSigOut[close + 1] == '(')
+        {
+            int32_t parsed = -1;
+            if (TryParseNonNegativeDigitsC(paramSigOut.c_str() + 1, close - 1, parsed))
+            {
+                sigArity = parsed;
+                paramSigOut.erase(0, close + 1);
+            }
+        }
+    }
+    else if (paramSigOut.size() >= 3 && paramSigOut[0] == '`')
+    {
+        const size_t paren = paramSigOut.find('(');
+        if (paren != std::string::npos && paren > 1)
+        {
+            int32_t parsed = -1;
+            if (TryParseNonNegativeDigitsC(paramSigOut.c_str() + 1, paren - 1, parsed))
+            {
+                sigArity = parsed;
+                paramSigOut.erase(0, paren);
+            }
+        }
+    }
+
+    if (nameArity >= 0 && sigArity >= 0 && nameArity != sigArity)
+        return false;
+
+    expectedArityOut = nameArity >= 0 ? nameArity : sigArity;
+    return true;
+}
+
+const MethodInfo* MetadataUtil::FindMethodByParameterSignature(Il2CppClass* klass, const char* name, const char* parameterSignature)
+{
+    if (klass == nullptr || name == nullptr || parameterSignature == nullptr)
+        return nullptr;
+
+    std::string baseName;
+    std::string paramSig;
+    int32_t expectedArity = -1;
+    if (!ParseMethodNameAndSigArity(name, parameterSignature, baseName, paramSig, expectedArity))
+        return nullptr;
+
+    static thread_local std::string candidateSignature;
+    EnsureMethods(klass);
+    const MethodInfo* matched = nullptr;
+    for (uint16_t i = 0; i < klass->method_count; ++i)
+    {
+        const MethodInfo* method = klass->methods[i];
+        if (method == nullptr || method->klass != klass)
+            continue;
+        if (strcmp(method->name, baseName.c_str()) != 0)
+            continue;
+        if (expectedArity >= 0 && GetMethodGenericArity(method) != expectedArity)
+            continue;
+        FormatParameterSignature(method, candidateSignature);
+        if (candidateSignature == paramSig)
+        {
+            if (matched != nullptr)
+                return nullptr; // Ambiguous overload (e.g. Fetch() vs Fetch<T>())
+            matched = method;
+        }
+    }
+    return matched;
 }
 
 const MethodInfo* MetadataUtil::FindMethodByParameterSignature(Il2CppClass* klass, const char* name, const char* parameterSignature, bool isStatic)

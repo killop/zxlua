@@ -39,6 +39,7 @@
 #include "vm/Field.h"
 
 #include <cctype>
+#include <climits>
 #include <cstring>
 
 namespace zlua
@@ -200,11 +201,197 @@ static bool EqualsIgnoreCase(const char* a, const char* b)
     return *a == '\0' && *b == '\0';
 }
 
+static bool EqualsIgnoreCaseSpan(const char* fieldName, const char* token, size_t tokenLen)
+{
+    if (fieldName == nullptr || token == nullptr)
+        return false;
+    size_t i = 0;
+    while (i < tokenLen && fieldName[i] != '\0')
+    {
+        if (std::tolower(static_cast<unsigned char>(fieldName[i])) != std::tolower(static_cast<unsigned char>(token[i])))
+            return false;
+        ++i;
+    }
+    return i == tokenLen && fieldName[i] == '\0';
+}
+
+static bool IsUnsignedEnumBaseType(const Il2CppType* baseType)
+{
+    if (baseType == nullptr)
+        return false;
+    switch (baseType->type)
+    {
+    case IL2CPP_TYPE_U1:
+    case IL2CPP_TYPE_U2:
+    case IL2CPP_TYPE_CHAR:
+    case IL2CPP_TYPE_U4:
+    case IL2CPP_TYPE_U8:
+        return true;
+    default:
+        return false;
+    }
+}
+
+static bool ReadEnumRawBitsFromBytes(const uint8_t value[8], const Il2CppType* baseType, uint64_t& outBits)
+{
+    outBits = 0;
+    if (baseType == nullptr)
+        return false;
+    switch (baseType->type)
+    {
+    case IL2CPP_TYPE_I1: { int8_t v; std::memcpy(&v, value, sizeof(v)); outBits = static_cast<uint64_t>(static_cast<int64_t>(v)); return true; }
+    case IL2CPP_TYPE_U1: { uint8_t v; std::memcpy(&v, value, sizeof(v)); outBits = v; return true; }
+    case IL2CPP_TYPE_I2: { int16_t v; std::memcpy(&v, value, sizeof(v)); outBits = static_cast<uint64_t>(static_cast<int64_t>(v)); return true; }
+    case IL2CPP_TYPE_U2:
+    case IL2CPP_TYPE_CHAR: { uint16_t v; std::memcpy(&v, value, sizeof(v)); outBits = v; return true; }
+    case IL2CPP_TYPE_I4: { int32_t v; std::memcpy(&v, value, sizeof(v)); outBits = static_cast<uint64_t>(static_cast<int64_t>(v)); return true; }
+    case IL2CPP_TYPE_U4: { uint32_t v; std::memcpy(&v, value, sizeof(v)); outBits = v; return true; }
+    case IL2CPP_TYPE_I8: { int64_t v; std::memcpy(&v, value, sizeof(v)); outBits = static_cast<uint64_t>(v); return true; }
+    case IL2CPP_TYPE_U8: { uint64_t v; std::memcpy(&v, value, sizeof(v)); outBits = v; return true; }
+    default: return false;
+    }
+}
+
+static bool TryParseEnumIntegerSpan(const char* s, size_t len, const Il2CppType* baseType, uint64_t& outBits)
+{
+    if (s == nullptr || len == 0 || baseType == nullptr)
+        return false;
+    size_t i = 0;
+    bool neg = false;
+    if (s[i] == '+' || s[i] == '-')
+    {
+        neg = (s[i] == '-');
+        ++i;
+    }
+    if (i >= len || s[i] < '0' || s[i] > '9')
+        return false;
+
+    const bool isUnsigned = IsUnsignedEnumBaseType(baseType);
+    if (neg && isUnsigned)
+        return false;
+
+    uint64_t acc = 0;
+    while (i < len)
+    {
+        if (s[i] < '0' || s[i] > '9')
+            return false;
+        uint64_t d = static_cast<uint64_t>(s[i] - '0');
+        if (acc > (UINT64_MAX - d) / 10ULL)
+            return false;
+        acc = acc * 10ULL + d;
+        ++i;
+    }
+
+    if (isUnsigned)
+    {
+        switch (baseType->type)
+        {
+        case IL2CPP_TYPE_U1: if (acc > UINT8_MAX) return false; break;
+        case IL2CPP_TYPE_U2:
+        case IL2CPP_TYPE_CHAR: if (acc > UINT16_MAX) return false; break;
+        case IL2CPP_TYPE_U4: if (acc > UINT32_MAX) return false; break;
+        case IL2CPP_TYPE_U8: break;
+        default: return false;
+        }
+        outBits = acc;
+        return true;
+    }
+
+    int64_t signedVal = 0;
+    if (neg)
+    {
+        const uint64_t maxNegMag = static_cast<uint64_t>(INT64_MAX) + 1ULL;
+        if (acc > maxNegMag)
+            return false;
+        signedVal = (acc == maxNegMag) ? INT64_MIN : -static_cast<int64_t>(acc);
+    }
+    else
+    {
+        if (acc > static_cast<uint64_t>(INT64_MAX))
+            return false;
+        signedVal = static_cast<int64_t>(acc);
+    }
+
+    switch (baseType->type)
+    {
+    case IL2CPP_TYPE_I1: if (signedVal < INT8_MIN || signedVal > INT8_MAX) return false; break;
+    case IL2CPP_TYPE_I2: if (signedVal < INT16_MIN || signedVal > INT16_MAX) return false; break;
+    case IL2CPP_TYPE_I4: if (signedVal < INT32_MIN || signedVal > INT32_MAX) return false; break;
+    case IL2CPP_TYPE_I8: break;
+    default: return false;
+    }
+    outBits = static_cast<uint64_t>(signedVal);
+    return true;
+}
+
+static void StoreEnumRawBitsToBytes(uint64_t bits, const Il2CppType* baseType, uint8_t outValue[8])
+{
+    std::memset(outValue, 0, 8);
+    if (baseType == nullptr)
+        return;
+    switch (baseType->type)
+    {
+    case IL2CPP_TYPE_I1: { int8_t v = static_cast<int8_t>(static_cast<int64_t>(bits)); std::memcpy(outValue, &v, sizeof(v)); break; }
+    case IL2CPP_TYPE_U1: { uint8_t v = static_cast<uint8_t>(bits); std::memcpy(outValue, &v, sizeof(v)); break; }
+    case IL2CPP_TYPE_I2: { int16_t v = static_cast<int16_t>(static_cast<int64_t>(bits)); std::memcpy(outValue, &v, sizeof(v)); break; }
+    case IL2CPP_TYPE_U2:
+    case IL2CPP_TYPE_CHAR: { uint16_t v = static_cast<uint16_t>(bits); std::memcpy(outValue, &v, sizeof(v)); break; }
+    case IL2CPP_TYPE_I4: { int32_t v = static_cast<int32_t>(static_cast<int64_t>(bits)); std::memcpy(outValue, &v, sizeof(v)); break; }
+    case IL2CPP_TYPE_U4: { uint32_t v = static_cast<uint32_t>(bits); std::memcpy(outValue, &v, sizeof(v)); break; }
+    case IL2CPP_TYPE_I8:
+    case IL2CPP_TYPE_U8: { std::memcpy(outValue, &bits, sizeof(bits)); break; }
+    default: break;
+    }
+}
+
+static bool TryResolveEnumToken(Il2CppClass* klass, const Il2CppType* baseType, const char* token, size_t tokenLen, uint64_t& outBits)
+{
+    while (tokenLen > 0 && std::isspace(static_cast<unsigned char>(*token)))
+    {
+        ++token;
+        --tokenLen;
+    }
+    while (tokenLen > 0 && std::isspace(static_cast<unsigned char>(token[tokenLen - 1])))
+    {
+        --tokenLen;
+    }
+    if (tokenLen == 0)
+        return false;
+
+    if (TryParseEnumIntegerSpan(token, tokenLen, baseType, outBits))
+        return true;
+
+    FieldInfo* matched = nullptr;
+    for (uint16_t i = 0; i < klass->field_count; ++i)
+    {
+        FieldInfo* field = klass->fields + i;
+        if (!MetadataUtil::IsStaticLiteralField(field))
+            continue;
+        if (std::strlen(field->name) == tokenLen && std::memcmp(field->name, token, tokenLen) == 0)
+        {
+            matched = field;
+            break;
+        }
+        if (matched == nullptr && EqualsIgnoreCaseSpan(field->name, token, tokenLen))
+        {
+            matched = field;
+        }
+    }
+    if (matched == nullptr)
+        return false;
+
+    uint8_t raw[8];
+    std::memset(raw, 0, sizeof(raw));
+    il2cpp::vm::Field::GetDefaultFieldValue(matched, raw);
+    return ReadEnumRawBitsFromBytes(raw, baseType, outBits);
+}
+
 static int EnumCastFrom(lua_State* L)
 {
     ZLUA_TRY_BEGIN()
     Il2CppClass* klass = (Il2CppClass*)lua_touserdata(L, lua_upvalueindex(1));
     IL2CPP_ASSERT(klass != nullptr && klass->enumtype);
+    const Il2CppType* baseType = il2cpp::vm::Class::GetEnumBaseType(klass);
 
     int t = lua_type(L, 1);
     if (t == LUA_TNUMBER)
@@ -216,33 +403,42 @@ static int EnumCastFrom(lua_State* L)
 
     if (t == LUA_TSTRING)
     {
-        const char* name = lua_tostring(L, 1);
+        size_t nameLen = 0;
+        const char* name = lua_tolstring(L, 1, &nameLen);
+        if (name == nullptr || nameLen == 0)
+            LuaException::ThrowFormat("invalid enum name '' for %s", MetadataUtil::GetTypeFullName(klass));
+
         MetadataUtil::EnsureFields(klass);
-        FieldInfo* matched = nullptr;
-        for (uint16_t i = 0; i < klass->field_count; ++i)
+        uint64_t combined = 0;
+        size_t pos = 0;
+        bool parsedAny = false;
+        bool valid = true;
+        while (pos <= nameLen)
         {
-            FieldInfo* field = klass->fields + i;
-            if (!MetadataUtil::IsStaticLiteralField(field))
-                continue;
-            if (std::strcmp(field->name, name) == 0)
+            size_t comma = pos;
+            while (comma < nameLen && name[comma] != ',')
+                ++comma;
+            uint64_t tokenBits = 0;
+            if (!TryResolveEnumToken(klass, baseType, name + pos, comma - pos, tokenBits))
             {
-                matched = field;
+                valid = false;
                 break;
             }
-            if (matched == nullptr && EqualsIgnoreCase(field->name, name))
-            {
-                matched = field;
-            }
+            combined |= tokenBits;
+            parsedAny = true;
+            if (comma == nameLen)
+                break;
+            pos = comma + 1;
         }
-        if (matched != nullptr)
+
+        if (valid && parsedAny)
         {
-            uint8_t value[8];
-            std::memset(value, 0, sizeof(value));
-            il2cpp::vm::Field::GetDefaultFieldValue(matched, value);
-            TypedMarshal::PushByType(L, value, il2cpp::vm::Class::GetEnumBaseType(klass));
+            uint8_t outValue[8];
+            StoreEnumRawBitsToBytes(combined, baseType, outValue);
+            TypedMarshal::PushByType(L, outValue, baseType);
             return 1;
         }
-        LuaException::ThrowFormat("invalid enum name '%s' for %s", name != nullptr ? name : "", MetadataUtil::GetTypeFullName(klass));
+        LuaException::ThrowFormat("invalid enum name '%s' for %s", name, MetadataUtil::GetTypeFullName(klass));
     }
 
     LuaException::ThrowFormat("cannot cast %s to enum %s", lua_typename(L, t), MetadataUtil::GetTypeFullName(klass));

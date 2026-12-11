@@ -31,6 +31,7 @@
 #include "vm/Runtime.h"
 #include "vm/String.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <string>
@@ -91,7 +92,15 @@ static void SetChunkEnv(lua_State* L, int funcIdx, int envTableRef, bool isLoade
     }
     if (envUpIdx == 0)
     {
-        lua_pop(L, 1);
+        // Share the Lua polyfill's weak-key store without touching captured locals.
+        lua_getfield(L, LUA_REGISTRYINDEX, "zlua.xlua.fenv");
+        if (lua_istable(L, -1))
+        {
+            lua_pushvalue(L, absFunc);
+            lua_pushvalue(L, -3); // env below the fallback table and function
+            lua_rawset(L, -3);
+        }
+        lua_pop(L, 2);
         return;
     }
     if (isLoadedChunk)
@@ -130,6 +139,13 @@ static void PushManagedAny(lua_State* L, Il2CppObject* obj)
     if (obj == nullptr)
     {
         lua_pushnil(L);
+        return;
+    }
+
+    // Match the XLua boxed API without changing ZLua's native-sized integer marshal.
+    if (MetadataUtil::IsIntPtrClass(obj->klass))
+    {
+        lua_pushlightuserdata(L, *static_cast<void**>(ZLuaObjectUnbox(obj)));
         return;
     }
 
@@ -224,7 +240,7 @@ static Il2CppObject* PopUntypedManaged(lua_State* L, int idx)
             return il2cpp::vm::Object::Box(byVal->klass, byVal->Payload());
         ZLuaObjectUserData* ud = ObjectRegistry::TryGetUserData(L, idx);
         if (ud != nullptr)
-            return ud->obj;
+            return MetadataUtil::UnwrapXLuaRawObject(ud->obj);
         return CreateXLuaWrapperSafe(L, idx, MetadataUtil::CreateXLuaUserData);
     }
     case LUA_TLIGHTUSERDATA:
@@ -268,6 +284,9 @@ static Il2CppObject* PopTypedManaged(lua_State* L, int idx, Il2CppClass* targetK
             return nullptr;
         return CreateXLuaWrapperSafe(L, idx, MetadataUtil::CreateXLuaUserData);
     }
+
+    if (luaType == LUA_TLIGHTUSERDATA && MetadataUtil::IsIntPtrClass(targetKlass->nullabletype ? targetKlass->element_class : targetKlass))
+        return PopUntypedManaged(L, idx);
 
     if (targetKlass == MetadataUtil::GetByteArrayClass() && luaType == LUA_TSTRING)
     {
@@ -345,11 +364,25 @@ static bool TryPopEntryManaged(lua_State* L, int idx, Il2CppClass* entryKlass, I
     }
     if (entryKlass == il2cpp_defaults.boolean_class)
     {
-        if (luaType != LUA_TBOOLEAN)
-            return false;
-        bool b = lua_toboolean(L, idx) != 0;
-        *outObj = il2cpp::vm::Object::Box(entryKlass, &b);
-        return true;
+        if (luaType == LUA_TBOOLEAN)
+        {
+            bool b = lua_toboolean(L, idx) != 0;
+            *outObj = il2cpp::vm::Object::Box(entryKlass, &b);
+            return true;
+        }
+        if (luaType == LUA_TUSERDATA)
+        {
+            try
+            {
+                *outObj = PopTypedManaged(L, idx, entryKlass);
+                return *outObj != nullptr;
+            }
+            catch (...)
+            {
+                return false;
+            }
+        }
+        return false;
     }
     if (entryKlass == MetadataUtil::GetXLuaTableClass())
     {
@@ -372,6 +405,13 @@ static bool TryPopEntryManaged(lua_State* L, int idx, Il2CppClass* entryKlass, I
         *outObj = CreateXLuaWrapperSafe(L, idx, MetadataUtil::CreateXLuaUserData);
         return *outObj != nullptr;
     }
+    if (MetadataUtil::IsIntPtrClass(entryKlass->nullabletype ? entryKlass->element_class : entryKlass))
+    {
+        if (luaType != LUA_TLIGHTUSERDATA)
+            return false;
+        *outObj = PopUntypedManaged(L, idx);
+        return true;
+    }
     if (MetadataUtil::IsSystemDecimalClass(entryKlass))
     {
         if (luaType != LUA_TNUMBER && luaType != LUA_TUSERDATA)
@@ -388,7 +428,7 @@ static bool TryPopEntryManaged(lua_State* L, int idx, Il2CppClass* entryKlass, I
     }
     if (MetadataUtil::IsValueTypeClass(entryKlass) && entryKlass->byval_arg.type != IL2CPP_TYPE_VALUETYPE && entryKlass->byval_arg.type != IL2CPP_TYPE_GENERICINST)
     {
-        if (luaType != LUA_TNUMBER)
+        if (luaType != LUA_TNUMBER && luaType != LUA_TUSERDATA)
             return false;
         try
         {
@@ -414,15 +454,17 @@ static bool TryPopEntryManaged(lua_State* L, int idx, Il2CppClass* entryKlass, I
 static Il2CppArray* PopResultsToObjectArray(lua_State* L, int baseTop, Il2CppArray* returnTypes)
 {
     const int top = lua_gettop(L);
-    const int count = top - baseTop;
+    const int count = returnTypes == nullptr ? top - baseTop : std::min(top - baseTop, static_cast<int>(returnTypes->max_length));
     if (count <= 0)
         return nullptr;
+    if (ZLUA_UNLIKELY(!lua_checkstack(L, 12)))
+        LuaException::Throw("zlua: Lua stack overflow");
 
     Il2CppArray* arr = il2cpp::vm::Array::New(il2cpp_defaults.object_class, (il2cpp_array_size_t)count);
     for (int i = 0; i < count; ++i)
     {
         Il2CppClass* targetKlass = nullptr;
-        if (returnTypes != nullptr && (il2cpp_array_size_t)i < returnTypes->max_length)
+        if (returnTypes != nullptr)
         {
             Il2CppReflectionType* rt = il2cpp_array_get(returnTypes, Il2CppReflectionType*, i);
             if (rt != nullptr)
@@ -537,7 +579,20 @@ static Il2CppObject* LuaIl2CppAppDomain_LoadStringInternal(Il2CppArray* chunk, I
     }
     if (retKlass != nullptr && MetadataUtil::IsDelegateClass(retKlass))
     {
-        return reinterpret_cast<Il2CppObject*>(DelegateMarshal::Pop(L, -1, retKlass));
+        const int ownedRef = LuaUtil::ToLuaRef(L, -1);
+        struct OwnedRefGuard
+        {
+            lua_State* state;
+            int ref;
+            ~OwnedRefGuard()
+            {
+                if (ref != LUA_NOREF)
+                    luaL_unref(state, LUA_REGISTRYINDEX, ref);
+            }
+        } refGuard{L, ownedRef};
+        Il2CppDelegate* created = DelegateMarshal::CreateFromFuncRef(L, retKlass, ownedRef, /*allowNilValueReturn*/ true);
+        refGuard.ref = LUA_NOREF;
+        return reinterpret_cast<Il2CppObject*>(created);
     }
 
     il2cpp::vm::Exception::Raise(il2cpp::vm::Exception::GetInvalidOperationException("returnType is not a delegate type nor LuaFunction"));
@@ -548,7 +603,11 @@ static int32_t LuaIl2CppAppDomain_GetGlobalTableRefInternal()
 {
     lua_State* L = RequireActiveState();
     LuaStackGuard guard(L);
-    lua_getglobal(L, "_G");
+#if ZLUA_USE_LUAJIT || (ZLUA_LUA_API_FAMILY < 502)
+    lua_pushvalue(L, LUA_GLOBALSINDEX);
+#else
+    lua_pushglobaltable(L);
+#endif
     return LuaUtil::ToLuaRef(L);
 }
 
@@ -598,8 +657,8 @@ static int32_t LuaIl2CppAppDomain_RefHashCodeInternal(int32_t luaRef)
     lua_State* L = RequireActiveState();
     LuaStackGuard guard(L);
     lua_rawgeti(L, LUA_REGISTRYINDEX, luaRef);
-    const uintptr_t p = reinterpret_cast<uintptr_t>(lua_topointer(L, -1));
-    return static_cast<int32_t>(p ^ (p >> 32));
+    const uint64_t p = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(lua_topointer(L, -1)));
+    return static_cast<int32_t>(static_cast<uint32_t>(p ^ (p >> 32)));
 }
 
 static int ProtectedGetTableTrampoline(lua_State* L)
@@ -682,13 +741,18 @@ static void ProtectedTableSet(lua_State* L)
     lua_pop(L, 2); // val + key
 }
 
-static Il2CppObject* LuaIl2CppAppDomain_TableGetInternal(int32_t tableRef, Il2CppObject* key, Il2CppReflectionType* valueType, bool* found)
+static Il2CppObject* LuaIl2CppAppDomain_TableGetInternal(int32_t tableRef, Il2CppObject* key, Il2CppReflectionType* valueType, bool ownOnly, bool* found)
 {
     lua_State* L = RequireActiveState();
     LuaStackGuard guard(L);
+    if (ZLUA_UNLIKELY(!lua_checkstack(L, 12)))
+        LuaException::Throw("zlua: Lua stack overflow");
     lua_rawgeti(L, LUA_REGISTRYINDEX, tableRef);
     PushManagedAny(L, key);
-    ProtectedTableGet(L);
+    if (ownOnly)
+        lua_rawget(L, -2);
+    else
+        ProtectedTableGet(L);
     if (lua_isnil(L, -1))
     {
         *found = false;
@@ -699,10 +763,33 @@ static Il2CppObject* LuaIl2CppAppDomain_TableGetInternal(int32_t tableRef, Il2Cp
     return PopTypedManaged(L, -1, valKlass);
 }
 
+static Il2CppObject* LuaIl2CppAppDomain_ListElementInternal(int32_t tableRef, int32_t index, Il2CppReflectionType* valueType,
+                                                         bool convertTables, bool* accepted)
+{
+    lua_State* L = RequireActiveState();
+    LuaStackGuard guard(L);
+    if (ZLUA_UNLIKELY(!lua_checkstack(L, 12)))
+        LuaException::Throw("zlua: Lua stack overflow");
+    lua_rawgeti(L, LUA_REGISTRYINDEX, tableRef);
+    lua_rawgeti(L, -1, index);
+    Il2CppClass* klass = il2cpp::vm::Class::FromIl2CppType(valueType->type);
+    const int kind = lua_type(L, -1);
+    if (kind == LUA_TNIL || (kind == LUA_TTABLE && convertTables))
+    {
+        *accepted = true;
+        return PopTypedManaged(L, -1, klass);
+    }
+    Il2CppObject* value = nullptr;
+    *accepted = TryPopEntryManaged(L, -1, klass, &value);
+    return value;
+}
+
 static void LuaIl2CppAppDomain_TableSetInternal(int32_t tableRef, Il2CppObject* key, Il2CppObject* value)
 {
     lua_State* L = RequireActiveState();
     LuaStackGuard guard(L);
+    if (ZLUA_UNLIKELY(!lua_checkstack(L, 12)))
+        LuaException::Throw("zlua: Lua stack overflow");
     lua_rawgeti(L, LUA_REGISTRYINDEX, tableRef);
     PushManagedAny(L, key);
     PushManagedAny(L, value);
@@ -1463,14 +1550,11 @@ static Il2CppObject* LuaIl2CppAppDomain_TableGetInPathInternal(int32_t tableRef,
 {
     lua_State* L = RequireActiveState();
     LuaStackGuard guard(L);
+    if (ZLUA_UNLIKELY(!lua_checkstack(L, 12)))
+        LuaException::Throw("zlua: Lua stack overflow");
     if (path == nullptr)
         il2cpp::vm::Exception::Raise(il2cpp::vm::Exception::GetArgumentNullException("path"));
     std::string pathStr = ManagedStringToUtf8(path);
-    if (pathStr.empty())
-    {
-        *found = false;
-        return nullptr;
-    }
 
     lua_rawgeti(L, LUA_REGISTRYINDEX, tableRef);
     std::vector<std::string> parts = SplitDotPath(pathStr);
@@ -1501,11 +1585,11 @@ static void LuaIl2CppAppDomain_TableSetInPathInternal(int32_t tableRef, Il2CppSt
 {
     lua_State* L = RequireActiveState();
     LuaStackGuard guard(L);
+    if (ZLUA_UNLIKELY(!lua_checkstack(L, 12)))
+        LuaException::Throw("zlua: Lua stack overflow");
     if (path == nullptr)
         il2cpp::vm::Exception::Raise(il2cpp::vm::Exception::GetArgumentNullException("path"));
     std::string pathStr = ManagedStringToUtf8(path);
-    if (pathStr.empty())
-        il2cpp::vm::Exception::Raise(il2cpp::vm::Exception::GetArgumentException("path", "must be non-empty"));
 
     lua_rawgeti(L, LUA_REGISTRYINDEX, tableRef);
     std::vector<std::string> parts = SplitDotPath(pathStr);
@@ -1583,6 +1667,8 @@ static Il2CppArray* LuaIl2CppAppDomain_TableGetKeysInternal(int32_t tableRef, Il
 {
     lua_State* L = RequireActiveState();
     LuaStackGuard guard(L);
+    if (ZLUA_UNLIKELY(!lua_checkstack(L, 12)))
+        LuaException::Throw("zlua: Lua stack overflow");
     Il2CppClass* keyKlass = keyType != nullptr ? il2cpp::vm::Class::FromIl2CppType(keyType->type) : il2cpp_defaults.object_class;
 
     lua_rawgeti(L, LUA_REGISTRYINDEX, tableRef);
@@ -1628,6 +1714,8 @@ static void LuaIl2CppAppDomain_TableGetEntriesInternal(int32_t tableRef, Il2CppR
 {
     lua_State* L = RequireActiveState();
     LuaStackGuard guard(L);
+    if (ZLUA_UNLIKELY(!lua_checkstack(L, 12)))
+        LuaException::Throw("zlua: Lua stack overflow");
     Il2CppClass* keyKlass = keyType != nullptr ? il2cpp::vm::Class::FromIl2CppType(keyType->type) : il2cpp_defaults.object_class;
     Il2CppClass* valKlass = valueType != nullptr ? il2cpp::vm::Class::FromIl2CppType(valueType->type) : il2cpp_defaults.object_class;
 
@@ -1697,8 +1785,9 @@ static Il2CppArray* LuaIl2CppAppDomain_FunctionCallInternal(int32_t funcRef, Il2
     const int baseTop = guard.GetTop();
 
     const int nArgs = args != nullptr ? static_cast<int>(args->max_length) : 0;
-    const int nResults = returnTypes != nullptr ? static_cast<int>(returnTypes->max_length) : LUA_MULTRET;
-    const int neededSlots = nArgs + (nResults > 0 ? nResults : 0) + 4;
+    // Request the actual result count, preserving short returns and explicit trailing nil.
+    const int nResults = returnTypes != nullptr && returnTypes->max_length == 0 ? 0 : LUA_MULTRET;
+    const int neededSlots = nArgs + 4;
     if (ZLUA_UNLIKELY(!lua_checkstack(L, neededSlots)))
         LuaException::Throw("zlua: Lua stack overflow");
 
@@ -1776,8 +1865,18 @@ static int32_t LuaIl2CppAppDomain_LuaGcInternal(int32_t what, int32_t data)
 {
     lua_State* L = RequireActiveState();
     LuaStackGuard guard(L);
-    if (lua_getglobal(L, "collectgarbage") != LUA_TFUNCTION)
-        return 0;
+    bool pushedGc = false;
+    const int gcRef = LuaEnv::GetCollectGarbageRef();
+    if (gcRef != LUA_NOREF)
+    {
+        lua_rawgeti(L, LUA_REGISTRYINDEX, gcRef);
+        if (lua_type(L, -1) == LUA_TFUNCTION)
+            pushedGc = true;
+        else
+            lua_pop(L, 1);
+    }
+    if (!pushedGc && lua_getglobal(L, "collectgarbage") != LUA_TFUNCTION)
+        LuaException::Throw("Lua built-in 'collectgarbage' function is not available.");
 
     // Matches XLua.LuaGCOptions enum values (0..7)
     switch (what)
@@ -1918,6 +2017,7 @@ void XLuaCompatInternalCalls::Register()
     il2cpp::vm::InternalCalls::Add("ZLua.LuaIl2CppAppDomain::RefEqualsInternal", (Il2CppMethodPointer)LuaIl2CppAppDomain_RefEqualsInternal);
     il2cpp::vm::InternalCalls::Add("ZLua.LuaIl2CppAppDomain::RefHashCodeInternal", (Il2CppMethodPointer)LuaIl2CppAppDomain_RefHashCodeInternal);
     il2cpp::vm::InternalCalls::Add("ZLua.LuaIl2CppAppDomain::TableGetInternal", (Il2CppMethodPointer)LuaIl2CppAppDomain_TableGetInternal);
+    il2cpp::vm::InternalCalls::Add("ZLua.LuaIl2CppAppDomain::ListElementInternal", (Il2CppMethodPointer)LuaIl2CppAppDomain_ListElementInternal);
     il2cpp::vm::InternalCalls::Add("ZLua.LuaIl2CppAppDomain::TableSetInternal", (Il2CppMethodPointer)LuaIl2CppAppDomain_TableSetInternal);
     il2cpp::vm::InternalCalls::Add("ZLua.LuaIl2CppAppDomain::TableTryGetIntByStringInternal", (Il2CppMethodPointer)LuaIl2CppAppDomain_TableTryGetIntByStringInternal);
     il2cpp::vm::InternalCalls::Add("ZLua.LuaIl2CppAppDomain::TableTryGetLongByStringInternal", (Il2CppMethodPointer)LuaIl2CppAppDomain_TableTryGetLongByStringInternal);

@@ -68,7 +68,14 @@ void LuaLoader::Clear()
     s_moduleLoaderInvoker = nullptr;
 }
 
-static bool LoadModuleSource(const char* moduleName, std::string& source, std::string& chunkName, bool& hasChunkName)
+static const MethodInfo* FindStreamingLoader()
+{
+    const Il2CppAssembly* assembly = MetadataUtil::ResolveAssembly("ZLua.Common");
+    Il2CppClass* env = assembly ? il2cpp::vm::Class::FromName(assembly->image, "XLua", "LuaEnv") : nullptr;
+    return env ? MetadataUtil::FindMethod(env, "LoadStreamingModule", 1, true) : nullptr;
+}
+
+static bool LoadModuleSource(const char* moduleName, bool streaming, std::string& source, std::string& chunkName, bool& hasChunkName)
 {
     hasChunkName = false;
     chunkName.clear();
@@ -77,10 +84,20 @@ static bool LoadModuleSource(const char* moduleName, std::string& source, std::s
         return false;
     }
 
+    const MethodInfo* loader = s_moduleLoaderInvoker;
+    Il2CppObject* target = reinterpret_cast<Il2CppObject*>(s_ModuleLoader);
+    if (streaming)
+    {
+        static const MethodInfo* streamingLoader = FindStreamingLoader();
+        if (streamingLoader == nullptr)
+            return false;
+        loader = streamingLoader;
+        target = nullptr;
+    }
     Il2CppString* moduleNameStr = il2cpp::vm::String::New(moduleName);
     void* params[1] = {moduleNameStr};
     Il2CppException* exc = nullptr;
-    Il2CppObject* result = il2cpp::vm::Runtime::Invoke(s_moduleLoaderInvoker, s_ModuleLoader, params, &exc);
+    Il2CppObject* result = il2cpp::vm::Runtime::Invoke(loader, target, params, &exc);
     if (exc != nullptr)
     {
         LuaException::Throw(exc);
@@ -159,7 +176,7 @@ static int ZLuaLoadModule(lua_State* L)
     std::string source;
     std::string chunkName;
     bool hasChunkName = false;
-    if (!LoadModuleSource(moduleName, source, chunkName, hasChunkName))
+    if (!LoadModuleSource(moduleName, lua_toboolean(L, 2) != 0, source, chunkName, hasChunkName))
     {
         lua_pushnil(L);
         return 1;
@@ -181,8 +198,8 @@ void LuaLoader::InstallHooks()
     lua_setglobal(L, "__zlua_load_module");
 
     const char* installSearcherChunk = R"(
-local function zlua_module_searcher(modname)
-    local src, chunkname = __zlua_load_module(modname)
+local function zlua_module_searcher(modname, streaming)
+    local src, chunkname = __zlua_load_module(modname, streaming)
     if src == nil then
         return nil
     end
@@ -196,6 +213,7 @@ end
 
 local searchers = package.searchers or package.loaders
 table.insert(searchers, 2, zlua_module_searcher)
+table.insert(searchers, function(modname) return zlua_module_searcher(modname, true) end)
 )";
     LuaEnv::DoStringIgnoreResult(installSearcherChunk);
 }

@@ -743,34 +743,54 @@ static int XLuaType(lua_State* L)
     ZLUA_TRY_END(L)
 }
 
-static bool TryParseStrictUInt64String(const char* s, uint64_t& outVal)
+static bool TryParseStrictUInt64String(const char* s, size_t len, uint64_t& outVal)
 {
-    if (s == nullptr)
+    if (s == nullptr || len == 0)
         return false;
-    while (*s == ' ' || *s == '\t' || *s == '\r' || *s == '\n')
-        ++s;
-    if (*s == '\0' || *s == '-')
+    size_t i = 0;
+    while (i < len && (s[i] == ' ' || s[i] == '\t' || s[i] == '\r' || s[i] == '\n'))
+        ++i;
+    if (i >= len || s[i] == '-')
         return false;
-    if (*s == '+')
-        ++s;
-    int base = 10;
-    if (s[0] == '0' && (s[1] == 'x' || s[1] == 'X'))
+    if (s[i] == '+')
+        ++i;
+    uint64_t base = 10;
+    if (i + 1 < len && s[i] == '0' && (s[i + 1] == 'x' || s[i + 1] == 'X'))
     {
         base = 16;
-        s += 2;
+        i += 2;
     }
-    if (*s == '\0')
+    if (i >= len)
         return false;
-    char* end = nullptr;
-    errno = 0;
-    unsigned long long v = std::strtoull(s, &end, base);
-    if (errno != 0 || end == s)
+
+    uint64_t acc = 0;
+    bool hasDigit = false;
+    while (i < len)
+    {
+        const unsigned char c = static_cast<unsigned char>(s[i]);
+        uint64_t digit = 0;
+        if (c >= '0' && c <= '9')
+            digit = static_cast<uint64_t>(c - '0');
+        else if (base == 16 && c >= 'a' && c <= 'f')
+            digit = static_cast<uint64_t>(10 + (c - 'a'));
+        else if (base == 16 && c >= 'A' && c <= 'F')
+            digit = static_cast<uint64_t>(10 + (c - 'A'));
+        else
+            break;
+
+        if (acc > (UINT64_MAX - digit) / base)
+            return false;
+        acc = acc * base + digit;
+        hasDigit = true;
+        ++i;
+    }
+    if (!hasDigit)
         return false;
-    while (*end == ' ' || *end == '\t' || *end == '\r' || *end == '\n')
-        ++end;
-    if (*end != '\0')
+    while (i < len && (s[i] == ' ' || s[i] == '\t' || s[i] == '\r' || s[i] == '\n'))
+        ++i;
+    if (i != len)
         return false;
-    outVal = static_cast<uint64_t>(v);
+    outVal = acc;
     return true;
 }
 
@@ -813,8 +833,10 @@ static uint64_t ReadUInt64Arg(lua_State* L, int index)
     }
     if (t == LUA_TSTRING)
     {
+        size_t slen = 0;
+        const char* str = lua_tolstring(L, index, &slen);
         uint64_t parsed = 0;
-        if (TryParseStrictUInt64String(lua_tostring(L, index), parsed))
+        if (TryParseStrictUInt64String(str, slen, parsed))
             return parsed;
     }
     LuaException::ThrowFormat("uint64 helper expects integer or numeric string at arg #%d", index);
@@ -871,9 +893,10 @@ static int XLuaUInt64Parse(lua_State* L)
     const int t = lua_type(L, 1);
     if (t != LUA_TSTRING && t != LUA_TNUMBER)
         LuaException::Throw("uint64.parse: #1 param must be a string");
-    const char* s = lua_tostring(L, 1);
+    size_t slen = 0;
+    const char* s = lua_tolstring(L, 1, &slen);
     uint64_t v = 0;
-    if (!TryParseStrictUInt64String(s, v))
+    if (!TryParseStrictUInt64String(s, slen, v))
         LuaException::ThrowFormat("uint64.parse: invalid uint64 string '%s'", s != nullptr ? s : "");
     PushUInt64BitExact(L, v);
     return 1;

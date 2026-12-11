@@ -31,6 +31,7 @@ public:
     static lua_State* g_state;
     static uintptr_t g_domainId;
     static int g_errorHandlerRef;
+    static int g_collectGarbageRef;
 
     static void EnsureMainThreadSlow(int8_t& cachedFlag);
     static void ThrowInvokeStateError(const LuaMethod* luaMethod);
@@ -71,6 +72,11 @@ public:
     {
         IL2CPP_ASSERT(g_errorHandlerRef != LUA_NOREF);
         return g_errorHandlerRef;
+    }
+
+    static inline int GetCollectGarbageRef()
+    {
+        return g_collectGarbageRef;
     }
 
     static inline int PushErrorHandler()

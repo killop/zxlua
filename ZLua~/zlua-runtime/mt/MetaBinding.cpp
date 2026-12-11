@@ -18,6 +18,7 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
 
+#include <climits>
 #include <cstdlib>
 #include <cstring>
 #include <string>
@@ -59,11 +60,13 @@
 #include "vm/Class.h"
 #include "vm/Field.h"
 #include "vm/MetadataCache.h"
+#include "vm/GenericClass.h"
 #include "vm/Runtime.h"
 #include "vm/Method.h"
 #include "vm/Type.h"
 #include "vm/Object.h"
 #include "vm/Parameter.h"
+#include "vm-utils/BlobReader.h"
 #include "gc/GarbageCollector.h"
 #include "il2cpp-tabledefs.h"
 #include "metadata/GenericMetadata.h"
@@ -271,6 +274,8 @@ struct MethodMarshalShared
 /// Process-lifetime cache (MethodInfo* → shared marshal layout). Not cleared in ShutdownState:
 /// entries point into LuaMetadataAlloc and are reused across Reset; see ShutdownState comment.
 static std::unordered_map<const MethodInfo*, MethodMarshalShared*> s_methodMarshalShared;
+static std::unordered_map<const MethodInfo*, MethodMarshalShared*> s_extMethodMarshalShared;
+static std::unordered_map<const MethodInfo*, MethodMarshalShared*> s_luaCallbackMarshalShared;
 
 static const char* CopyRuntimeAliasKey(const std::string& key)
 {
@@ -316,7 +321,9 @@ static bool ShouldSkipStaticColonSelf(lua_State* L, Il2CppClass* ownerKlass, con
                 if (MetadataUtil::IsOutParameter(singleCtx->method, i))
                     continue;
                 Il2CppClass* p0 = singleCtx->paramsMeta[i]->typeKlass;
-                if (p0 == il2cpp_defaults.object_class || p0 == il2cpp_defaults.systemtype_class || p0 == MetadataUtil::GetXLuaTableClass())
+                if (singleCtx->paramsParamIndex == static_cast<int8_t>(i) && p0 != nullptr && p0->element_class != nullptr)
+                    p0 = p0->element_class;
+                if (p0 == il2cpp_defaults.object_class || p0 == MetadataUtil::GetXLuaTableClass() || p0 == MetadataUtil::GetXLuaBaseClass())
                     return false;
                 break;
             }
@@ -379,11 +386,38 @@ static bool TryMaterializeDefaultParam(const MethodInfo* method, int paramIndex,
         return false;
 
     bool isExplicitNull = false;
+    Il2CppClass* klass = meta->typeKlass;
+    if (klass != nullptr && klass->nullabletype && klass->element_class->enumtype)
+    {
+        // IL2CPP's boxed-default helper reads Nullable<Enum> as VALUETYPE.
+        // The constant in metadata is encoded as the enum's underlying integer.
+        const Il2CppType* defaultType = nullptr;
+        const char* data = il2cpp::vm::Method::GetParameterDefaultValue(method, paramIndex, &defaultType, &isExplicitNull);
+        if (data == nullptr && !isExplicitNull)
+            return false;
+
+        void* buf = LuaMetadataAlloc::MallocZeroed(static_cast<size_t>(meta->size));
+        if (data != nullptr && !isExplicitNull)
+        {
+            il2cpp::vm::Class::Init(klass->element_class);
+            const Il2CppType* baseType = il2cpp::vm::Class::GetEnumBaseType(klass->element_class);
+            if (baseType == nullptr || !il2cpp::utils::BlobReader::GetConstantValueFromBlob(
+                                           method->klass->image, baseType->type, data, MetadataUtil::GetNullableValue(buf, klass)))
+                return false;
+            MetadataUtil::NullableSetHasValue(buf, klass);
+        }
+        *outValueSlot = buf;
+        return true;
+    }
+
     Il2CppObject* obj = il2cpp::vm::Parameter::GetDefaultParameterValueObject(method, paramIndex, &isExplicitNull);
     if (obj == nullptr && !isExplicitNull)
         return false;
 
-    if (meta->passByValue)
+    const bool isRefDefault = meta->passByValue ||
+                              (meta->type->byref && meta->typeKlass != nullptr &&
+                               MetadataUtil::IsReferenceType(&meta->typeKlass->byval_arg));
+    if (isRefDefault)
     {
         *outObjectSlot = obj;
         return true;
@@ -630,20 +664,24 @@ static void PopulateFastCallSig(MethodMarshalCtx* ctx, bool isStatic, bool isByV
     }
 }
 
-MethodMarshalCtx* MetaBinding::CreateMethodMarshalCtx(lua_State* L, const MethodInfo* method, bool isByVal)
+MethodMarshalCtx* MetaBinding::CreateMethodMarshalCtx(lua_State* L, const MethodInfo* method, bool isByVal, bool asExtension, bool forLuaCallback)
 {
-    // paramsMeta / retMeta / defaults / luaArity / invoker / isExtension are independent of byVal and shared per MethodInfo*.
-    // byVal / resolveThis / sealed stay per MethodMarshalCtx (struct byobj+byval only forks the thin shell).
+    // paramsMeta / retMeta / defaults / luaArity / invoker are shared per (MethodInfo*, asExtension).
+    // Extension methods bound on their declaring static class have asExtension=false (receive all params including param 0),
+    // while extension methods attached to target types' instance maps have asExtension=true (param 0 is `this`).
+    const bool isExtensionMode = asExtension && MetadataUtil::IsExtensionMethod(method);
+    auto& methodMap = isExtensionMode ? s_extMethodMarshalShared : s_methodMarshalShared;
+    auto& sharedMap = forLuaCallback ? s_luaCallbackMarshalShared : methodMap;
     MethodMarshalShared* shared = nullptr;
-    auto sharedIt = s_methodMarshalShared.find(method);
-    if (sharedIt != s_methodMarshalShared.end())
+    auto sharedIt = sharedMap.find(method);
+    if (sharedIt != sharedMap.end())
     {
         shared = sharedIt->second;
     }
     else
     {
         shared = LuaMetadataAlloc::MallocAnyZeroed<MethodMarshalShared>();
-        shared->isExtension = MetadataUtil::IsExtensionMethod(method);
+        shared->isExtension = isExtensionMode;
         shared->lua2CsInvoker = MethodBridge::ResolveMethodInvoker(method);
         shared->defaults = nullptr;
         shared->retMeta = nullptr;
@@ -661,7 +699,7 @@ MethodMarshalCtx* MetaBinding::CreateMethodMarshalCtx(lua_State* L, const Method
             shared->paramsMeta = LuaMetadataAlloc::CallocArray<const MarshalMetaInfo*>(method->parameters_count);
             for (int i = 0; i < method->parameters_count; i++)
             {
-                const MarshalMetaInfo* meta = MarshalMeta::Create(L, method, i);
+                const MarshalMetaInfo* meta = MarshalMeta::Create(L, method, i, forLuaCallback);
                 shared->paramsMeta[i] = meta;
                 // Extension: luaArity excludes CLR param 0 (this) — matches IMT argStart=2.
                 // out: stackSlots == 0 (spec 03-BYREF §5 / 04-METHOD-OVERLOAD §3.3).
@@ -678,7 +716,7 @@ MethodMarshalCtx* MetaBinding::CreateMethodMarshalCtx(lua_State* L, const Method
                         hasRefParam = true;
                     }
                     if (!(shared->isExtension && i == 0) &&
-                        meta->marshalType != LuaMarshalType::OpaqueValue &&
+                        (isOut || meta->marshalType != LuaMarshalType::OpaqueValue) &&
                         MetadataUtil::IsByRefOutputParameter(method, static_cast<uint8_t>(i)))
                     {
                         if (i < 64)
@@ -755,41 +793,46 @@ MethodMarshalCtx* MetaBinding::CreateMethodMarshalCtx(lua_State* L, const Method
                     firstDefault = i;
                     tempValues[i] = valueSlot;
                     tempObjects[i] = objectSlot;
-                    if (shared->paramsMeta[i]->passByValue)
+                    const MarshalMetaInfo* pm = shared->paramsMeta[i];
+                    if (pm->passByValue ||
+                        (pm->type->byref && pm->typeKlass != nullptr &&
+                         MetadataUtil::IsReferenceType(&pm->typeKlass->byval_arg)))
                         anyObjectDefault = true;
-                    omitSlots += shared->paramsMeta[i]->stackSlots;
+                    omitSlots += pm->stackSlots;
                 }
 
-                IL2CPP_ASSERT(firstDefault >= 0);
-                const uint8_t defaultCount = static_cast<uint8_t>(method->parameters_count - firstDefault);
-                void** valueSlots = LuaMetadataAlloc::CallocArray<void*>(defaultCount);
-                Il2CppObject** objectSlots = nullptr;
-                if (anyObjectDefault)
-                    objectSlots = (Il2CppObject**)il2cpp::gc::GarbageCollector::AllocateFixed(defaultCount * sizeof(Il2CppObject*), nullptr);
-
-                for (uint8_t di = 0; di < defaultCount; ++di)
+                if (firstDefault >= 0)
                 {
-                    const int paramIndex = firstDefault + di;
-                    valueSlots[di] = tempValues[paramIndex];
-                    if (objectSlots != nullptr)
-                        il2cpp::gc::WriteBarrier::GenericStore(&objectSlots[di], tempObjects[paramIndex]);
-                }
+                    const uint8_t defaultCount = static_cast<uint8_t>(method->parameters_count - firstDefault);
+                    void** valueSlots = LuaMetadataAlloc::CallocArray<void*>(defaultCount);
+                    Il2CppObject** objectSlots = nullptr;
+                    if (anyObjectDefault)
+                        objectSlots = (Il2CppObject**)il2cpp::gc::GarbageCollector::AllocateFixed(defaultCount * sizeof(Il2CppObject*), nullptr);
 
-                MethodDefaultArgs* defaults = LuaMetadataAlloc::MallocAnyZeroed<MethodDefaultArgs>();
-                defaults->minLuaArity = luaArity - omitSlots;
-                if (defaults->minLuaArity < 0)
-                    defaults->minLuaArity = 0;
-                defaults->firstDefaultParamIndex = static_cast<uint8_t>(firstDefault);
-                defaults->defaultParamCount = defaultCount;
-                defaults->defaultValueSlots = valueSlots;
-                defaults->defaultObjectSlots = objectSlots;
-                shared->defaults = defaults;
-                shared->lua2CsInvoker = MethodBridge::SelectDefaultInvoker(method);
+                    for (uint8_t di = 0; di < defaultCount; ++di)
+                    {
+                        const int paramIndex = firstDefault + di;
+                        valueSlots[di] = tempValues[paramIndex];
+                        if (objectSlots != nullptr)
+                            il2cpp::gc::WriteBarrier::GenericStore(&objectSlots[di], tempObjects[paramIndex]);
+                    }
+
+                    MethodDefaultArgs* defaults = LuaMetadataAlloc::MallocAnyZeroed<MethodDefaultArgs>();
+                    defaults->minLuaArity = luaArity - omitSlots;
+                    if (defaults->minLuaArity < 0)
+                        defaults->minLuaArity = 0;
+                    defaults->firstDefaultParamIndex = static_cast<uint8_t>(firstDefault);
+                    defaults->defaultParamCount = defaultCount;
+                    defaults->defaultValueSlots = valueSlots;
+                    defaults->defaultObjectSlots = objectSlots;
+                    shared->defaults = defaults;
+                    shared->lua2CsInvoker = MethodBridge::SelectDefaultInvoker(method);
+                }
             }
         }
 
         if (!MetadataUtil::IsVoidType(method->return_type))
-            shared->retMeta = MarshalMeta::Create(L, method, -1);
+            shared->retMeta = MarshalMeta::Create(L, method, -1, forLuaCallback);
 
         int outPushTotal = (shared->retMeta != nullptr) ? (shared->retMeta->stackSlots > 0 ? shared->retMeta->stackSlots : 1) : 0;
         for (int i = 0; i < method->parameters_count && i < 64; i++)
@@ -822,7 +865,7 @@ MethodMarshalCtx* MetaBinding::CreateMethodMarshalCtx(lua_State* L, const Method
         if (needsStackCursor)
             shared->lua2CsInvoker = MethodBridge::SelectDefaultInvoker(method);
 
-        s_methodMarshalShared.insert({method, shared});
+        sharedMap.insert({method, shared});
     }
 
     MethodMarshalCtx*& cachedCtx = isByVal ? shared->byValCtx : shared->byObjCtx;
@@ -924,18 +967,20 @@ static int InvokeResolvedGtapMethod(lua_State* L, const MethodMarshalCtx* ctx, b
     return MethodBridge::InvokeLua2Cs(L, target, isStatic ? 1 : 2, ctx);
 }
 
-static const MethodMarshalCtx* ResolveGtapMethod(lua_State* L, const MethodInfo* const* openMethods, size_t openCount, bool isStatic, bool isByVal, int* prefixCount)
+static const MethodMarshalCtx* ResolveGtapMethod(lua_State* L, const MethodInfo* const* openMethods, size_t openCount, bool isStatic, bool isByVal, int argStart, int* prefixCount)
 {
     *prefixCount = 0;
     if (openMethods == nullptr || openCount == 0)
         return nullptr;
 
-    const int argStart = isStatic ? 1 : 2;
     const int top = lua_gettop(L);
 
-    const MethodMarshalCtx* matched = nullptr;
-    int matchedPrefixCount = 0;
-    int matchCount = 0;
+    struct PrefixBucket
+    {
+        int prefix;
+        std::vector<const MethodMarshalCtx*> methods;
+    };
+    std::vector<PrefixBucket> buckets;
 
     for (size_t i = 0; i < openCount; ++i)
     {
@@ -971,48 +1016,148 @@ static const MethodMarshalCtx* ResolveGtapMethod(lua_State* L, const MethodInfo*
         if (valueArgCount < 0)
             valueArgCount = 0;
 
-        MethodMarshalCtx* closedCtx = MetaBinding::CreateMethodMarshalCtx(L, closed, isByVal);
+        MethodMarshalCtx* closedCtx = MetaBinding::CreateMethodMarshalCtx(L, closed, isByVal, !isStatic && MetadataUtil::IsExtensionMethod(closed));
         const int minArity = GetMinLuaArity(closedCtx);
         const int maxArity = GetMaxLuaArity(closedCtx);
         if (valueArgCount < minArity || valueArgCount > maxArity)
             continue;
 
-        // Zero-arg closed methods (e.g. GetComp<T>()) skip conversion scoring.
-        if (closedCtx->luaArity > 0 || valueArgCount > 0 || HasParamsArray(closedCtx))
+        PrefixBucket* bucket = nullptr;
+        for (auto& b : buckets)
         {
-            if (!MethodOverloadResolver::IsApplicable(L, closedCtx, valueArgStart, valueArgCount))
-                continue;
+            if (b.prefix == n)
+            {
+                bucket = &b;
+                break;
+            }
         }
-
-        matchCount++;
-        if (matchCount == 1)
+        if (bucket == nullptr)
         {
-            matched = closedCtx;
-            matchedPrefixCount = n;
+            buckets.push_back(PrefixBucket{n, {}});
+            bucket = &buckets.back();
+        }
+        bucket->methods.push_back(closedCtx);
+    }
+
+    if (buckets.empty())
+        return nullptr;
+
+    std::vector<std::pair<const MethodMarshalCtx*, int>> resolvedMatches;
+    for (const auto& bucket : buckets)
+    {
+        const int valueArgStart = argStart + bucket.prefix;
+        int valueArgCount = top - valueArgStart + 1;
+        if (valueArgCount < 0)
+            valueArgCount = 0;
+
+        MethodOverloadResolutionResult res = MethodOverloadResolver::ResolveCandidates(
+            L, bucket.methods.data(), bucket.methods.size(), valueArgStart, valueArgCount);
+        if (res.kind == MethodOverloadResolutionKind::BestMatch && res.method != nullptr)
+        {
+            resolvedMatches.emplace_back(res.method, bucket.prefix);
+        }
+        else if (res.kind == MethodOverloadResolutionKind::Ambiguous)
+        {
+            std::string sigs;
+            for (size_t k = 0; k < bucket.methods.size(); ++k)
+            {
+                if (k > 0) sigs += ", ";
+                sigs += bucket.methods[k]->method->name;
+                sigs += MetadataUtil::FormatParameterSignature(bucket.methods[k]->method);
+            }
+            LuaException::ThrowFormat("zlua: ambiguous generic method overload for %s: [%s]",
+                openMethods[0] != nullptr ? openMethods[0]->name : "method", sigs.c_str());
         }
     }
 
-    if (matchCount != 1)
+    if (resolvedMatches.empty())
         return nullptr;
-    *prefixCount = matchedPrefixCount;
-    return matched;
+    if (resolvedMatches.size() > 1)
+    {
+        std::string sigs;
+        for (size_t k = 0; k < resolvedMatches.size(); ++k)
+        {
+            if (k > 0) sigs += ", ";
+            sigs += resolvedMatches[k].first->method->name;
+            sigs += MetadataUtil::FormatParameterSignature(resolvedMatches[k].first->method);
+        }
+        LuaException::ThrowFormat("zlua: ambiguous generic method overload for %s: [%s]",
+            openMethods[0] != nullptr ? openMethods[0]->name : "method", sigs.c_str());
+    }
+
+    *prefixCount = resolvedMatches[0].second;
+    return resolvedMatches[0].first;
 }
 
-static bool TryInvokeGtap(lua_State* L, const MethodInfo* const* openMethods, size_t openCount, const TypeBinding* binding, bool isStatic, bool isByVal, int* outNrets)
+static bool TryInvokeGtap(lua_State* L, const MethodInfo* const* openMethods, size_t openCount, const TypeBinding* binding, bool isStatic, bool isByVal, int argStart, int* outNrets)
 {
     int prefixCount = 0;
-    const MethodMarshalCtx* ctx = ResolveGtapMethod(L, openMethods, openCount, isStatic, isByVal, &prefixCount);
+    const MethodMarshalCtx* ctx = ResolveGtapMethod(L, openMethods, openCount, isStatic, isByVal, argStart, &prefixCount);
     if (ctx == nullptr)
         return false;
 
     // Preserve the shared inflate/GTAP closure intern, but dispatch through its
     // native context. Matching's temporary vectors have already been destroyed.
     InternClosedMethod(L, ctx->method, binding, isStatic, isByVal);
-    const int argStart = isStatic ? 1 : 2;
+    if (isStatic && argStart > 1)
+    {
+        for (int i = 1; i < argStart; ++i)
+            lua_remove(L, 1);
+    }
+    const int removePos = isStatic ? 1 : 2;
     for (int i = 0; i < prefixCount; ++i)
-        lua_remove(L, argStart);
+        lua_remove(L, removePos);
     *outNrets = InvokeResolvedGtapMethod(L, ctx, isStatic);
     return true;
+}
+
+static bool StaticMethodFirstParamAcceptsTypeTable(const MethodMarshalCtx* ctx)
+{
+    if (ctx == nullptr || ctx->method == nullptr)
+        return false;
+    for (uint8_t i = 0; i < ctx->method->parameters_count; ++i)
+    {
+        if (MetadataUtil::IsOutParameter(ctx->method, i))
+            continue;
+        Il2CppClass* p0 = ctx->paramsMeta[i]->typeKlass;
+        if (ctx->paramsParamIndex == static_cast<int8_t>(i) && p0 != nullptr && p0->element_class != nullptr)
+            p0 = p0->element_class;
+        return p0 == il2cpp_defaults.object_class || p0 == MetadataUtil::GetXLuaTableClass() || p0 == MetadataUtil::GetXLuaBaseClass();
+    }
+    return false;
+}
+
+static bool TryResolveStaticColonOverload(lua_State* L, const TypeBinding* binding, const MethodGroups* groups, int top, const MethodMarshalCtx** outCtx)
+{
+    *outCtx = nullptr;
+    if (top < 1 || !lua_istable(L, 1))
+        return false;
+    Il2CppClass* tblKlass = TypeRegistry::TryGetClassFromTypeTable(L, 1);
+    if (tblKlass == nullptr || (binding != nullptr && binding->klass != nullptr && !il2cpp::vm::Class::IsAssignableFrom(binding->klass, tblKlass)))
+        return false;
+
+    // Prefer a genuine dot-call overload whose first parameter accepts Type/object/LuaTable and is applicable.
+    MethodOverloadResolutionResult dotRes = MethodOverloadResolver::Resolve(L, groups, 1, top);
+    if (dotRes.kind == MethodOverloadResolutionKind::BestMatch &&
+        StaticMethodFirstParamAcceptsTypeTable(dotRes.method) &&
+        MethodOverloadResolver::IsApplicable(L, dotRes.method, 1, top))
+    {
+        return false;
+    }
+
+    MethodOverloadResolutionResult colonRes = MethodOverloadResolver::Resolve(L, groups, 2, top - 1);
+    if (colonRes.kind == MethodOverloadResolutionKind::BestMatch &&
+        MethodOverloadResolver::IsApplicable(L, colonRes.method, 2, top - 1))
+    {
+        *outCtx = colonRes.method;
+        return true;
+    }
+    if (colonRes.kind == MethodOverloadResolutionKind::Ambiguous)
+    {
+        std::string typeName = MetadataUtil::GetSignatureTypeName(binding->klass);
+        LuaException::ThrowFormat("zlua: ambiguous method found: %s.%s", typeName.c_str(), colonRes.method->method->name);
+    }
+    return false;
 }
 
 static int InvokeGtapThenFallback(lua_State* L)
@@ -1023,21 +1168,34 @@ static int InvokeGtapThenFallback(lua_State* L)
     IL2CPP_ASSERT(gtap != nullptr);
 
     int nrets = 0;
-    if (TryInvokeGtap(L, gtap->openMethods, gtap->openCount, binding, gtap->isStatic, gtap->isByVal, &nrets))
+    const int baseArgStart = gtap->isStatic ? 1 : 2;
+    if (TryInvokeGtap(L, gtap->openMethods, gtap->openCount, binding, gtap->isStatic, gtap->isByVal, baseArgStart, &nrets))
         return nrets;
 
     if (gtap->isStatic && ShouldSkipStaticColonSelf(L, binding != nullptr ? binding->klass : nullptr, nullptr))
     {
-        lua_remove(L, 1);
-        if (TryInvokeGtap(L, gtap->openMethods, gtap->openCount, binding, gtap->isStatic, gtap->isByVal, &nrets))
+        if (TryInvokeGtap(L, gtap->openMethods, gtap->openCount, binding, gtap->isStatic, gtap->isByVal, 2, &nrets))
             return nrets;
     }
 
-    const MethodMarshalCtx* fallback = gtap->fallbackMethod;
     if (gtap->fallbackGroups != nullptr)
-        fallback = FindBestMethod(L, binding, gtap->fallbackGroups, gtap->isStatic ? 1 : 2);
-    if (fallback != nullptr)
-        return InvokeResolvedGtapMethod(L, fallback, gtap->isStatic);
+    {
+        if (gtap->isStatic)
+        {
+            const MethodMarshalCtx* colonCtx = nullptr;
+            if (TryResolveStaticColonOverload(L, binding, gtap->fallbackGroups, lua_gettop(L), &colonCtx))
+                return MethodBridge::InvokeLua2CsChecked(L, nullptr, 2, colonCtx);
+        }
+        const MethodMarshalCtx* fallback = FindBestMethod(L, binding, gtap->fallbackGroups, baseArgStart);
+        if (fallback != nullptr)
+            return InvokeResolvedGtapMethod(L, fallback, gtap->isStatic);
+    }
+    else if (gtap->fallbackMethod != nullptr)
+    {
+        if (gtap->isStatic && ShouldSkipStaticColonSelf(L, binding != nullptr ? binding->klass : gtap->fallbackMethod->method->klass, gtap->fallbackMethod))
+            return MethodBridge::InvokeLua2CsStaticAt(L, 2, gtap->fallbackMethod);
+        return InvokeResolvedGtapMethod(L, gtap->fallbackMethod, gtap->isStatic);
+    }
 
     const char* methodName = (gtap->openCount > 0 && gtap->openMethods[0] != nullptr) ? gtap->openMethods[0]->name : "?";
     LuaException::ThrowFormat("zlua: cannot invoke open generic method %s without System.Type GTAP prefix "
@@ -1055,15 +1213,15 @@ static int InvokeMethodDirectGeneric(lua_State* L)
     IL2CPP_ASSERT(ctx != nullptr && ctx->method != nullptr);
 
     const MethodInfo* openMethods[1] = {ctx->method};
-    const bool isStatic = MetadataUtil::IsStaticMethod(ctx->method);
+    const bool isStatic = !ctx->isExtension && MetadataUtil::IsStaticMethod(ctx->method);
+    const int baseArgStart = isStatic ? 1 : 2;
     int nrets = 0;
-    if (TryInvokeGtap(L, openMethods, 1, binding, isStatic, ctx->byVal, &nrets))
+    if (TryInvokeGtap(L, openMethods, 1, binding, isStatic, ctx->byVal, baseArgStart, &nrets))
         return nrets;
 
     if (isStatic && ShouldSkipStaticColonSelf(L, binding != nullptr ? binding->klass : ctx->method->klass, nullptr))
     {
-        lua_remove(L, 1);
-        if (TryInvokeGtap(L, openMethods, 1, binding, isStatic, ctx->byVal, &nrets))
+        if (TryInvokeGtap(L, openMethods, 1, binding, isStatic, ctx->byVal, 2, &nrets))
             return nrets;
     }
 
@@ -1151,7 +1309,7 @@ static int InternClosedMethod(lua_State* L, const MethodInfo* method, const Type
     if (it != nmm.end())
         return it->second.closureRef;
 
-    int closureRef = MetaBinding::CreateDirectMethodClosureRef(L, method, binding, MetadataUtil::IsStaticMethod(method), isByVal);
+    int closureRef = MetaBinding::CreateDirectMethodClosureRef(L, method, binding, isStatic, isByVal);
     MetaInfo newMeta = {};
     newMeta.kind = MetaKind::Method;
     newMeta.closureRef = closureRef;
@@ -1161,11 +1319,11 @@ static int InternClosedMethod(lua_State* L, const MethodInfo* method, const Type
 }
 
 /// §3.7 key without method-generic angle brackets (align with Mono / inflate open keys).
-static std::string BuildMethodSignatureKey(const MethodInfo* method)
+static std::string BuildMethodSignatureKey(const MethodInfo* method, bool stripExtensionThis = true)
 {
     std::string name = method->name;
     name += '(';
-    const int paramStart = MetadataUtil::IsExtensionMethod(method) ? 1 : 0;
+    const int paramStart = (stripExtensionThis && MetadataUtil::IsExtensionMethod(method)) ? 1 : 0;
     bool first = true;
     for (int i = paramStart; i < method->parameters_count; i++)
     {
@@ -1190,6 +1348,24 @@ static bool ShouldSkipSignatureResolve(const MethodInfo* method)
     return false;
 }
 
+static const MethodInfo* FindDeclaredMethodBySignatureKey(Il2CppClass* klass, const char* signatureKey, bool isStatic)
+{
+    MetadataUtil::EnsureMethods(klass);
+    for (uint16_t i = 0; i < klass->method_count; ++i)
+    {
+        const MethodInfo* method = klass->methods[i];
+        if (!MetadataUtil::IsPublicMethod(method))
+            continue;
+        if (ShouldSkipSignatureResolve(method))
+            continue;
+        if (MetadataUtil::IsStaticMethod(method) != isStatic)
+            continue;
+        if (BuildMethodSignatureKey(method, !isStatic) == signatureKey)
+            return method;
+    }
+    return nullptr;
+}
+
 static const MethodInfo* FindMethodBySignatureKey(Il2CppClass* ownerKlass, const char* signatureKey, bool isStatic)
 {
     IL2CPP_ASSERT(ownerKlass != nullptr && signatureKey != nullptr);
@@ -1198,19 +1374,42 @@ static const MethodInfo* FindMethodBySignatureKey(Il2CppClass* ownerKlass, const
         if (walk == il2cpp_defaults.object_class || walk == il2cpp_defaults.value_type_class || walk == il2cpp_defaults.enum_class)
             break;
 
-        MetadataUtil::EnsureMethods(walk);
-        for (uint16_t i = 0; i < walk->method_count; ++i)
+        const MethodInfo* found = FindDeclaredMethodBySignatureKey(walk, signatureKey, isStatic);
+        if (found != nullptr)
+            return found;
+    }
+
+    if (!isStatic && il2cpp::vm::Class::IsInterface(ownerKlass))
+    {
+        // Walk inherited interfaces (e.g. IList<T> -> IEnumerable<T> -> IEnumerable) and prefer the most-derived declaring interface.
+        std::vector<Il2CppClass*> queue;
+        std::unordered_set<Il2CppClass*> visited;
+        visited.insert(ownerKlass);
+        queue.push_back(ownerKlass);
+
+        const MethodInfo* bestMethod = nullptr;
+        for (size_t qi = 0; qi < queue.size(); ++qi)
         {
-            const MethodInfo* method = walk->methods[i];
-            if (!MetadataUtil::IsPublicMethod(method))
-                continue;
-            if (ShouldSkipSignatureResolve(method))
-                continue;
-            if (MetadataUtil::IsStaticMethod(method) != isStatic)
-                continue;
-            if (BuildMethodSignatureKey(method) == signatureKey)
-                return method;
+            Il2CppClass* cur = queue[qi];
+            void* iter = nullptr;
+            while (Il2CppClass* iface = il2cpp::vm::Class::GetInterfaces(cur, &iter))
+            {
+                if (!visited.insert(iface).second)
+                    continue;
+                queue.push_back(iface);
+                const MethodInfo* cand = FindDeclaredMethodBySignatureKey(iface, signatureKey, false);
+                if (cand != nullptr)
+                {
+                    if (bestMethod == nullptr ||
+                        (il2cpp::vm::Class::IsAssignableFrom(bestMethod->klass, cand->klass) &&
+                         !il2cpp::vm::Class::IsAssignableFrom(cand->klass, bestMethod->klass)))
+                    {
+                        bestMethod = cand;
+                    }
+                }
+            }
         }
+        return bestMethod;
     }
     return nullptr;
 }
@@ -1251,7 +1450,7 @@ int MetaBinding::TryResolveSignatureMethodAndPush(lua_State* L, TypeBinding* bin
 
 int MetaBinding::CreateDirectMethodClosureRef(lua_State* L, const MethodInfo* method, const TypeBinding* binding, bool isStatic, bool isByVal)
 {
-    MethodMarshalCtx* ctx = CreateMethodMarshalCtx(L, method, isByVal);
+    MethodMarshalCtx* ctx = CreateMethodMarshalCtx(L, method, isByVal, !isStatic && MetadataUtil::IsExtensionMethod(method));
     lua_pushnumber(L, (lua_Number)(int)(method->is_generic ? ClosureKind::DirectGeneric : ClosureKind::Direct));
     lua_pushlightuserdata(L, (void*)binding);
     lua_pushlightuserdata(L, ctx);
@@ -1341,21 +1540,9 @@ static int InvokeStaticMethodDispatch(lua_State* L)
     const TypeBinding* binding = (const TypeBinding*)lua_touserdata(L, lua_upvalueindex(kUpvalueIndexBinding));
     const MethodGroups* groups = (const MethodGroups*)lua_touserdata(L, lua_upvalueindex(kUpvalueIndexGroupsOrCtx));
     const int top = lua_gettop(L);
-    if (ZLUA_UNLIKELY(top >= 1 && lua_istable(L, 1)))
-    {
-        Il2CppClass* tblKlass = TypeRegistry::TryGetClassFromTypeTable(L, 1);
-        if (tblKlass != nullptr && (binding == nullptr || binding->klass == nullptr || il2cpp::vm::Class::IsAssignableFrom(binding->klass, tblKlass)))
-        {
-            MethodOverloadResolutionResult colonRes = MethodOverloadResolver::Resolve(L, groups, 2, top - 1);
-            if (colonRes.kind == MethodOverloadResolutionKind::BestMatch)
-                return MethodBridge::InvokeLua2CsChecked(L, nullptr, 2, colonRes.method);
-            if (colonRes.kind == MethodOverloadResolutionKind::Ambiguous)
-            {
-                std::string typeName = MetadataUtil::GetSignatureTypeName(binding->klass);
-                LuaException::ThrowFormat("zlua: ambiguous method found: %s.%s", typeName.c_str(), colonRes.method->method->name);
-            }
-        }
-    }
+    const MethodMarshalCtx* colonCtx = nullptr;
+    if (ZLUA_UNLIKELY(TryResolveStaticColonOverload(L, binding, groups, top, &colonCtx)))
+        return MethodBridge::InvokeLua2CsChecked(L, nullptr, 2, colonCtx);
     const int argStart = 1;
     const MethodMarshalCtx* ctx = FindBestMethod(L, binding, groups, argStart);
 
@@ -1534,7 +1721,7 @@ static void RegisterProperties(lua_State* L, Il2CppClass* klass, bool includeNon
     }
 }
 
-static MethodGroups* CreateMethodGroups(lua_State* L, const std::vector<const MethodInfo*>& methods, bool isByVal)
+static MethodGroups* CreateMethodGroups(lua_State* L, const std::vector<const MethodInfo*>& methods, bool isStatic, bool isByVal)
 {
     IL2CPP_ASSERT(methods.size() > 1);
 
@@ -1543,7 +1730,7 @@ static MethodGroups* CreateMethodGroups(lua_State* L, const std::vector<const Me
 
     for (const MethodInfo* method : methods)
     {
-        const MethodMarshalCtx* ctx = MetaBinding::CreateMethodMarshalCtx(L, method, isByVal);
+        const MethodMarshalCtx* ctx = MetaBinding::CreateMethodMarshalCtx(L, method, isByVal, !isStatic && MetadataUtil::IsExtensionMethod(method));
         const bool hasParams = HasParamsArray(ctx);
         // params: register into all small buckets + large (unbounded expand).
         // outParamCount: also register into buckets up to luaArity + outParamCount for trailing xLua out placeholders.
@@ -1724,7 +1911,7 @@ static void SetupCtorMethod(lua_State* L, TypeBinding* binding, const std::vecto
         break;
     default:
         binding->uniqueCtorMethod = nullptr;
-        binding->ctorGroups = CreateMethodGroups(L, ctorMethods, isByVal);
+        binding->ctorGroups = CreateMethodGroups(L, ctorMethods, /*isStatic*/ false, isByVal);
         break;
     }
 
@@ -1782,10 +1969,54 @@ static void SetupCtorMethod(lua_State* L, TypeBinding* binding, const std::vecto
     }
 }
 
+static int GetInheritanceDistance(Il2CppClass* derivedKlass, Il2CppClass* declaringKlass)
+{
+    if (derivedKlass == nullptr || declaringKlass == nullptr)
+        return INT_MAX;
+    int dist = 0;
+    for (Il2CppClass* walk = derivedKlass; walk != nullptr; walk = walk->parent, ++dist)
+    {
+        if (walk == declaringKlass)
+            return dist;
+    }
+    return INT_MAX;
+}
+
+static bool ExistingMemberHidesMethodGroup(Il2CppClass* targetKlass, const NameMetaMap& map, const char* name,
+                                           const std::vector<const MethodInfo*>& overloads, bool isStatic)
+{
+    auto it = map.find(name);
+    if (it == map.end())
+        return false;
+    Il2CppClass* existingOwner = nullptr;
+    if (it->second.kind == MetaKind::Field && it->second.field != nullptr && it->second.field->field != nullptr)
+        existingOwner = it->second.field->field->parent;
+    else if (it->second.kind == MetaKind::Property && it->second.property != nullptr && it->second.property->property != nullptr)
+        existingOwner = it->second.property->property->parent;
+    else
+        return false;
+
+    const int existingDist = GetInheritanceDistance(targetKlass, existingOwner);
+    int minMethodDist = INT_MAX;
+    for (const MethodInfo* m : overloads)
+    {
+        if (m == nullptr)
+            continue;
+        if (!isStatic && MetadataUtil::IsExtensionMethod(m))
+            continue;
+        int d = GetInheritanceDistance(targetKlass, m->klass);
+        if (d < minMethodDist)
+            minMethodDist = d;
+    }
+    return existingDist < minMethodDist;
+}
+
 static void RegisterMethodGroup(lua_State* L, TypeBinding* binding, const char* name, const std::vector<const MethodInfo*>& overloads, bool isStatic, bool isByVal,
                                 NameMetaMap& map)
 {
     IL2CPP_ASSERT(overloads.size() > 0 && name != nullptr);
+    if (ExistingMemberHidesMethodGroup(binding->klass, map, name, overloads, isStatic))
+        return;
     if (overloads.size() == 1)
     {
         MetaInfo info = {};
@@ -1798,7 +2029,7 @@ static void RegisterMethodGroup(lua_State* L, TypeBinding* binding, const char* 
     {
         MetaInfo info = {};
         info.kind = MetaKind::Method;
-        MethodGroups* groups = CreateMethodGroups(L, overloads, isByVal);
+        MethodGroups* groups = CreateMethodGroups(L, overloads, isStatic, isByVal);
 #if ZLUA_FAST_METATABLE && defined(ZLUA_FASTMT_V3)
         info.closureRef = CreateMethodDispatchClosureRef(L, binding, groups, isStatic ? InvokeStaticMethodDispatch : zlua_fast_call_overload);
 #else
@@ -1813,6 +2044,8 @@ static void RegisterGenericMethodGroup(lua_State* L, TypeBinding* binding, const
                                        NameMetaMap& map)
 {
     IL2CPP_ASSERT(overloads.size() > 0 && name != nullptr);
+    if (ExistingMemberHidesMethodGroup(binding->klass, map, name, overloads, isStatic))
+        return;
     NameMetaMap::iterator existing = map.find(name);
     if (existing != map.end() && existing->second.kind == MetaKind::Method)
     {
@@ -1837,14 +2070,25 @@ static void RegisterGenericMethodGroup(lua_State* L, TypeBinding* binding, const
     // Full-signature keys are lazy (§3.7); do not Bind-pre-register.
 }
 
-static bool HasSameMethodSignature(const MethodInfo* a, const MethodInfo* b)
+static bool HasSameMethodSignature(const MethodInfo* a, const MethodInfo* b, bool stripExtensionThis)
 {
     if (a == nullptr || b == nullptr)
         return false;
+    if (a == b)
+        return true;
+    const bool aExt = MetadataUtil::IsExtensionMethod(a);
+    const bool bExt = MetadataUtil::IsExtensionMethod(b);
+    if (stripExtensionThis && aExt && bExt)
+    {
+        // Keep all distinct extension method candidates in the overload group so
+        // MethodOverloadResolver can pick the most-specific receiver (e.g. Derived over Base)
+        // or report ambiguity when two extension classes declare identical receiver signatures.
+        return false;
+    }
     if (MetadataUtil::IsStaticMethod(a) != MetadataUtil::IsStaticMethod(b))
     {
         // An instance method and an extension method share the same Lua call group; allow deduping by effective Lua params.
-        if (!MetadataUtil::IsExtensionMethod(a) && !MetadataUtil::IsExtensionMethod(b))
+        if (!stripExtensionThis || (!aExt && !bExt))
             return false;
     }
     const bool aGen = il2cpp::vm::Method::IsGeneric(a);
@@ -1853,8 +2097,8 @@ static bool HasSameMethodSignature(const MethodInfo* a, const MethodInfo* b)
         return false;
     if (aGen && MetadataUtil::GetMethodGenericParameterCount(a) != MetadataUtil::GetMethodGenericParameterCount(b))
         return false;
-    const uint8_t aStart = MetadataUtil::IsExtensionMethod(a) ? 1 : 0;
-    const uint8_t bStart = MetadataUtil::IsExtensionMethod(b) ? 1 : 0;
+    const uint8_t aStart = (stripExtensionThis && aExt) ? 1 : 0;
+    const uint8_t bStart = (stripExtensionThis && bExt) ? 1 : 0;
     const int aCount = static_cast<int>(a->parameters_count) - static_cast<int>(aStart);
     const int bCount = static_cast<int>(b->parameters_count) - static_cast<int>(bStart);
     if (aCount != bCount)
@@ -1867,17 +2111,17 @@ static bool HasSameMethodSignature(const MethodInfo* a, const MethodInfo* b)
     return true;
 }
 
-static void AppendMethodIfNotHidden(std::vector<const MethodInfo*>& list, const MethodInfo* method)
+static void AppendMethodIfNotHidden(std::vector<const MethodInfo*>& list, const MethodInfo* method, bool stripExtensionThis)
 {
     for (size_t i = 0; i < list.size(); ++i)
     {
-        if (HasSameMethodSignature(list[i], method))
+        if (HasSameMethodSignature(list[i], method, stripExtensionThis))
             return;
     }
     list.push_back(method);
 }
 
-static void AddToMethodGroup(const std::vector<const MethodInfo*>& methods, MethodGroupMap& methodGroups, MethodGroupMap& genericMethods)
+static void AddToMethodGroup(const std::vector<const MethodInfo*>& methods, MethodGroupMap& methodGroups, MethodGroupMap& genericMethods, bool stripExtensionThis)
 {
     std::string alias;
     for (const MethodInfo* method : methods)
@@ -1888,15 +2132,15 @@ static void AddToMethodGroup(const std::vector<const MethodInfo*>& methods, Meth
         alias.clear();
         if (MetadataUtil::TryReadLuaAlias(method, alias) && !alias.empty())
         {
-            AppendMethodIfNotHidden(mg[CopyRuntimeAliasKey(alias)], method);
+            AppendMethodIfNotHidden(mg[CopyRuntimeAliasKey(alias)], method, stripExtensionThis);
         }
         else if (AliasXmlTable::TryGetAlias(method, alias) && !alias.empty())
         {
-            AppendMethodIfNotHidden(mg[CopyRuntimeAliasKey(alias)], method);
+            AppendMethodIfNotHidden(mg[CopyRuntimeAliasKey(alias)], method, stripExtensionThis);
         }
         else
         {
-            AppendMethodIfNotHidden(mg[method->name], method);
+            AppendMethodIfNotHidden(mg[method->name], method, stripExtensionThis);
         }
     }
 }
@@ -1908,6 +2152,43 @@ static bool IsOpenGenericMethod(const MethodInfo* method)
     if (il2cpp::metadata::GenericMetadata::ContainsGenericParameters(method))
         return true;
     return false;
+}
+
+// Match the generic definition on the receiver, its bases, or its implemented
+// interfaces. The inflated parameter is checked against self at invocation.
+static bool HasReceiverDefinition(Il2CppClass* klass, Il2CppClass* definition)
+{
+    for (Il2CppClass* walk = klass; walk != nullptr; walk = walk->parent)
+    {
+        if (walk->generic_class != nullptr && il2cpp::vm::GenericClass::GetTypeDefinition(walk->generic_class) == definition)
+            return true;
+        if (il2cpp::vm::Class::IsInterface(definition))
+        {
+            void* iter = nullptr;
+            while (Il2CppClass* iface = il2cpp::vm::Class::GetInterfaces(walk, &iter))
+            {
+                if (HasReceiverDefinition(iface, definition))
+                    return true;
+            }
+        }
+    }
+    return false;
+}
+
+static bool CanBindExtensionReceiver(const Il2CppType* receiver, Il2CppClass* target)
+{
+    if (receiver->type == IL2CPP_TYPE_MVAR)
+        return true;
+    Il2CppClass* receiverClass = il2cpp::vm::Class::FromIl2CppType(receiver);
+    if (receiverClass == nullptr)
+        return false;
+    if (!il2cpp::metadata::GenericMetadata::ContainsGenericParameters(receiver))
+        return il2cpp::vm::Class::IsAssignableFrom(receiverClass, target);
+    if (receiver->type == IL2CPP_TYPE_SZARRAY || receiver->type == IL2CPP_TYPE_ARRAY)
+        return target->rank == receiverClass->rank;
+    if (receiverClass->generic_class == nullptr)
+        return false;
+    return HasReceiverDefinition(target, il2cpp::vm::GenericClass::GetTypeDefinition(receiverClass->generic_class));
 }
 
 static void CollectExtensionMethods(Il2CppClass* klass, std::vector<const MethodInfo*>& outMethods)
@@ -1954,6 +2235,10 @@ static void CollectExtensionMethods(Il2CppClass* klass, std::vector<const Method
     for (size_t c = 0; c < extensionClasses.size(); ++c)
     {
         Il2CppClass* extKlass = extensionClasses[c];
+        // Method type arguments come from the call. An open declaring type would
+        // need a separate set of class type arguments that the binding cannot supply.
+        if (extKlass->is_generic || il2cpp::metadata::GenericMetadata::ContainsGenericParameters(extKlass))
+            continue;
         MetadataUtil::EnsureMethods(extKlass);
         for (uint16_t i = 0; i < extKlass->method_count; ++i)
         {
@@ -1964,17 +2249,10 @@ static void CollectExtensionMethods(Il2CppClass* klass, std::vector<const Method
                 continue;
             if (!MetadataUtil::IsExtensionMethod(method))
                 continue;
-            if (IsOpenGenericMethod(method))
-                continue;
             if (method->parameters_count < 1)
                 continue;
 
-            const Il2CppType* p0Type = method->parameters[0];
-            Il2CppClass* p0Klass = il2cpp::vm::Class::FromIl2CppType(p0Type);
-            if (p0Klass == nullptr)
-                continue;
-            // P0.IsAssignableFrom(T) — Class::IsAssignableFrom(to, from)
-            if (!il2cpp::vm::Class::IsAssignableFrom(p0Klass, klass))
+            if (!CanBindExtensionReceiver(method->parameters[0], klass))
                 continue;
 
             outMethods.push_back(method);
@@ -2031,12 +2309,12 @@ static void BuildBinding(lua_State* L, TypeBinding* binding)
     MethodGroupMap instanceGenericMethods;
     MethodGroupMap staticGenericMethods;
 
-    AddToMethodGroup(staticMethods, staticGroups, staticGenericMethods);
-    AddToMethodGroup(instanceMethods, instanceGroups, instanceGenericMethods);
+    AddToMethodGroup(staticMethods, staticGroups, staticGenericMethods, false);
+    AddToMethodGroup(instanceMethods, instanceGroups, instanceGenericMethods, true);
 
     std::vector<const MethodInfo*> extensionMethods;
     CollectExtensionMethods(klass, extensionMethods);
-    AddToMethodGroup(extensionMethods, instanceGroups, instanceGenericMethods);
+    AddToMethodGroup(extensionMethods, instanceGroups, instanceGenericMethods, true);
 
     for (const auto& kv : staticGroups)
     {
@@ -2307,11 +2585,11 @@ void MetaBinding::EnablePrivateAccessible(lua_State* L, Il2CppClass* klass)
     MethodGroupMap instanceGroups;
     MethodGroupMap instanceGenericMethods;
     MethodGroupMap staticGenericMethods;
-    AddToMethodGroup(staticMethods, staticGroups, staticGenericMethods);
-    AddToMethodGroup(instanceMethods, instanceGroups, instanceGenericMethods);
+    AddToMethodGroup(staticMethods, staticGroups, staticGenericMethods, false);
+    AddToMethodGroup(instanceMethods, instanceGroups, instanceGenericMethods, true);
     std::vector<const MethodInfo*> extensionMethods;
     CollectExtensionMethods(klass, extensionMethods);
-    AddToMethodGroup(extensionMethods, instanceGroups, instanceGenericMethods);
+    AddToMethodGroup(extensionMethods, instanceGroups, instanceGenericMethods, true);
 
     std::unordered_set<const char*, CsStringHash, CsStringEqual> updatedStatic;
     std::unordered_set<const char*, CsStringHash, CsStringEqual> updatedByObj;

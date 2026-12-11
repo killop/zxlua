@@ -120,4 +120,37 @@ void LuaUtil::ThrowPCallErrorAndPop(lua_State* L, int popCount)
     lua_pop(L, popCount);
     LuaException::Throw(msg);
 }
+
+static int ProtectedGetFieldTrampoline(lua_State* L)
+{
+    lua_gettable(L, 1);
+    return 1;
+}
+
+int LuaUtil::ProtectedGetField(lua_State* L, int tableIndex, const char* key)
+{
+    const int absIdx = lua_absindex(L, tableIndex);
+    if (ZLUA_UNLIKELY(!lua_checkstack(L, 4)))
+        LuaException::Throw("zlua: Lua stack overflow");
+    if (lua_istable(L, absIdx))
+    {
+        if (lua_getmetatable(L, absIdx) == 0)
+        {
+            lua_pushstring(L, key);
+            lua_rawget(L, absIdx);
+            return lua_type(L, -1);
+        }
+        lua_pop(L, 1);
+    }
+    lua_pushcfunction(L, ProtectedGetFieldTrampoline);
+    lua_pushvalue(L, absIdx);
+    lua_pushstring(L, key);
+    if (ProtectedLuaCall(L, 2, 1, 0) != LUA_OK)
+    {
+        std::string err = FormatErrorObject(L, -1);
+        lua_pop(L, 1);
+        LuaException::Throw(err);
+    }
+    return lua_type(L, -1);
+}
 } // namespace zlua

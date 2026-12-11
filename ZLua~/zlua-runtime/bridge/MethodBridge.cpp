@@ -84,6 +84,14 @@ static void FillDefaultParam(const MethodMarshalCtx* ctx, uint8_t paramIndex, vo
         *outParam = *passByValueTemp;
         return;
     }
+    if (paramMeta->type->byref && paramMeta->typeKlass != nullptr &&
+        MetadataUtil::IsReferenceType(&paramMeta->typeKlass->byval_arg))
+    {
+        IL2CPP_ASSERT(defaults->defaultObjectSlots != nullptr);
+        *reinterpret_cast<Il2CppObject**>(allocaStorage) = defaults->defaultObjectSlots[slot];
+        *outParam = allocaStorage;
+        return;
+    }
 
     IL2CPP_ASSERT(defaults->defaultValueSlots != nullptr && defaults->defaultValueSlots[slot] != nullptr);
     std::memcpy(allocaStorage, defaults->defaultValueSlots[slot], static_cast<size_t>(paramMeta->size));
@@ -307,13 +315,14 @@ int MethodBridge::DefaultInvokeLuaMethod(lua_State* L, void* target, int argStar
                 LuaException::Throw("zlua: Lua stack overflow for out values");
         }
 
-        // Write back updated ByVal/boxed struct values for `ref` struct arguments.
+        // Write back updated ByVal/boxed struct values for `ref` struct arguments (including `this ref` extensions).
         for (uint8_t i = 0; i < paramCount; i++)
         {
             if (refSlots[i] > 0 && !isOpaqueRef[i])
             {
-                const bool isOutPush = (i < 64) ? ((ctx->byRefOutParamMask & (1ULL << i)) != 0) : MetadataUtil::IsByRefOutputParameter(method, i);
-                if (isOutPush)
+                const bool shouldWriteBack = (i < 64 && (ctx->byRefOutParamMask & (1ULL << i)) != 0) ||
+                                             MetadataUtil::IsByRefOutputParameter(method, i);
+                if (shouldWriteBack)
                 {
                     const MarshalMetaInfo* paramMeta = ctx->paramsMeta[i];
                     if (paramMeta->typeKlass != nullptr && MetadataUtil::IsValueTypeClass(paramMeta->typeKlass) &&

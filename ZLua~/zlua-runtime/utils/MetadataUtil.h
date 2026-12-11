@@ -94,6 +94,8 @@ public:
     static Il2CppClass* GetDecimalClass();
     static bool IsSystemDecimalClass(Il2CppClass* klass);
     static const MethodInfo* GetDecimalCtorDouble();
+    static const MethodInfo* GetDecimalCtorInt64();
+    static const MethodInfo* GetDecimalCtorUInt64();
     static const MethodInfo* GetDecimalToDouble();
     static const std::vector<Il2CppClass*>& GetXLuaExtensionClasses();
     static Il2CppClass* GetIEnumerableClass();
@@ -111,6 +113,7 @@ public:
     static bool IsXLuaRawObject(Il2CppObject* obj);
     static Il2CppObject* UnwrapXLuaRawObject(Il2CppObject* obj);
     static bool TryGetXLuaTableProxyRef(Il2CppObject* obj, int32_t* outLuaRef);
+    static bool CanCastLuaTableToInterface(Il2CppClass* klass);
 
     static Il2CppClass* FindTypeAcrossAssemblies(const char* className);
     static void RegisterTypeAlias(Il2CppClass* klass, const char* aliasTypeName);

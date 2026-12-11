@@ -96,7 +96,7 @@ const MethodMarshalCtx* DelegateBridge::GetOrCreateMethodMarshalCtx(lua_State* L
     if (it != s_methodToMarshalCtx.end())
         return it->second;
 
-    const MethodMarshalCtx* ctx = MetaBinding::CreateMethodMarshalCtx(L, method, false);
+    const MethodMarshalCtx* ctx = MetaBinding::CreateMethodMarshalCtx(L, method, false, false, /*forLuaCallback*/ true);
     s_methodToMarshalCtx.insert({method, ctx});
     return ctx;
 }
@@ -112,7 +112,7 @@ const MethodMarshalCtx* DelegateBridge::GetOrCreateInvokeMarshalCtx(lua_State* L
     const MethodInfo* invokeMethod = il2cpp::vm::Runtime::GetDelegateInvoke(delegateClass);
     if (invokeMethod == nullptr)
         LuaException::ThrowFormat("zlua: delegate type %s has no Invoke method", MetadataUtil::GetTypeFullName(delegateClass));
-    const MethodMarshalCtx* ctx = GetOrCreateMethodMarshalCtx(L, invokeMethod);
+    const MethodMarshalCtx* ctx = MetaBinding::CreateMethodMarshalCtx(L, invokeMethod, false);
     s_delegateKlassToInvokeCtx.insert({delegateClass, ctx});
     return ctx;
 }
@@ -131,7 +131,7 @@ void DelegateBridge::PopDelegateReturn(lua_State* L, int slot, void* outAddr, co
 void DelegateBridge::PopDelegateByRefOut(lua_State* L, int slot, void* outAddr, const MarshalMetaInfo* paramMeta)
 {
     IL2CPP_ASSERT(outAddr != nullptr && paramMeta != nullptr);
-    if (paramMeta->stackSlots <= 1 && lua_isnoneornil(L, slot))
+    if (OutPushSlotCount(paramMeta) <= 1 && lua_isnoneornil(L, slot))
     {
         if (paramMeta->typeKlass != nullptr && MetadataUtil::IsReferenceType(&paramMeta->typeKlass->byval_arg))
         {

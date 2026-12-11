@@ -63,6 +63,7 @@ namespace zlua
 lua_State* LuaEnv::g_state = nullptr;
 uintptr_t LuaEnv::g_domainId = 0;
 int LuaEnv::g_errorHandlerRef = LUA_NOREF;
+int LuaEnv::g_collectGarbageRef = LUA_NOREF;
 
 static std::vector<int> s_pendingRefReleases;
 static baselib::ReentrantLock s_pendingRefReleasesMutex;
@@ -200,6 +201,15 @@ void LuaEnv::Initialize()
         // Open standard Lua libraries BEFORE globals.lua so __zluaErrorHandler can capture
         // immutable upvalues for debug.traceback and tostring.
         luaL_openlibs(g_state);
+        if (lua_getglobal(g_state, "collectgarbage") == LUA_TFUNCTION)
+        {
+            g_collectGarbageRef = luaL_ref(g_state, LUA_REGISTRYINDEX);
+        }
+        else
+        {
+            lua_pop(g_state, 1);
+            g_collectGarbageRef = LUA_NOREF;
+        }
         RegisterGlobals();
         RegisterLibs();
         ObjectRegistry::Initialize(g_state);
@@ -268,6 +278,7 @@ void LuaEnv::Shutdown()
     StructMarshal::ShutdownState();
 #endif
     g_errorHandlerRef = LUA_NOREF;
+    g_collectGarbageRef = LUA_NOREF;
     StructRegistry::Shutdown(nullptr);
     StringMarshal::ClearScratch();
 }

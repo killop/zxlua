@@ -42,6 +42,8 @@
 #include "vm/Object.h"
 #include "vm/Runtime.h"
 
+#include <cstdio>
+
 extern "C"
 {
 #include "lua/zlua_fastmt.h"
@@ -386,8 +388,33 @@ extern "C" LUA_API int zlua_fast_direct_get(lua_State* L, const void* rawCtx, vo
         if (ZLUA_UNLIKELY(o == nullptr || !lua_checkstack(L, 2)))
             return 0;
         Il2CppString* s = *reinterpret_cast<Il2CppString* const*>(reinterpret_cast<const uint8_t*>(o) + ctx->directOffset);
-        StringMarshal::Push(L, s);
-        return 4;
+        Il2CppException* caughtIl2Cpp = nullptr;
+        char errBuf[512];
+        bool hasStdErr = false;
+        try
+        {
+            StringMarshal::Push(L, s);
+            return 4;
+        }
+        catch (const Il2CppExceptionWrapper& e)
+        {
+            caughtIl2Cpp = e.ex;
+        }
+        catch (const std::exception& e)
+        {
+            std::snprintf(errBuf, sizeof(errBuf), "%s", e.what() != nullptr ? e.what() : "zlua: string push error");
+            hasStdErr = true;
+        }
+        catch (...)
+        {
+            std::snprintf(errBuf, sizeof(errBuf), "zlua: unknown C++ exception in RefObjFieldString");
+            hasStdErr = true;
+        }
+        if (caughtIl2Cpp != nullptr)
+            LuaException::CallLuaError(L, caughtIl2Cpp);
+        if (hasStdErr)
+            luaL_error(L, "%s", errBuf);
+        return 0;
     }
     case FastDirectKind::RefObjFieldBlittableStruct:
     {

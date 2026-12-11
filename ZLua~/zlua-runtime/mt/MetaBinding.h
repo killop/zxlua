@@ -157,7 +157,7 @@ class MetaBinding
 {
   public:
     static TypeBinding* EnsureBinding(lua_State* L, Il2CppClass* klass);
-    static MethodMarshalCtx* CreateMethodMarshalCtx(lua_State* L, const MethodInfo* method, bool isByVal);
+    static MethodMarshalCtx* CreateMethodMarshalCtx(lua_State* L, const MethodInfo* method, bool isByVal, bool asExtension = false, bool forLuaCallback = false);
     static int CreateDirectMethodClosureRef(lua_State* L, const MethodInfo* method, const TypeBinding* binding, bool isStatic, bool isByVal);
     // static int PushMethodClosure(lua_State* L, const MethodInfo* method, bool isStatic);
     static bool IsDirectMethodClosure(lua_State* L, int closureStackIndex);

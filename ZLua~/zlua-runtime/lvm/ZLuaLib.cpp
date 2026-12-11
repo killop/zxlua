@@ -608,16 +608,17 @@ static int ZLuaToTable(lua_State* L)
 {
     ZLUA_TRY_BEGIN()
     if (lua_gettop(L) != 1)
-        LuaException::Throw("zlua argument mismatch: zlua.to_table expects (szarray)");
+        LuaException::Throw("zlua argument mismatch: zlua.to_table expects a one-dimensional array");
 
     Il2CppObject* obj = ObjectRegistry::Pop(L, 1);
     if (obj == nullptr)
     {
         return 0;
     }
-    if (obj->klass->byval_arg.type != IL2CPP_TYPE_SZARRAY)
+    Il2CppClass* klass = obj->klass;
+    if (klass->rank != 1 || (klass->byval_arg.type != IL2CPP_TYPE_SZARRAY && klass->byval_arg.type != IL2CPP_TYPE_ARRAY))
     {
-        LuaException::ThrowFormat("zlua argument mismatch: expected szarray, got: %s.%s", obj->klass->namespaze, obj->klass->name);
+        LuaException::ThrowFormat("zlua argument mismatch: expected szarray or rank-one bounded array, got: %s.%s", klass->namespaze, klass->name);
     }
     Il2CppArray* array = (Il2CppArray*)obj;
     ArrayMarshal::PushAsTable(L, array);

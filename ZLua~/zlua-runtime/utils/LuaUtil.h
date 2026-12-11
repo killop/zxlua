@@ -57,6 +57,9 @@ class LuaUtil
     /// Convert the Lua error object at index to a non-empty message string.
     static std::string FormatErrorObject(lua_State* L, int index);
 
+    /// Read table[key] onto top of stack safely (lua_rawget when no metatable; lua_pcall otherwise).
+    static int ProtectedGetField(lua_State* L, int tableIndex, const char* key);
+
     static inline int ToLuaRef(lua_State* L)
     {
         return luaL_ref(L, LUA_REGISTRYINDEX);
