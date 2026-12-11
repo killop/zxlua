@@ -50,6 +50,7 @@ struct JitVec {
   T *data () { return data_; }
   const T *data () const { return data_; }
   T &back () { return data_[size_ - 1]; }
+  void pop_back () { if (size_ > 0) --size_; }
   T &operator[] (size_t i) { return data_[i]; }
   const T &operator[] (size_t i) const { return data_[i]; }
   void clear () { size_ = 0; }
@@ -80,6 +81,7 @@ enum GuardKind : uint8_t {
   JG_UPVAL_TABLE_CHAIN = 8,/* cl->upvals[uvIdx]->v is Table* == ptrA && shape_ver == u32A && *slot == ptrB (Table*) */
   JG_TABLE_SLOT_TABLE = 9, /* Table* ptrA has shape_ver == u32A && *slot == ptrB (Table*) */
   JG_REG_FUNC = 10,        /* base[luaReg] is LUA_TFUNCTION (LClosure or CClosure) */
+  JG_TABLE_SHAPE = 11,     /* Table* ptrA has zlua_shape_ver == u32A */
 };
 
 struct EntryGuard {
@@ -104,6 +106,8 @@ enum IROpKind : uint8_t {
   JOP_ADD_I64,             /* dst = srcA + srcB (or immI64 if srcB == 0xFF) */
   JOP_SUB_I64,             /* dst = srcA - srcB */
   JOP_MUL_I64,             /* dst = srcA * srcB */
+  JOP_IDIV_I64,            /* dst = floor(srcA / srcB), Lua 5.3 integer floor division */
+  JOP_MOD_I64,             /* dst = srcA - floor(srcA / srcB) * srcB, Lua 5.3 floor modulo */
   JOP_ADD_F64,             /* dst = srcA + srcB */
   JOP_SUB_F64,             /* dst = srcA - srcB */
   JOP_MUL_F64,             /* dst = srcA * srcB */
@@ -133,8 +137,12 @@ enum IROpKind : uint8_t {
 
   JOP_SZARRAY_GET_I32,     /* bounds-check srcB (or immI64 if srcB==0xFF) < arr.len; dst(i64) = arr[idx] */
   JOP_SZARRAY_SET_I32,     /* bounds-check srcB (or immI64) < arr.len; guard int32(srcC); arr[idx] = (int32)srcC */
+  JOP_SZARRAY_GET_ZVEC3,   /* bounds-check idx < arr.len; dst(v3) = *(float3*)&arr[idx] */
+  JOP_SZARRAY_SET_ZVEC3,   /* bounds-check idx < arr.len; *(float3*)&arr[idx] = srcC(v3) */
   JOP_LIST_GET_I32,        /* load _size(u32B); bounds-check idx < _size; load _items(u32A); dst(i64) = items[idx] */
   JOP_LIST_SET_I32,        /* bounds-check + store + _version(u32C)++ */
+  JOP_LIST_GET_ZVEC3,      /* bounds-check idx < _size & _items.len; dst(v3) = *(float3*)&items[idx] */
+  JOP_LIST_SET_ZVEC3,      /* bounds-check + store float3 + _version(u32C)++ */
 
   /* Direct C# calls via exception-safe C++ trampolines. */
   JOP_CALL_INST_I4_I4_R4,  /* dst(i64) = tramp(ptrA=fn, ptrB=mi, self=srcA, a0=srcB/imm, a1=srcC/imm) */

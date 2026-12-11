@@ -64,7 +64,7 @@ typedef int (*ZLuaJitLoopEntry)(ZLuaJitExecCtx *ctx);
 
 /* Lifecycle & VM integration hooks. */
 void zlua_jit_close_state (global_State *g);
-void zlua_jit_free_proto (Proto *p);
+void zlua_jit_free_proto (lua_State *L, Proto *p);
 
 /*
 ** Called from OP_FORLOOP in luaV_execute when the loop counter stays in bounds.
@@ -73,10 +73,18 @@ void zlua_jit_free_proto (Proto *p);
 **   1 = JIT completed the loop (ci->u.l.savedpc points past OP_FORLOOP)
 **   2 = JIT deoptimized (ci->u.l.savedpc points at exact failing instruction; interpreter resumes)
 */
-int zlua_jit_exec_or_compile_loop (lua_State *L, CallInfo *ci, LClosure *cl, int forLoopPc);
+#if defined(__GNUC__) || defined(__clang__)
+#define ZLUA_JIT_NOINLINE __attribute__((noinline))
+#elif defined(_MSC_VER)
+#define ZLUA_JIT_NOINLINE __declspec(noinline)
+#else
+#define ZLUA_JIT_NOINLINE
+#endif
+
+int ZLUA_JIT_NOINLINE zlua_jit_exec_or_compile_loop (lua_State *L, CallInfo *ci, LClosure *cl, int forLoopPc);
 
 /* Called from zlua_fast_pcall_prim when a hot Lua Proto lacks a native C entrypoint. */
-void zlua_jit_try_compile_direct_c (lua_State *L, Proto *p);
+void ZLUA_JIT_NOINLINE zlua_jit_try_compile_direct_c (lua_State *L, Proto *p);
 
 #else /* ZLUA_VM_NATIVE_JIT == 0 (iOS / WebGL / Consoles / Disabled) */
 
@@ -91,7 +99,7 @@ void zlua_jit_try_compile_direct_c (lua_State *L, Proto *p);
 #define ZLUA_JIT_CSIG_FAILED 0xFF
 
 static inline void zlua_jit_close_state (global_State *g) { (void)g; }
-static inline void zlua_jit_free_proto (Proto *p) { (void)p; }
+static inline void zlua_jit_free_proto (lua_State *L, Proto *p) { (void)L; (void)p; }
 static inline int zlua_jit_exec_or_compile_loop (lua_State *L, CallInfo *ci, LClosure *cl, int forLoopPc) {
   (void)L; (void)ci; (void)cl; (void)forLoopPc;
   return 0;

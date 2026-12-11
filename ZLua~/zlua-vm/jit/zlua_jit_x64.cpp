@@ -189,11 +189,25 @@ public:
   void movsxdIdx4 (Reg dst, Reg base, Reg idx, int32_t disp) { rexW(dst, idx, base); b1(0x63); modrmIdx(dst, base, idx, 2, disp); }
   void storeIdx4 (Reg base, Reg idx, int32_t disp, Reg src) { rex(false, src, idx, base); b1(0x89); modrmIdx(src, base, idx, 2, disp); }
   void leaDisp (Reg dst, Reg base, int32_t disp) { rexW(dst, 0, base); b1(0x8D); modrmDisp(dst, base, disp); }
+  void leaScale (Reg dst, Reg base, Reg idx, uint8_t scaleBits, int32_t disp) {
+    rexW(dst, idx, base); b1(0x8D); modrmIdx(dst, base, idx, scaleBits, disp);
+  }
   void incMem32 (Reg base, int32_t disp) { rex(false, 0, 0, base); b1(0xFF); modrmDisp(0, base, disp); }
 
   void addRR (Reg dst, Reg src) { rexW(src, 0, dst); b1(0x01); modrmRR(src, dst); }
   void subRR (Reg dst, Reg src) { rexW(src, 0, dst); b1(0x29); modrmRR(src, dst); }
   void imulRR (Reg dst, Reg src) { rexW(dst, 0, src); b2(0x0F, 0xAF); modrmRR(dst, src); }
+  void andRR (Reg dst, Reg src) { rexW(src, 0, dst); b1(0x21); modrmRR(src, dst); }
+  void xorRR (Reg dst, Reg src) { rexW(src, 0, dst); b1(0x31); modrmRR(src, dst); }
+  void sarImm8 (Reg dst, uint8_t shift) { rexW(0, 0, dst); b1(0xC1); modrmRR(7, dst); b1(shift & 63u); }
+  void andImm32 (Reg dst, int32_t imm) { rexW(0, 0, dst); b1(0x81); modrmRR(4, dst); i32(imm); }
+  void cqo () { b2(0x48, 0x99); }
+  void idivR (Reg divisor) { rexW(0, 0, divisor); b1(0xF7); modrmRR(7, divisor); }
+  void cmpImm32 (Reg a, int32_t imm) {
+    rexW(0, 0, a);
+    if (imm >= -128 && imm <= 127) { b1(0x83); modrmRR(7, a); b1((uint8_t)(imm & 0xFF)); }
+    else { b1(0x81); modrmRR(7, a); i32(imm); }
+  }
   void negR (Reg dst) { rexW(0, 0, dst); b1(0xF7); modrmRR(3, dst); }
   void addImm32 (Reg dst, int32_t imm) {
     rexW(0, 0, dst);
@@ -459,9 +473,13 @@ struct LoopEmitter {
     a.movImm64(RCX, (uint64_t)(uintptr_t)expectedMt);
     a.cmpMem64R(RAX, kOffUdMt, RCX);
     a.jcc(CC_NE, fail);
-    a.movImm64(RCX, (uint64_t)(g_zlua_rt_layout.objPtrOffsetInUd + sizeof(void *)));
+    a.movImm64(RCX, (uint64_t)(g_zlua_rt_layout.objPtrOffsetInUd + 2 * sizeof(void *)));
     a.cmpMem64R(RAX, kOffUdLen, RCX);
     a.jcc(CC_B, fail);
+    a.movMem32(RCX, RAX, kOffUdMem);
+    a.b2(0x81, 0xE1); a.i32(0x00FFFFFF); /* and ecx, 0x00FFFFFF */
+    a.cmpR32Imm(RCX, 0x004C5A01);        /* UserDataHeader: {ByObj=1, 'Z', 'L'} */
+    a.jcc(CC_NE, fail);
     a.movMem64(RAX, RAX, kOffUdMem + (int32_t)g_zlua_rt_layout.objPtrOffsetInUd);
     a.testRR(RAX, RAX);
     a.jcc(CC_E, fail);
@@ -673,6 +691,12 @@ struct LoopEmitter {
           a.jcc(CC_NE, lblEntryFail);
           break;
         }
+        case JG_TABLE_SHAPE: {
+          a.movImm64(RAX, (uint64_t)(uintptr_t)g.ptrA);
+          a.cmpMem32Imm(RAX, kOffTblVer, (int32_t)g.u32A);
+          a.jcc(CC_NE, lblEntryFail);
+          break;
+        }
       }
     }
 
@@ -759,6 +783,61 @@ struct LoopEmitter {
             else a.imulRR(RAX, RCX);
             StoreGpr(op.dst, RAX);
           }
+          break;
+        }
+
+        case JOP_IDIV_I64:
+        case JOP_MOD_I64: {
+          if (op.srcB == kVRegImm && op.immI64 > 0 && (op.immI64 & (op.immI64 - 1)) == 0) {
+            Reg dstR = (op.dst < kMaxVRegs && ra.gprOf[op.dst] >= 0) ? (Reg)ra.gprOf[op.dst] : RAX;
+            LoadGpr(dstR, op.srcA);
+            if (op.op == JOP_IDIV_I64) {
+              uint8_t shift = 0;
+              uint64_t v = (uint64_t)op.immI64;
+              while (v > 1) { v >>= 1; shift++; }
+              if (shift > 0) a.sarImm8(dstR, shift);
+            }
+            else {
+              uint64_t mask = (uint64_t)(op.immI64 - 1);
+              if (mask <= 0x7FFFFFFFull) {
+                a.andImm32(dstR, (int32_t)mask);
+              }
+              else {
+                a.movImm64(RCX, mask);
+                a.andRR(dstR, RCX);
+              }
+            }
+            if (op.dst < kMaxVRegs && ra.gprOf[op.dst] < 0) StoreGpr(op.dst, dstR);
+            break;
+          }
+          Label &fail = MakeDeopt(op.liveMask, op.luaPc);
+          if (op.srcB == kVRegImm) {
+            if (op.immI64 == 0 || op.immI64 == -1) {
+              a.jmp(fail);
+              break;
+            }
+            a.movImm64(RCX, (uint64_t)op.immI64);
+          }
+          else {
+            LoadGpr(RCX, op.srcB);
+            a.testRR(RCX, RCX);
+            a.jcc(CC_E, fail);
+            a.cmpImm32(RCX, -1);
+            a.jcc(CC_E, fail);
+          }
+          LoadGpr(RAX, op.srcA);
+          a.cqo();
+          a.idivR(RCX);
+          Label done;
+          a.testRR(RDX, RDX);
+          a.jcc(CC_E, done);
+          a.movRR(R8, RDX);
+          a.xorRR(R8, RCX);
+          a.jcc(CC_NS, done);
+          if (op.op == JOP_IDIV_I64) a.subImm32(RAX, 1);
+          else a.addRR(RDX, RCX);
+          a.bind(done);
+          StoreGpr(op.dst, (op.op == JOP_IDIV_I64) ? RAX : RDX);
           break;
         }
 
@@ -1023,6 +1102,42 @@ struct LoopEmitter {
           a.storeIdx4(arrR, RAX, (int32_t)g_zlua_rt_layout.arrayDataOffset, RDX);
           break;
         }
+        case JOP_SZARRAY_GET_ZVEC3: {
+          Label &fail = MakeDeopt(op.liveMask, op.luaPc);
+          Reg arrR = (ra.gprOf[op.srcA] >= 0) ? (Reg)ra.gprOf[op.srcA] : R8;
+          if (ra.gprOf[op.srcA] < 0) LoadGpr(R8, op.srcA);
+          if (op.srcB == kVRegImm) a.movImm64(RAX, (uint64_t)op.immI64);
+          else LoadGpr(RAX, op.srcB);
+          a.movMem64(RCX, arrR, (int32_t)g_zlua_rt_layout.arrayLenOffset);
+          a.cmpRR(RAX, RCX);
+          a.jcc(CC_AE, fail);
+          a.leaScale(RCX, RAX, RAX, 1, 0);
+          a.leaScale(RCX, arrR, RCX, 2, (int32_t)g_zlua_rt_layout.arrayDataOffset);
+          uint8_t dx = (op.dst < kMaxVRegs && ra.xmmOf[op.dst] >= 0) ? (uint8_t)ra.xmmOf[op.dst] : 0;
+          a.movsdLoad(dx, RCX, 0);
+          a.movssLoad(1, RCX, 8);
+          a.movlhps(dx, 1);
+          if (op.dst < kMaxVRegs && ra.xmmOf[op.dst] < 0) StoreVec3(op.dst, dx);
+          break;
+        }
+        case JOP_SZARRAY_SET_ZVEC3: {
+          Label &fail = MakeDeopt(op.liveMask, op.luaPc);
+          Reg arrR = (ra.gprOf[op.srcA] >= 0) ? (Reg)ra.gprOf[op.srcA] : R8;
+          if (ra.gprOf[op.srcA] < 0) LoadGpr(R8, op.srcA);
+          if (op.srcB == kVRegImm) a.movImm64(RAX, (uint64_t)op.immI64);
+          else LoadGpr(RAX, op.srcB);
+          a.movMem64(RCX, arrR, (int32_t)g_zlua_rt_layout.arrayLenOffset);
+          a.cmpRR(RAX, RCX);
+          a.jcc(CC_AE, fail);
+          a.leaScale(RCX, RAX, RAX, 1, 0);
+          a.leaScale(RCX, arrR, RCX, 2, (int32_t)g_zlua_rt_layout.arrayDataOffset);
+          uint8_t sx = (op.srcC < kMaxVRegs && ra.xmmOf[op.srcC] >= 0) ? (uint8_t)ra.xmmOf[op.srcC] : 0;
+          if (op.srcC < kMaxVRegs && ra.xmmOf[op.srcC] < 0) LoadVec3(0, op.srcC);
+          a.movsdStore(RCX, 0, sx);
+          a.movhlps(1, sx);
+          a.movssStore(RCX, 8, 1);
+          break;
+        }
         case JOP_LIST_GET_I32: {
           Label &fail = MakeDeopt(op.liveMask, op.luaPc);
           Reg listR = (ra.gprOf[op.srcA] >= 0) ? (Reg)ra.gprOf[op.srcA] : R8;
@@ -1067,6 +1182,55 @@ struct LoopEmitter {
             GuardInt32(R9, fail);
           }
           a.storeIdx4(RDX, RAX, (int32_t)g_zlua_rt_layout.arrayDataOffset, R9);
+          if (op.u32C != 0) a.incMem32(listR, (int32_t)op.u32C);
+          break;
+        }
+        case JOP_LIST_GET_ZVEC3: {
+          Label &fail = MakeDeopt(op.liveMask, op.luaPc);
+          Reg listR = (ra.gprOf[op.srcA] >= 0) ? (Reg)ra.gprOf[op.srcA] : R8;
+          if (ra.gprOf[op.srcA] < 0) LoadGpr(R8, op.srcA);
+          if (op.srcB == kVRegImm) a.movImm64(RAX, (uint64_t)op.immI64);
+          else LoadGpr(RAX, op.srcB);
+          a.movMem32(RCX, listR, (int32_t)op.u32B);
+          a.cmpRR(RAX, RCX);
+          a.jcc(CC_AE, fail);
+          a.movMem64(RDX, listR, (int32_t)op.u32A);
+          a.testRR(RDX, RDX);
+          a.jcc(CC_E, fail);
+          a.movMem64(RCX, RDX, (int32_t)g_zlua_rt_layout.arrayLenOffset);
+          a.cmpRR(RAX, RCX);
+          a.jcc(CC_AE, fail);
+          a.leaScale(RCX, RAX, RAX, 1, 0);
+          a.leaScale(RCX, RDX, RCX, 2, (int32_t)g_zlua_rt_layout.arrayDataOffset);
+          uint8_t dx = (op.dst < kMaxVRegs && ra.xmmOf[op.dst] >= 0) ? (uint8_t)ra.xmmOf[op.dst] : 0;
+          a.movsdLoad(dx, RCX, 0);
+          a.movssLoad(1, RCX, 8);
+          a.movlhps(dx, 1);
+          if (op.dst < kMaxVRegs && ra.xmmOf[op.dst] < 0) StoreVec3(op.dst, dx);
+          break;
+        }
+        case JOP_LIST_SET_ZVEC3: {
+          Label &fail = MakeDeopt(op.liveMask, op.luaPc);
+          Reg listR = (ra.gprOf[op.srcA] >= 0) ? (Reg)ra.gprOf[op.srcA] : R8;
+          if (ra.gprOf[op.srcA] < 0) LoadGpr(R8, op.srcA);
+          if (op.srcB == kVRegImm) a.movImm64(RAX, (uint64_t)op.immI64);
+          else LoadGpr(RAX, op.srcB);
+          a.movMem32(RCX, listR, (int32_t)op.u32B);
+          a.cmpRR(RAX, RCX);
+          a.jcc(CC_AE, fail);
+          a.movMem64(RDX, listR, (int32_t)op.u32A);
+          a.testRR(RDX, RDX);
+          a.jcc(CC_E, fail);
+          a.movMem64(RCX, RDX, (int32_t)g_zlua_rt_layout.arrayLenOffset);
+          a.cmpRR(RAX, RCX);
+          a.jcc(CC_AE, fail);
+          a.leaScale(RCX, RAX, RAX, 1, 0);
+          a.leaScale(RCX, RDX, RCX, 2, (int32_t)g_zlua_rt_layout.arrayDataOffset);
+          uint8_t sx = (op.srcC < kMaxVRegs && ra.xmmOf[op.srcC] >= 0) ? (uint8_t)ra.xmmOf[op.srcC] : 0;
+          if (op.srcC < kMaxVRegs && ra.xmmOf[op.srcC] < 0) LoadVec3(0, op.srcC);
+          a.movsdStore(RCX, 0, sx);
+          a.movhlps(1, sx);
+          a.movssStore(RCX, 8, 1);
           if (op.u32C != 0) a.incMem32(listR, (int32_t)op.u32C);
           break;
         }
