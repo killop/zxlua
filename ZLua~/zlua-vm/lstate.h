@@ -174,6 +174,8 @@ typedef struct global_State {
   unsigned int zlua_ud_pool_count;
 #if defined(ZLUA_VM)
   uint32_t zlua_ic_epoch;      /* global IC invalidation epoch (starts at 1) */
+  const void *zlua_cs_str_key[64]; /* C# Il2CppString* -> Lua TString* direct-mapped cache */
+  TString *zlua_cs_str_val[64];    /* weak-swept by luaS_clearcache */
 #if ZLUA_VM_INLINE_VEC
   uint16_t zlua_vtype_count;   /* next free inline vtype ID (starts at 1) */
   struct ZLuaInlineVecType {
@@ -221,6 +223,7 @@ struct lua_State {
   unsigned short nCcalls;  /* number of nested C calls */
   l_signalT hookmask;
   lu_byte allowhook;
+  lu_byte zlua_fast_yield;  /* 1 in top-level resume/unroll luaV_execute, 2 in immediate C call */
 };
 
 

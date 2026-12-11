@@ -201,6 +201,11 @@ LUA_API const char *lua_setlocal (lua_State *L, const lua_Debug *ar, int n) {
   if (name) {
     setobjs2s(L, pos, L->top - 1);
     L->top--;  /* pop value */
+#if defined(ZLUA_VM) && ZLUA_FAST_METATABLE && ZLUA_VM_NATIVE_JIT
+    if (G(L)->zlua_in_jit_loop > 0) {
+      if (++G(L)->zlua_ic_epoch == 0) G(L)->zlua_ic_epoch = 1;
+    }
+#endif
   }
   swapextra(L);
   lua_unlock(L);

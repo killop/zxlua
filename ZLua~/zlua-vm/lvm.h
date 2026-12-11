@@ -11,6 +11,9 @@
 #include "ldo.h"
 #include "lobject.h"
 #include "ltm.h"
+#if defined(ZLUA_VM) && ZLUA_FAST_METATABLE
+#include "zlua_fastmt.h"
+#endif
 
 
 #if !defined(LUA_NOCVTN2S)
@@ -77,6 +80,19 @@
 ** returns true, there is no need to 'invalidateTMcache', because the
 ** call is not creating a new entry.
 */
+#if defined(ZLUA_VM) && ZLUA_FAST_METATABLE
+#define zlua_check_table_mutated(L,h) \
+  (((h)->zlua_mt_kind | ((h)->zlua_ic_cached & 6)) ? (zlua_on_table_mutated(L, h), (void)0) : (void)0)
+#define luaV_fastset(L,t,k,slot,f,v) \
+  (!ttistable(t) \
+   ? (slot = NULL, 0) \
+   : (slot = f(hvalue(t), k), \
+     ttisnil(slot) ? 0 \
+     : (luaC_barrierback(L, hvalue(t), v), \
+        setobj2t(L, cast(TValue *,slot), v), \
+        zlua_check_table_mutated(L, hvalue(t)), \
+        1)))
+#else
 #define luaV_fastset(L,t,k,slot,f,v) \
   (!ttistable(t) \
    ? (slot = NULL, 0) \
@@ -85,6 +101,7 @@
      : (luaC_barrierback(L, hvalue(t), v), \
         setobj2t(L, cast(TValue *,slot), v), \
         1)))
+#endif
 
 
 #define luaV_settable(L,t,k,v) { const TValue *slot; \

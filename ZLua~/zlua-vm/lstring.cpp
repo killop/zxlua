@@ -107,6 +107,14 @@ void luaS_clearcache (global_State *g) {
     if (iswhite(g->strcache[i][j]))  /* will entry be collected? */
       g->strcache[i][j] = g->memerrmsg;  /* replace it with something fixed */
     }
+#if defined(ZLUA_VM) && ZLUA_FAST_METATABLE
+  for (i = 0; i < 64; i++) {
+    if (g->zlua_cs_str_val[i] != NULL && iswhite(g->zlua_cs_str_val[i])) {
+      g->zlua_cs_str_val[i] = NULL;
+      g->zlua_cs_str_key[i] = NULL;
+    }
+  }
+#endif
 }
 
 

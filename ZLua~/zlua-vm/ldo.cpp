@@ -138,19 +138,22 @@ l_noret luaD_throw (lua_State *L, int errcode) {
 
 int luaD_rawrunprotected (lua_State *L, Pfunc f, void *ud) {
   unsigned short oldnCcalls = L->nCcalls;
+  lu_byte old_fy = L->zlua_fast_yield;
   struct lua_longjmp lj;
   lj.status = LUA_OK;
   lj.previous = L->errorJmp;  /* chain new error handler */
   L->errorJmp = &lj;
+  L->zlua_fast_yield = 0;
 #if defined(__cplusplus) && !defined(LUA_USE_LONGJMP) && !defined(__EMSCRIPTEN__)
-  /* RAII unwind guard: restore L->errorJmp and L->nCcalls even when a foreign
+  /* RAII unwind guard: restore L->errorJmp, L->nCcalls, and L->zlua_fast_yield even when a foreign
   ** C++ exception (Il2CppExceptionWrapper / std::bad_alloc) propagates out. */
   struct RawRunGuard {
     lua_State *L_;
     struct lua_longjmp *prev_;
     unsigned short oldC_;
-    ~RawRunGuard () { L_->errorJmp = prev_; L_->nCcalls = oldC_; }
-  } guard = { L, lj.previous, oldnCcalls };
+    lu_byte oldFy_;
+    ~RawRunGuard () { L_->errorJmp = prev_; L_->nCcalls = oldC_; L_->zlua_fast_yield = oldFy_; }
+  } guard = { L, lj.previous, oldnCcalls, old_fy };
   (void)guard;
 #endif
   LUAI_TRY(L, &lj,
@@ -158,6 +161,7 @@ int luaD_rawrunprotected (lua_State *L, Pfunc f, void *ud) {
   );
   L->errorJmp = lj.previous;  /* restore old error handler */
   L->nCcalls = oldnCcalls;
+  L->zlua_fast_yield = old_fy;
   return lj.status;
 }
 
@@ -279,9 +283,22 @@ void luaD_hook (lua_State *L, int event, int line) {
     lua_assert(ci->top <= L->stack_last);
     L->allowhook = 0;  /* cannot call hooks inside a hook */
     ci->callstatus |= CIST_HOOKED;
-    lua_unlock(L);
-    (*hook)(L, &ar);
-    lua_lock(L);
+    {
+      lu_byte prev_fy = L->zlua_fast_yield;
+      L->zlua_fast_yield = 0;
+#if defined(__cplusplus) && !defined(LUA_USE_LONGJMP) && !defined(__EMSCRIPTEN__)
+      struct HookFyGuard {
+        lua_State *L_;
+        lu_byte prev_;
+        ~HookFyGuard () { L_->zlua_fast_yield = prev_; }
+      } hookFyGuard = { L, prev_fy };
+      (void)hookFyGuard;
+#endif
+      lua_unlock(L);
+      (*hook)(L, &ar);
+      lua_lock(L);
+      L->zlua_fast_yield = prev_fy;
+    }
     lua_assert(!L->allowhook);
     L->allowhook = 1;
     ci->top = restorestack(L, ci_top);
@@ -443,6 +460,7 @@ int luaD_precall (lua_State *L, StkId func, int nresults) {
       f = fvalue(func);
      Cfunc: {
       int n;  /* number of returns */
+      lu_byte prev_fy = L->zlua_fast_yield;
       checkstackp(L, LUA_MINSTACK, func);  /* ensure minimum stack size */
       ci = next_ci(L);  /* now 'enter' new function */
       ci->nresults = nresults;
@@ -450,11 +468,23 @@ int luaD_precall (lua_State *L, StkId func, int nresults) {
       ci->top = L->top + LUA_MINSTACK;
       lua_assert(ci->top <= L->stack_last);
       ci->callstatus = 0;
+      L->zlua_fast_yield = (prev_fy == 1) ? 2 : 0;
+#if defined(__cplusplus) && !defined(LUA_USE_LONGJMP) && !defined(__EMSCRIPTEN__)
+      struct FastYieldCGuard {
+        lua_State *L_;
+        lu_byte prev_;
+        ~FastYieldCGuard () { L_->zlua_fast_yield = prev_; }
+      } fyGuard = { L, prev_fy };
+      (void)fyGuard;
+#endif
       if (L->hookmask & LUA_MASKCALL)
         luaD_hook(L, LUA_HOOKCALL, -1);
       lua_unlock(L);
       n = (*f)(L);  /* do the actual call */
       lua_lock(L);
+      L->zlua_fast_yield = prev_fy;
+      if (L->status == LUA_YIELD)
+        return -1;
       api_checknelems(L, n);
       luaD_poscall(L, ci, L->top - n, n);
       return 1;
@@ -522,14 +552,17 @@ void luaD_call (lua_State *L, StkId func, int nResults) {
     if (++G(L)->zlua_ic_epoch == 0) G(L)->zlua_ic_epoch = 1;
   }
 #endif
+  lu_byte old_fy = L->zlua_fast_yield;
+  L->zlua_fast_yield = 0;
   if (++L->nCcalls >= LUAI_MAXCCALLS)
     stackerror(L);
 #if defined(__cplusplus) && !defined(LUA_USE_LONGJMP) && !defined(__EMSCRIPTEN__)
   struct CallDepthGuard {
     lua_State *L_;
+    lu_byte oldFy_;
     bool active_;
-    ~CallDepthGuard () { if (active_) L_->nCcalls--; }
-  } depthGuard = { L, true };
+    ~CallDepthGuard () { if (active_) { L_->nCcalls--; L_->zlua_fast_yield = oldFy_; } }
+  } depthGuard = { L, old_fy, true };
 #endif
   if (!luaD_precall(L, func, nResults))  /* is a Lua function? */
     luaV_execute(L);  /* call it */
@@ -537,6 +570,7 @@ void luaD_call (lua_State *L, StkId func, int nResults) {
   depthGuard.active_ = false;
 #endif
   L->nCcalls--;
+  L->zlua_fast_yield = old_fy;
 }
 
 
@@ -597,12 +631,14 @@ static void finishCcall (lua_State *L, int status) {
 static void unroll (lua_State *L, void *ud) {
   if (ud != NULL)  /* error status? */
     finishCcall(L, *(int *)ud);  /* finish 'lua_pcallk' callee */
-  while (L->ci != &L->base_ci) {  /* something in the stack */
+  while (L->ci != &L->base_ci && L->status == LUA_OK) {  /* something in the stack */
     if (!isLua(L->ci))  /* C function? */
       finishCcall(L, LUA_YIELD);  /* complete its execution */
     else {  /* Lua function */
       luaV_finishOp(L);  /* finish interrupted instruction */
+      L->zlua_fast_yield = 1;
       luaV_execute(L);  /* execute down to higher C 'boundary' */
+      L->zlua_fast_yield = 0;
     }
   }
 }
@@ -670,15 +706,21 @@ static void resume (lua_State *L, void *ud) {
   StkId firstArg = L->top - n;  /* first argument */
   CallInfo *ci = L->ci;
   if (L->status == LUA_OK) {  /* starting a coroutine? */
-    if (!luaD_precall(L, firstArg - 1, LUA_MULTRET))  /* Lua function? */
+    L->zlua_fast_yield = 1;
+    int pr = luaD_precall(L, firstArg - 1, LUA_MULTRET);
+    if (pr == 0)  /* Lua function? */
       luaV_execute(L);  /* call it */
+    L->zlua_fast_yield = 0;
   }
   else {  /* resuming from previous yield */
     lua_assert(L->status == LUA_YIELD);
     L->status = LUA_OK;  /* mark that it is running (again) */
     ci->func = restorestack(L, ci->extra);
-    if (isLua(ci))  /* yielded inside a hook? */
+    if (isLua(ci)) {  /* yielded inside a hook? */
+      L->zlua_fast_yield = 1;
       luaV_execute(L);  /* just continue running Lua code */
+      L->zlua_fast_yield = 0;
+    }
     else {  /* 'common' yield */
       if (ci->u.c.k != NULL) {  /* does it have a continuation function? */
         lua_unlock(L);
@@ -689,7 +731,8 @@ static void resume (lua_State *L, void *ud) {
       }
       luaD_poscall(L, ci, firstArg, n);  /* finish 'luaD_precall' */
     }
-    unroll(L, NULL);  /* run continuation */
+    if (L->status == LUA_OK)
+      unroll(L, NULL);  /* run continuation */
   }
 }
 
@@ -719,12 +762,16 @@ LUA_API int lua_resume (lua_State *L, lua_State *from, int nargs) {
 #endif
   api_checknelems(L, (L->status == LUA_OK) ? nargs + 1 : nargs);
   status = luaD_rawrunprotected(L, resume, &nargs);
+  if (status == LUA_OK && L->status == LUA_YIELD)
+    status = LUA_YIELD;
   if (status == -1)  /* error calling 'lua_resume'? */
     status = LUA_ERRRUN;
   else {  /* continue running after recoverable errors */
     while (errorstatus(status) && recover(L, status)) {
       /* unroll continuation */
       status = luaD_rawrunprotected(L, unroll, &status);
+      if (status == LUA_OK && L->status == LUA_YIELD)
+        status = LUA_YIELD;
     }
     if (errorstatus(status)) {  /* unrecoverable error? */
       L->status = cast_byte(status);  /* mark thread as 'dead' */
@@ -775,6 +822,23 @@ LUA_API int lua_yieldk (lua_State *L, int nresults, lua_KContext ctx,
   lua_assert(ci->callstatus & CIST_HOOKED);  /* must be inside a hook */
   lua_unlock(L);
   return 0;  /* return to 'luaD_hook' */
+}
+
+
+int luaD_fastyield (lua_State *L, int nresults) {
+  CallInfo *ci = L->ci;
+  if (L->zlua_fast_yield == 2 && L->nny == 0 && !isLua(ci) && L->hookmask == 0) {
+    luai_userstateyield(L, nresults);
+    lua_lock(L);
+    api_checknelems(L, nresults);
+    L->status = LUA_YIELD;
+    ci->extra = savestack(L, ci->func);  /* save current 'func' */
+    ci->u.c.k = NULL;
+    ci->func = L->top - nresults - 1;  /* protect stack below results */
+    lua_unlock(L);
+    return 0;
+  }
+  return lua_yieldk(L, nresults, 0, NULL);
 }
 
 

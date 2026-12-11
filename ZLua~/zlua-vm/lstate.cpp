@@ -239,6 +239,7 @@ static void preinit_thread (lua_State *L, global_State *g) {
   L->nny = 1;
   L->status = LUA_OK;
   L->errfunc = 0;
+  L->zlua_fast_yield = 0;
 }
 
 
@@ -347,6 +348,8 @@ LUA_API lua_State *lua_newstate (lua_Alloc f, void *ud) {
   g->zlua_ud_pool_count = 0;
 #if defined(ZLUA_VM)
   g->zlua_ic_epoch = 1;
+  memset(g->zlua_cs_str_key, 0, sizeof(g->zlua_cs_str_key));
+  memset(g->zlua_cs_str_val, 0, sizeof(g->zlua_cs_str_val));
 #if ZLUA_VM_INLINE_VEC
   g->zlua_vtype_count = 1;
   memset(g->zlua_vtypes, 0, sizeof(g->zlua_vtypes));

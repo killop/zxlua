@@ -857,6 +857,9 @@ LUA_API void lua_rawset (lua_State *L, int idx) {
   setobj2t(L, slot, L->top - 1);
   invalidateTMcache(hvalue(o));
   luaC_barrierback(L, hvalue(o), L->top-1);
+#if defined(ZLUA_VM) && ZLUA_FAST_METATABLE
+  zlua_check_table_mutated(L, hvalue(o));
+#endif
   L->top -= 2;
 #if defined(ZLUA_VM) && ZLUA_FAST_METATABLE && ZLUA_VM_NATIVE_JIT
   if (G(L)->zlua_in_jit_loop > 0) {
@@ -875,6 +878,9 @@ LUA_API void lua_rawseti (lua_State *L, int idx, lua_Integer n) {
   api_check(L, ttistable(o), "table expected");
   luaH_setint(L, hvalue(o), n, L->top - 1);
   luaC_barrierback(L, hvalue(o), L->top-1);
+#if defined(ZLUA_VM) && ZLUA_FAST_METATABLE
+  zlua_check_table_mutated(L, hvalue(o));
+#endif
   L->top--;
 #if defined(ZLUA_VM) && ZLUA_FAST_METATABLE && ZLUA_VM_NATIVE_JIT
   if (G(L)->zlua_in_jit_loop > 0) {
@@ -896,6 +902,9 @@ LUA_API void lua_rawsetp (lua_State *L, int idx, const void *p) {
   slot = luaH_set(L, hvalue(o), &k);
   setobj2t(L, slot, L->top - 1);
   luaC_barrierback(L, hvalue(o), L->top - 1);
+#if defined(ZLUA_VM) && ZLUA_FAST_METATABLE
+  zlua_check_table_mutated(L, hvalue(o));
+#endif
   L->top--;
 #if defined(ZLUA_VM) && ZLUA_FAST_METATABLE && ZLUA_VM_NATIVE_JIT
   if (G(L)->zlua_in_jit_loop > 0) {
@@ -924,6 +933,9 @@ LUA_API int lua_setmetatable (lua_State *L, int objindex) {
       h->metatable = mt;
 #if defined(ZLUA_VM) && ZLUA_FAST_METATABLE
       if (h->zlua_ic_cached) {
+        if ((h->zlua_ic_cached & 2) != 0) {
+          if (++h->zlua_shape_ver == 0) h->zlua_shape_ver = 1;
+        }
         if (++G(L)->zlua_ic_epoch == 0) G(L)->zlua_ic_epoch = 1;
       }
 #endif

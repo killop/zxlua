@@ -16,6 +16,7 @@
 
 #include "lauxlib.h"
 #include "lualib.h"
+#include "ldo.h"
 
 
 static lua_State *getco (lua_State *L) {
@@ -104,7 +105,7 @@ static int luaB_cowrap (lua_State *L) {
 
 
 static int luaB_yield (lua_State *L) {
-  return lua_yield(L, lua_gettop(L));
+  return luaD_fastyield(L, lua_gettop(L));
 }
 
 

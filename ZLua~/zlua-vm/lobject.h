@@ -494,6 +494,7 @@ typedef struct Proto {
 #if defined(ZLUA_VM) && ZLUA_FAST_METATABLE
   struct ZLuaICSlot *zlua_ic;  /* per-PC inline cache + JIT type feedback (length = sizecode) */
   uint32_t zlua_hot_count;     /* call/loop hotness counter for zlua-jit */
+  int32_t  zlua_jit_loop_pc;   /* compiled loop OP_FORLOOP pc (-1 if none) */
   lu_byte  zlua_jit_state;     /* 0=cold, 1=compiled, 2=blacklisted */
   lu_byte  zlua_jit_c_sig;     /* direct C ABI entrypoint signature tag */
   void    *zlua_jit_code;      /* compiled native entrypoint */

@@ -74,7 +74,14 @@ typedef enum ZLuaICKind {
 
   /* ZLua Step 4 additional call ICs (Dict<string,int> / Event). */
   ZLUA_IC_CALL_INST_STR_R4   = 33,
-  ZLUA_IC_CALL_EVENT         = 34
+  ZLUA_IC_CALL_EVENT         = 34,
+
+  /* ZLua Step 5 string field + List/SZArray inline Vec2/Vec3 ICs. */
+  ZLUA_IC_OBJ_FIELD_STRING   = 35,
+  ZLUA_IC_LIST_ZVEC3         = 36,
+  ZLUA_IC_LIST_ZVEC2         = 37,
+  ZLUA_IC_SZARRAY_ZVEC3      = 38,
+  ZLUA_IC_SZARRAY_ZVEC2      = 39
 } ZLuaICKind;
 
 /*
@@ -93,7 +100,8 @@ typedef struct ZLuaICSlot {
   const void *ptrC;     /* secondary: MethodInfo* / klass */
   const void *ptrD;     /* receiver Table* mt */
   const void *ptrE;     /* arg0 Table* mt (for OBJ param methods) / key TString* / handlerKlass */
-  const void *ptrF;     /* exact receiver Il2CppClass* (virtual/interface/List/supertype-facade guard) */
+  const void *ptrF;     /* exact receiver Il2CppClass* (virtual/interface/List/SZArray/supertype-facade guard) */
+  const void *ptrG;     /* exact arg0 Il2CppClass* (for ZLUA_IC_CALL_INST_OBJ_R4 guard) */
 } ZLuaICSlot;
 
 /* Runtime IL2CPP layout offsets registered once by zlua-runtime at initialization. */
@@ -117,6 +125,8 @@ LUA_API void zlua_ic_set_runtime_layout (uint32_t objPtrOffsetInUd,
 
 /* Bump global IC epoch (called on metatable unseal/mutation/private_accessible). */
 LUA_API void zlua_ic_invalidate_all (lua_State *L);
+/* Bump global IC epoch only when executing inside a Native JIT loop (avoids GC churn thrashing). */
+LUA_API void zlua_ic_invalidate_if_in_jit (lua_State *L);
 
 /* Runtime callbacks implemented in zlua-runtime (FastMetatable.cpp) to populate IC slots on miss. */
 LUA_API int zlua_rt_populate_get_ic (lua_State *L, const void *mt, const void *objUd,

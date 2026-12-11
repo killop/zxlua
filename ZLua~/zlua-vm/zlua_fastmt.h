@@ -111,6 +111,12 @@ LUA_API void zlua_fast_leave_frame (lua_State *L, const ZLuaFastFrame *frame);
 LUA_API void zlua_mt_seal (lua_State *L, int mtIndex);
 LUA_API void zlua_mt_seal_kind (lua_State *L, int mtIndex, int kind);
 LUA_API void zlua_mt_unseal (lua_State *L, int mtIndex);
+#if defined(ZLUA_VM)
+LUA_API void zlua_on_table_mutated (lua_State *L, Table *h);
+LUA_API uint32_t zlua_table_get_mutation_version (lua_State *L, int tableRef);
+LUA_API int zlua_fast_try_push_cs_str (lua_State *L, const void *csStr);
+LUA_API void zlua_fast_store_cs_str_top (lua_State *L, const void *csStr);
+#endif
 
 /* Single-lookup strict primitive pops (avoids double index2addr on hot bridges). */
 LUA_API int zlua_fast_pop_i32 (lua_State *L, int idx, int32_t *out);

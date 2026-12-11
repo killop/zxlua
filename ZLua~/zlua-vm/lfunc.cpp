@@ -126,6 +126,7 @@ Proto *luaF_newproto (lua_State *L) {
 #if defined(ZLUA_VM) && ZLUA_FAST_METATABLE
   f->zlua_ic = NULL;
   f->zlua_hot_count = 0;
+  f->zlua_jit_loop_pc = -1;
   f->zlua_jit_state = 0;
   f->zlua_jit_c_sig = 0;
   f->zlua_jit_code = NULL;
@@ -137,7 +138,7 @@ Proto *luaF_newproto (lua_State *L) {
 
 void luaF_freeproto (lua_State *L, Proto *f) {
 #if defined(ZLUA_VM) && ZLUA_FAST_METATABLE
-  zlua_jit_free_proto(f);
+  zlua_jit_free_proto(L, f);
   if (f->zlua_ic != NULL)
     luaM_freearray(L, f->zlua_ic, f->sizecode);
 #endif
