@@ -30,6 +30,8 @@ namespace zlua
 
     public:
         static MethodOverloadResolutionResult Resolve(lua_State* L, const MethodGroups* groups, int32_t argStart, int32_t argCount);
+        /// Score an explicit list of candidate methods (e.g. inflated GTAP generic overloads).
+        static MethodOverloadResolutionResult ResolveCandidates(lua_State* L, const MethodMarshalCtx* const* methods, size_t methodCount, int32_t argStart, int32_t argCount);
         /// True when remaining Lua args at [argStart, argStart+argCount) are applicable to method (arity + conversion).
         static bool IsApplicable(lua_State* L, const MethodMarshalCtx* method, int32_t argStart, int32_t argCount);
     };

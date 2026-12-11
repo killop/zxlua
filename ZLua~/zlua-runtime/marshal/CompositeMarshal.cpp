@@ -23,6 +23,7 @@
 #include "../bridge/FieldBridge.h"
 #include "../utils/LuaException.h"
 #include "../utils/LuaStackGuard.h"
+#include "../utils/LuaUtil.h"
 #include "../utils/MetadataUtil.h"
 
 #include "gc/GarbageCollector.h"
@@ -91,7 +92,10 @@ void ReadFieldMember(void* structAddress, const CompositeMember& member, void* v
 void WritePropertyMember(void* structAddress, const CompositeMember& member, void* valueStorage)
 {
     const PropertyInfo* property = member.property;
-    IL2CPP_ASSERT(property->set != nullptr);
+    if (property == nullptr || property->set == nullptr)
+    {
+        LuaException::ThrowFormat("zlua: composite marshal property '%s' has no setter", property != nullptr && property->name != nullptr ? property->name : "?");
+    }
     const MethodInfo* setter = property->set;
     void* args[1];
     if (member.memberMeta->passByValue)
@@ -214,11 +218,13 @@ void PopTableIntoStruct(lua_State* L, int valueIdx, void* address, Il2CppClass* 
 
     LuaStackGuard guard(L);
     const int absIdx = lua_absindex(L, valueIdx);
+    if (ZLUA_UNLIKELY(!lua_checkstack(L, 6)))
+        LuaException::Throw("zlua: Lua stack overflow");
     ZeroInitStruct(address, structKlass);
     for (uint16_t i = 0; i < meta->memberCount; ++i)
     {
         const CompositeMember& member = meta->members[i];
-        const int fieldType = lua_getfield(L, absIdx, member.clrName);
+        const int fieldType = LuaUtil::ProtectedGetField(L, absIdx, member.clrName);
         if (fieldType == LUA_TNIL)
         {
             lua_pop(L, 1);

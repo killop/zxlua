@@ -301,7 +301,17 @@ void FullGenericSharingReflectionInvoke(Il2CppMethodPointer, const MethodInfo* m
     {
         const Il2CppType* paramType = method->parameters[i];
         const MarshalMetaInfo* paramMeta = ctx->paramsMeta[i];
-        totalArgSlots += paramType->byref ? 1 : (paramMeta->stackSlots > 0 ? paramMeta->stackSlots : 1);
+        if (paramType->byref)
+        {
+            if (paramMeta->marshalType == LuaMarshalType::OpaqueValue)
+                totalArgSlots += 1;
+            else if (!MetadataUtil::IsOutParameter(ctx->method, i))
+                totalArgSlots += paramMeta->stackSlots > 0 ? paramMeta->stackSlots : 1;
+        }
+        else
+        {
+            totalArgSlots += paramMeta->stackSlots > 0 ? paramMeta->stackSlots : 1;
+        }
     }
     if (ZLUA_UNLIKELY(!lua_checkstack(L, totalArgSlots + 8)))
     {
@@ -317,8 +327,14 @@ void FullGenericSharingReflectionInvoke(Il2CppMethodPointer, const MethodInfo* m
         const MarshalMetaInfo* paramMeta = ctx->paramsMeta[i];
         if (paramType->byref)
         {
-            // All C#->Lua delegate byref params (ref/in/out) pass caller pointer slot via OpaqueValue handle.
-            OpaqueValueMarshal::Push(L, &__args[i], paramType);
+            if (paramMeta->marshalType == LuaMarshalType::OpaqueValue)
+            {
+                OpaqueValueMarshal::Push(L, &__args[i], paramType);
+            }
+            else if (!MetadataUtil::IsOutParameter(ctx->method, i))
+            {
+                paramMeta->cs2luaWriter(L, __args[i], paramMeta);
+            }
         }
         else if (paramMeta->passByValue)
         {
@@ -332,24 +348,39 @@ void FullGenericSharingReflectionInvoke(Il2CppMethodPointer, const MethodInfo* m
 
     const int nargs = lua_gettop(L) - funcTop;
     const bool hasRet = method->return_type->type != IL2CPP_TYPE_VOID && ctx->retMeta != nullptr;
-    const int nrets = hasRet ? (ctx->retMeta->stackSlots > 0 ? ctx->retMeta->stackSlots : 1) : 0;
-    if (nrets > 1 && ZLUA_UNLIKELY(!lua_checkstack(L, nrets + 2)))
+    const int retSlots = hasRet ? (ctx->retMeta->stackSlots > 0 ? ctx->retMeta->stackSlots : 1) : 0;
+    int totalRets = retSlots;
+    for (uint8_t i = 0; i < paramCount; i++)
+    {
+        const MarshalMetaInfo* paramMeta = ctx->paramsMeta[i];
+        if (paramMeta->type->byref && paramMeta->marshalType != LuaMarshalType::OpaqueValue &&
+            MetadataUtil::IsByRefOutputParameter(ctx->method, i))
+        {
+            totalRets += OutPushSlotCount(paramMeta);
+        }
+    }
+    if (totalRets > 1 && ZLUA_UNLIKELY(!lua_checkstack(L, totalRets + 2)))
     {
         LuaException::Throw("zlua: Lua stack overflow for FGS delegate return values");
     }
-    LuaUtil::PCall(L, nargs, nrets, errfunc);
+    LuaUtil::PCall(L, nargs, totalRets, errfunc);
+    int retCursor = lua_gettop(L) - totalRets + 1;
     if (hasRet)
     {
-        if (ZLUA_UNLIKELY((luaMethod->flags & 1u) != 0 && nrets == 1 && lua_isnil(L, -1)))
+        DelegateBridge::PopDelegateReturn(L, retCursor, __ret, ctx->retMeta, (luaMethod->flags & 1u) != 0);
+        retCursor += retSlots;
+    }
+    for (uint8_t i = 0; i < paramCount; i++)
+    {
+        const MarshalMetaInfo* paramMeta = ctx->paramsMeta[i];
+        if (paramMeta->type->byref && paramMeta->marshalType != LuaMarshalType::OpaqueValue &&
+            MetadataUtil::IsByRefOutputParameter(ctx->method, i))
         {
-            if (__ret != nullptr && ctx->retMeta->size > 0)
-                std::memset(__ret, 0, static_cast<size_t>(ctx->retMeta->size));
-        }
-        else
-        {
-            ctx->retMeta->lua2csWriter(L, -nrets, __ret, false, ctx->retMeta);
+            DelegateBridge::PopDelegateByRefOut(L, retCursor, __args[i], paramMeta);
+            retCursor += OutPushSlotCount(paramMeta);
         }
     }
+    (void)retCursor;
 }
 
 static const MethodInfo* CreateFgsLuaDelegateInvokeMethod(const MethodInfo* invokeMethod)

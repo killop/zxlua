@@ -33,6 +33,8 @@
 #include "../marshal/TypedMarshal.h"
 
 #include "vm/Class.h"
+#include "vm/GenericClass.h"
+#include "vm/Image.h"
 #include "vm/Object.h"
 #include "vm/Reflection.h"
 #include "vm/Runtime.h"
@@ -117,11 +119,30 @@ void ObjectMarshal::Push(lua_State* L, Il2CppObject* obj)
 
 static bool IsGenericListOrDictionaryClass(Il2CppClass* klass)
 {
-    if (klass == nullptr || klass->generic_class == nullptr || klass->namespaze == nullptr || klass->name == nullptr)
+    if (klass == nullptr || il2cpp::vm::Class::IsAbstract(klass))
         return false;
-    if (std::strcmp(klass->namespaze, "System.Collections.Generic") != 0)
+    // Inflated classes acquire their interface offsets during vtable setup.
+    il2cpp::vm::Class::Init(klass);
+    const MethodInfo* defaultCtor = MetadataUtil::FindMethod(klass, ".ctor", 0, false);
+    if (defaultCtor == nullptr || !MetadataUtil::IsPublicMethod(defaultCtor))
         return false;
-    return std::strcmp(klass->name, "List`1") == 0 || std::strcmp(klass->name, "Dictionary`2") == 0;
+    static Il2CppClass* const dictionaryDefinition = il2cpp::vm::Class::FromName(il2cpp::vm::Image::GetCorlib(), "System.Collections.Generic", "IDictionary`2");
+    static Il2CppClass* const dictionary = il2cpp::vm::Class::FromName(il2cpp::vm::Image::GetCorlib(), "System.Collections", "IDictionary");
+    static Il2CppClass* const list = il2cpp::vm::Class::FromName(il2cpp::vm::Image::GetCorlib(), "System.Collections", "IList");
+    for (Il2CppClass* current = klass; current != nullptr; current = current->parent)
+    {
+        for (uint16_t i = 0; i < current->interface_offsets_count; ++i)
+        {
+            Il2CppClass* iface = current->interfaceOffsets[i].interfaceType;
+            if (iface->generic_class == nullptr)
+                continue;
+            Il2CppClass* definition = il2cpp::vm::GenericClass::GetTypeDefinition(iface->generic_class);
+            if ((definition == dictionaryDefinition && dictionary != nullptr && il2cpp::vm::Class::IsAssignableFrom(dictionary, klass))
+                || (definition == il2cpp_defaults.generic_ilist_class && list != nullptr && il2cpp::vm::Class::IsAssignableFrom(list, klass)))
+                return true;
+        }
+    }
+    return false;
 }
 
 static Il2CppObject* CastLuaTableManaged(lua_State* L, int objIndex, Il2CppClass* targetKlass)

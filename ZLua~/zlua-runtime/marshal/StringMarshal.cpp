@@ -332,11 +332,117 @@ Il2CppString* StringMarshal::PopFromRawUtf8(const char* str, size_t len, uint32_
     if (asciiLength == len)
         return il2cpp::vm::String::NewUtf16(output, static_cast<int32_t>(len));
 
-    if (!utf8::is_valid(str + asciiLength, str + len))
-        return il2cpp::vm::String::Empty();
+    if (utf8::is_valid(str + asciiLength, str + len))
+    {
+        Il2CppChar* end = utf8::unchecked::utf8to16(str + asciiLength, str + len, output + asciiLength);
+        return il2cpp::vm::String::NewUtf16(output, static_cast<int32_t>(end - output));
+    }
 
-    Il2CppChar* end = utf8::unchecked::utf8to16(str + asciiLength, str + len, output + asciiLength);
-    return il2cpp::vm::String::NewUtf16(output, static_cast<int32_t>(end - output));
+    // Lenient UTF-8 -> UTF-16 decode matching System.Text.Encoding.UTF8:
+    // replace invalid byte sequences with U+FFFD while preserving all valid characters.
+    Il2CppChar* dst = output + asciiLength;
+    const uint8_t* p = reinterpret_cast<const uint8_t*>(str + asciiLength);
+    const uint8_t* endPtr = reinterpret_cast<const uint8_t*>(str + len);
+    while (p < endPtr)
+    {
+        const uint8_t b0 = p[0];
+        if (b0 <= 0x7F)
+        {
+            *dst++ = static_cast<Il2CppChar>(b0);
+            ++p;
+            continue;
+        }
+        if (b0 >= 0xC2 && b0 <= 0xDF)
+        {
+            if (p + 1 < endPtr && (p[1] & 0xC0) == 0x80)
+            {
+                uint32_t cp = ((static_cast<uint32_t>(b0 & 0x1F) << 6) | static_cast<uint32_t>(p[1] & 0x3F));
+                *dst++ = static_cast<Il2CppChar>(cp);
+                p += 2;
+                continue;
+            }
+            *dst++ = static_cast<Il2CppChar>(0xFFFD);
+            ++p;
+            continue;
+        }
+        if (b0 >= 0xE0 && b0 <= 0xEF)
+        {
+            if (p + 2 < endPtr && (p[1] & 0xC0) == 0x80 && (p[2] & 0xC0) == 0x80)
+            {
+                const uint8_t b1 = p[1];
+                const bool validLead =
+                    (b0 == 0xE0) ? (b1 >= 0xA0 && b1 <= 0xBF)
+                    : (b0 == 0xED) ? (b1 >= 0x80 && b1 <= 0x9F)
+                    : true;
+                if (validLead)
+                {
+                    uint32_t cp = (static_cast<uint32_t>(b0 & 0x0F) << 12)
+                                | (static_cast<uint32_t>(b1 & 0x3F) << 6)
+                                | static_cast<uint32_t>(p[2] & 0x3F);
+                    *dst++ = static_cast<Il2CppChar>(cp);
+                    p += 3;
+                    continue;
+                }
+            }
+            *dst++ = static_cast<Il2CppChar>(0xFFFD);
+            if (p + 1 < endPtr && (p[1] & 0xC0) == 0x80)
+            {
+                const uint8_t b1 = p[1];
+                const bool validSecond =
+                    (b0 == 0xE0) ? (b1 >= 0xA0 && b1 <= 0xBF)
+                    : (b0 == 0xED) ? (b1 >= 0x80 && b1 <= 0x9F)
+                    : true;
+                p += validSecond ? 2 : 1;
+            }
+            else
+            {
+                ++p;
+            }
+            continue;
+        }
+        if (b0 >= 0xF0 && b0 <= 0xF4)
+        {
+            if (p + 3 < endPtr && (p[1] & 0xC0) == 0x80 && (p[2] & 0xC0) == 0x80 && (p[3] & 0xC0) == 0x80)
+            {
+                const uint8_t b1 = p[1];
+                const bool validLead =
+                    (b0 == 0xF0) ? (b1 >= 0x90 && b1 <= 0xBF)
+                    : (b0 == 0xF4) ? (b1 >= 0x80 && b1 <= 0x8F)
+                    : true;
+                if (validLead)
+                {
+                    uint32_t cp = (static_cast<uint32_t>(b0 & 0x07) << 18)
+                                | (static_cast<uint32_t>(b1 & 0x3F) << 12)
+                                | (static_cast<uint32_t>(p[2] & 0x3F) << 6)
+                                | static_cast<uint32_t>(p[3] & 0x3F);
+                    cp -= 0x10000;
+                    *dst++ = static_cast<Il2CppChar>(0xD800 | (cp >> 10));
+                    *dst++ = static_cast<Il2CppChar>(0xDC00 | (cp & 0x3FF));
+                    p += 4;
+                    continue;
+                }
+            }
+            *dst++ = static_cast<Il2CppChar>(0xFFFD);
+            if (p + 1 < endPtr && (p[1] & 0xC0) == 0x80)
+            {
+                const uint8_t b1 = p[1];
+                const bool validSecond =
+                    (b0 == 0xF0) ? (b1 >= 0x90 && b1 <= 0xBF)
+                    : (b0 == 0xF4) ? (b1 >= 0x80 && b1 <= 0x8F)
+                    : true;
+                if (validSecond)
+                {
+                    p += (p + 2 < endPtr && (p[2] & 0xC0) == 0x80) ? 3 : 2;
+                    continue;
+                }
+            }
+            ++p;
+            continue;
+        }
+        *dst++ = static_cast<Il2CppChar>(0xFFFD);
+        ++p;
+    }
+    return il2cpp::vm::String::NewUtf16(output, static_cast<int32_t>(dst - output));
 }
 
 Il2CppString* StringMarshal::Pop(lua_State* L, int idx)

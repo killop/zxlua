@@ -29,7 +29,7 @@ namespace zlua
 class MarshalMeta
 {
   public:
-    static MarshalMetaInfo* Create(lua_State* L, const MethodInfo* method, int argIndex /* -1 for return type */);
+    static MarshalMetaInfo* Create(lua_State* L, const MethodInfo* method, int argIndex /* -1 for return type */, bool forLuaCallback = false);
     static MarshalMetaInfo* Create(lua_State* L, const FieldInfo* field);
     static MarshalMetaInfo* Create(lua_State* L, const PropertyInfo* property);
 

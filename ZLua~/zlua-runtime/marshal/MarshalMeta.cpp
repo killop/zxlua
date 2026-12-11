@@ -352,9 +352,12 @@ static void Lua2CSMarshalUnityVector2(lua_State* L, int valueIdx, void* address,
     }
     if (ZLuaObjectUserData* objUd = ObjectRegistry::TryGetUserData(L, valueIdx))
     {
-        if (objUd->obj != nullptr && objUd->obj->klass == ctx->typeKlass)
+        Il2CppObject* obj = objUd->obj;
+        if (obj != nullptr && MetadataUtil::IsXLuaRawObject(obj))
+            obj = MetadataUtil::UnwrapXLuaRawObject(obj);
+        if (obj != nullptr && obj->klass == ctx->typeKlass)
         {
-            *reinterpret_cast<UnityVector2*>(address) = *reinterpret_cast<const UnityVector2*>(ZLuaObjectUnbox(objUd->obj));
+            *reinterpret_cast<UnityVector2*>(address) = *reinterpret_cast<const UnityVector2*>(ZLuaObjectUnbox(obj));
             return;
         }
     }
@@ -401,9 +404,12 @@ static void Lua2CSMarshalUnityVector3(lua_State* L, int valueIdx, void* address,
     }
     if (ZLuaObjectUserData* objUd = ObjectRegistry::TryGetUserData(L, valueIdx))
     {
-        if (objUd->obj != nullptr && objUd->obj->klass == ctx->typeKlass)
+        Il2CppObject* obj = objUd->obj;
+        if (obj != nullptr && MetadataUtil::IsXLuaRawObject(obj))
+            obj = MetadataUtil::UnwrapXLuaRawObject(obj);
+        if (obj != nullptr && obj->klass == ctx->typeKlass)
         {
-            *reinterpret_cast<UnityVector3*>(address) = *reinterpret_cast<const UnityVector3*>(ZLuaObjectUnbox(objUd->obj));
+            *reinterpret_cast<UnityVector3*>(address) = *reinterpret_cast<const UnityVector3*>(ZLuaObjectUnbox(obj));
             return;
         }
     }
@@ -434,9 +440,12 @@ static void Lua2CSMarshalUnityVector4(lua_State* L, int valueIdx, void* address,
     }
     if (ZLuaObjectUserData* objUd = ObjectRegistry::TryGetUserData(L, valueIdx))
     {
-        if (objUd->obj != nullptr && objUd->obj->klass == ctx->typeKlass)
+        Il2CppObject* obj = objUd->obj;
+        if (obj != nullptr && MetadataUtil::IsXLuaRawObject(obj))
+            obj = MetadataUtil::UnwrapXLuaRawObject(obj);
+        if (obj != nullptr && obj->klass == ctx->typeKlass)
         {
-            *reinterpret_cast<UnityVector4*>(address) = *reinterpret_cast<const UnityVector4*>(ZLuaObjectUnbox(objUd->obj));
+            *reinterpret_cast<UnityVector4*>(address) = *reinterpret_cast<const UnityVector4*>(ZLuaObjectUnbox(obj));
             return;
         }
     }
@@ -1354,8 +1363,12 @@ static bool TryApplyDeclaredMarshalWriters(MarshalMetaInfo* meta, const Il2CppTy
 }
 
 static void ApplyResolvedOrDefaultWriters(MarshalMetaInfo* meta, const Il2CppType* type, Il2CppClass* klass, LuaMarshalAsResolveKind resolveKind, const LuaMarshalAsData& marshalAs,
-                                          bool requireWrite, bool requireRead, bool allowUnpacked)
+                                          bool requireWrite, bool requireRead, bool allowUnpacked, bool forLuaCallback = false)
 {
+    // A C# caller pushes inputs into Lua and reads outputs back into CLR members.
+    if (forLuaCallback && resolveKind != LuaMarshalAsResolveKind::None &&
+        (marshalAs.marshalType == LuaMarshalType::Table || marshalAs.marshalType == LuaMarshalType::UnpackedValues))
+        std::swap(requireWrite, requireRead);
     const bool fromTypeLevel = resolveKind == LuaMarshalAsResolveKind::TypeLevel;
     if (resolveKind == LuaMarshalAsResolveKind::None || !TryApplyDeclaredMarshalWriters(meta, type, klass, marshalAs, requireWrite, requireRead, allowUnpacked, fromTypeLevel))
         ApplyDefaultMarshalWriters(meta, type, klass);
@@ -1381,7 +1394,7 @@ static MarshalMetaInfo* CreateForValueType(const Il2CppType* type, Il2CppClass**
 /// Lua→C# / C#→Lua byref parameter (`out` / `ref` / `in`): exclusive meta (not interned).
 /// Explicit `[LuaMarshalAs(OpaqueValue)]` stays OpaqueValue; otherwise element writers with
 /// passByValue=false (invoker receives address of element buffer; `out` has stackSlots=0).
-static MarshalMetaInfo* CreateByRefParamMeta(const MethodInfo* method, int argIndex)
+static MarshalMetaInfo* CreateByRefParamMeta(const MethodInfo* method, int argIndex, bool forLuaCallback)
 {
     const Il2CppType* byrefType = method->parameters[argIndex];
     IL2CPP_ASSERT(byrefType->byref);
@@ -1400,13 +1413,15 @@ static MarshalMetaInfo* CreateByRefParamMeta(const MethodInfo* method, int argIn
 
     if (!isOut && resolveKind != LuaMarshalAsResolveKind::None && marshalAs.marshalType == LuaMarshalType::OpaqueValue)
     {
-        return CreateByRefOpaqueMeta(byrefType);
+        MarshalMetaInfo* opaqueMeta = CreateByRefOpaqueMeta(byrefType);
+        opaqueMeta->marshalType = LuaMarshalType::OpaqueValue;
+        return opaqueMeta;
     }
 
     MarshalMetaInfo* meta = AllocMarshalMeta(byrefType);
     ApplySizeAndPassByValueAndKlass(meta, &klass->byval_arg, klass);
     ApplyResolvedOrDefaultWriters(meta, &klass->byval_arg, klass, resolveKind, marshalAs,
-                                  /*requireWrite*/ !isOut, /*requireRead*/ isByRefOut, /*allowUnpacked*/ true);
+                                  /*requireWrite*/ !isOut, /*requireRead*/ isByRefOut, /*allowUnpacked*/ true, forLuaCallback);
     // ByRef invoker always passes address of element storage.
     meta->passByValue = false;
     if (isOut)
@@ -1414,14 +1429,14 @@ static MarshalMetaInfo* CreateByRefParamMeta(const MethodInfo* method, int argIn
     return meta;
 }
 
-MarshalMetaInfo* MarshalMeta::Create(lua_State* L, const MethodInfo* method, int argIndex)
+MarshalMetaInfo* MarshalMeta::Create(lua_State* L, const MethodInfo* method, int argIndex, bool forLuaCallback)
 {
     (void)L;
     const Il2CppType* type = argIndex >= 0 ? method->parameters[argIndex] : method->return_type;
     if (type->byref)
     {
         if (argIndex >= 0)
-            return CreateByRefParamMeta(method, argIndex);
+            return CreateByRefParamMeta(method, argIndex, forLuaCallback);
         return GetOrCreateDefaultMarshalMeta(type);
     }
 
@@ -1440,7 +1455,7 @@ MarshalMetaInfo* MarshalMeta::Create(lua_State* L, const MethodInfo* method, int
     IL2CPP_ASSERT(meta != nullptr);
     const bool requireWrite = argIndex >= 0;
     const bool requireRead = argIndex < 0;
-    ApplyResolvedOrDefaultWriters(meta, type, klass, resolveKind, marshalAs, requireWrite, requireRead, /*allowUnpacked*/ true);
+    ApplyResolvedOrDefaultWriters(meta, type, klass, resolveKind, marshalAs, requireWrite, requireRead, /*allowUnpacked*/ true, forLuaCallback);
     // Declared/XML slot: always exclusive. Never intern — Bytes/UserData/Opaque used to keep
     // marshalType==Default while changing writers; sharing would poison Default for that type.
     return meta;

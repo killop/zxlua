@@ -35,6 +35,7 @@
 #include "../utils/MetadataUtil.h"
 #include "../utils/LuaStackGuard.h"
 #include "../utils/LuaException.h"
+#include "../utils/LuaUtil.h"
 #include "../mt/MetaTableCache.h"
 #include "../bridge/FieldBridge.h"
 
@@ -385,6 +386,44 @@ void* StructMarshal::PushZeroedValue(lua_State* L, Il2CppClass* klass)
     return payload;
 }
 
+struct ActiveTablePopGuard
+{
+    static constexpr size_t kMaxDepth = 32;
+    const void* tablePtr;
+    bool inserted;
+
+    static std::unordered_set<const void*>& ActiveSet()
+    {
+        thread_local std::unordered_set<const void*> s_active;
+        return s_active;
+    }
+
+    ActiveTablePopGuard(lua_State* L, int absIdx, Il2CppClass* klass) : tablePtr(lua_topointer(L, absIdx)), inserted(false)
+    {
+        auto& active = ActiveSet();
+        if (active.size() >= kMaxDepth)
+        {
+            LuaException::ThrowFormat("zlua: maximum table conversion nesting depth (%zu) exceeded for %s.%s", kMaxDepth,
+                                      klass->namespaze != nullptr ? klass->namespaze : "", klass->name != nullptr ? klass->name : "");
+        }
+        if (tablePtr != nullptr)
+        {
+            if (!active.insert(tablePtr).second)
+            {
+                LuaException::ThrowFormat("zlua: cyclic Lua table reference detected while converting to %s.%s",
+                                          klass->namespaze != nullptr ? klass->namespaze : "", klass->name != nullptr ? klass->name : "");
+            }
+            inserted = true;
+        }
+    }
+
+    ~ActiveTablePopGuard()
+    {
+        if (inserted)
+            ActiveSet().erase(tablePtr);
+    }
+};
+
 void StructMarshal::PopFromLuaTable(lua_State* L, int index, Il2CppClass* klass, void* outDataAddr, bool needsWriteBarrierOnWriteReference)
 {
     IL2CPP_ASSERT(klass != nullptr && outDataAddr != nullptr);
@@ -394,6 +433,9 @@ void StructMarshal::PopFromLuaTable(lua_State* L, int index, Il2CppClass* klass,
 
     LuaStackGuard guard(L);
     const int absIdx = lua_absindex(L, index);
+    if (ZLUA_UNLIKELY(!lua_checkstack(L, 6)))
+        LuaException::Throw("zlua: Lua stack overflow");
+    ActiveTablePopGuard cycleGuard(L, absIdx, klass);
     MetadataUtil::EnsureFields(klass);
     for (uint16_t i = 0; i < klass->field_count; ++i)
     {
@@ -406,7 +448,7 @@ void StructMarshal::PopFromLuaTable(lua_State* L, int index, Il2CppClass* klass,
         if ((flags & (FIELD_ATTRIBUTE_INIT_ONLY | FIELD_ATTRIBUTE_LITERAL)) != 0)
             continue;
 
-        lua_getfield(L, absIdx, field->name);
+        LuaUtil::ProtectedGetField(L, absIdx, field->name);
         if (!lua_isnil(L, -1))
         {
             void* fieldAddr = reinterpret_cast<uint8_t*>(outDataAddr) + (field->offset - sizeof(Il2CppObject));
@@ -425,7 +467,7 @@ void StructMarshal::PopFromLuaTable(lua_State* L, int index, Il2CppClass* klass,
         if (prop->set->parameters_count != 1)
             continue;
 
-        lua_getfield(L, absIdx, prop->name);
+        LuaUtil::ProtectedGetField(L, absIdx, prop->name);
         if (!lua_isnil(L, -1))
         {
             const Il2CppType* valType = prop->set->parameters[0];
@@ -477,6 +519,9 @@ void StructMarshal::PopulateObjectFromLuaTable(lua_State* L, int index, Il2CppOb
 
     LuaStackGuard guard(L);
     const int absIdx = lua_absindex(L, index);
+    if (ZLUA_UNLIKELY(!lua_checkstack(L, 6)))
+        LuaException::Throw("zlua: Lua stack overflow");
+    ActiveTablePopGuard cycleGuard(L, absIdx, obj->klass);
     std::unordered_set<std::string> visitedFields;
     std::unordered_set<std::string> visitedProps;
     uint64_t stackBuf[16];
@@ -497,7 +542,8 @@ void StructMarshal::PopulateObjectFromLuaTable(lua_State* L, int index, Il2CppOb
             if (!visitedFields.insert(field->name).second)
                 continue;
 
-            lua_getfield(L, absIdx, field->name);
+            lua_pushstring(L, field->name);
+            lua_rawget(L, absIdx);
             if (!lua_isnil(L, -1))
             {
                 void* fieldAddr = reinterpret_cast<uint8_t*>(obj) + field->offset;
@@ -516,7 +562,8 @@ void StructMarshal::PopulateObjectFromLuaTable(lua_State* L, int index, Il2CppOb
             if (!visitedProps.insert(prop->name).second)
                 continue;
 
-            lua_getfield(L, absIdx, prop->name);
+            lua_pushstring(L, prop->name);
+            lua_rawget(L, absIdx);
             if (!lua_isnil(L, -1))
             {
                 const Il2CppType* valType = prop->set->parameters[0];
@@ -607,10 +654,13 @@ void StructMarshal::PopValue(lua_State* L, int index, Il2CppClass* klass, void* 
 
     if (ZLuaObjectUserData* objUd = ObjectRegistry::TryGetUserData(L, index))
     {
-        if (objUd->obj != nullptr && objUd->obj->klass == klass)
+        Il2CppObject* obj = objUd->obj;
+        if (obj != nullptr && MetadataUtil::IsXLuaRawObject(obj))
+            obj = MetadataUtil::UnwrapXLuaRawObject(obj);
+        if (obj != nullptr && obj->klass == klass)
         {
             const size_t payloadSize = MetadataUtil::GetInstanceSizeWithoutHeader(klass);
-            std::memcpy(outDataAddr, ZLuaObjectUnbox(objUd->obj), payloadSize);
+            std::memcpy(outDataAddr, ZLuaObjectUnbox(obj), payloadSize);
             if (ZLUA_UNLIKELY(klass->has_references && needsWriteBarrierOnWriteReference))
             {
                 il2cpp::gc::GarbageCollector::SetWriteBarrier((void**)outDataAddr, payloadSize);

@@ -26,6 +26,7 @@
 #include "il2cpp-class-internals.h"
 #include "vm/Class.h"
 
+#include <cstring>
 #include <string>
 #include <unordered_map>
 
@@ -93,30 +94,48 @@ void TryBindOneEntry(const LuaMarshalAsXmlEntry& e)
         return;
 
     LuaMarshalAsResolvedData data = MakeData(e);
-    BoundMaps& maps = BoundByImage()[assembly->image];
 
     switch (e.kind)
     {
     case LuaMarshalAsXmlKind::Type:
         if (klass->is_generic)
             return;
-        maps.byMemberToken[klass->token] = std::move(data);
+        BoundByImage()[klass->image].byMemberToken[klass->token] = std::move(data);
         return;
     case LuaMarshalAsXmlKind::Field:
     {
-        const FieldInfo* field = il2cpp::vm::Class::GetFieldFromName(klass, e.memberOrMethodName);
-        if (field == nullptr)
+        MetadataUtil::EnsureFields(klass);
+        const FieldInfo* field = nullptr;
+        for (uint16_t i = 0; i < klass->field_count; ++i)
+        {
+            const FieldInfo* candidate = &klass->fields[i];
+            if (candidate->parent == klass && candidate->name != nullptr && std::strcmp(candidate->name, e.memberOrMethodName) == 0)
+            {
+                field = candidate;
+                break;
+            }
+        }
+        if (field == nullptr || field->parent == nullptr)
             return;
         // Open slots (T / List<T>) are allowed; §3 compatibility is applied at marshal resolve.
-        maps.byMemberToken[field->token] = std::move(data);
+        BoundByImage()[field->parent->image].byMemberToken[field->token] = std::move(data);
         return;
     }
     case LuaMarshalAsXmlKind::Property:
     {
-        const PropertyInfo* property = il2cpp::vm::Class::GetPropertyFromName(klass, e.memberOrMethodName);
-        if (property == nullptr)
+        void* propIter = nullptr;
+        const PropertyInfo* property = nullptr;
+        while (const PropertyInfo* candidate = il2cpp::vm::Class::GetProperties(klass, &propIter))
+        {
+            if (candidate->parent == klass && candidate->name != nullptr && std::strcmp(candidate->name, e.memberOrMethodName) == 0)
+            {
+                property = candidate;
+                break;
+            }
+        }
+        if (property == nullptr || property->parent == nullptr)
             return;
-        maps.byMemberToken[property->token] = std::move(data);
+        BoundByImage()[property->parent->image].byMemberToken[property->token] = std::move(data);
         return;
     }
     case LuaMarshalAsXmlKind::Param:
@@ -125,9 +144,10 @@ void TryBindOneEntry(const LuaMarshalAsXmlEntry& e)
         const char* signature = e.signature != nullptr ? e.signature : "()";
         const MethodInfo* method =
             MetadataUtil::FindMethodByParameterSignature(klass, e.memberOrMethodName, signature);
-        if (method == nullptr)
+        if (method == nullptr || method->klass == nullptr || method->klass != klass)
             return;
 
+        BoundMaps& maps = BoundByImage()[method->klass->image];
         if (e.kind == LuaMarshalAsXmlKind::Param)
         {
             if (e.paramIndex < 0 || e.paramIndex >= method->parameters_count)

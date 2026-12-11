@@ -33,13 +33,72 @@
 #include "vm/Class.h"
 #include "il2cpp-class-internals.h"
 
+#include <algorithm>
 #include <climits>
 #include <cmath>
+#include <vector>
 
 namespace zlua
 {
 
-static int GetIntegerTieBreaker(const Il2CppType* paramType)
+static bool FitsIntegerTarget(Il2CppTypeEnum targetType, int64_t iv)
+{
+    switch (targetType)
+    {
+    case IL2CPP_TYPE_I1: return iv >= INT8_MIN && iv <= INT8_MAX;
+    case IL2CPP_TYPE_U1: return iv >= 0 && iv <= static_cast<int64_t>(UINT8_MAX);
+    case IL2CPP_TYPE_I2: return iv >= INT16_MIN && iv <= INT16_MAX;
+    case IL2CPP_TYPE_U2:
+    case IL2CPP_TYPE_CHAR: return iv >= 0 && iv <= static_cast<int64_t>(UINT16_MAX);
+    case IL2CPP_TYPE_I4: return iv >= INT32_MIN && iv <= INT32_MAX;
+    case IL2CPP_TYPE_U4: return iv >= 0 && iv <= static_cast<int64_t>(UINT32_MAX);
+    case IL2CPP_TYPE_I8: return true;
+    case IL2CPP_TYPE_I:
+        return iv >= static_cast<int64_t>(INTPTR_MIN) && iv <= static_cast<int64_t>(INTPTR_MAX);
+    case IL2CPP_TYPE_U8:
+#if !ZLUA_USE_LUAJIT && (ZLUA_LUA_API_FAMILY >= 503)
+        // Lua 5.3+ encodes unsigned 64-bit values >= 2^63 as negative signed lua_Integer;
+        // GetIntegerTieBreaker prefers signed long over ulong for ordinary negative integers.
+        return true;
+#else
+        return iv >= 0;
+#endif
+    case IL2CPP_TYPE_U:
+#if !ZLUA_USE_LUAJIT && (ZLUA_LUA_API_FAMILY >= 503)
+        if (sizeof(uintptr_t) >= sizeof(uint64_t))
+            return true;
+#endif
+        return iv >= 0 && static_cast<uint64_t>(iv) <= static_cast<uint64_t>(UINTPTR_MAX);
+    default: return true;
+    }
+}
+
+static bool FitsFloatToIntegerTarget(Il2CppTypeEnum targetType, double dv)
+{
+    if (!std::isfinite(dv))
+        return false;
+    if (targetType == IL2CPP_TYPE_U8)
+        return dv >= 0.0 && dv < 18446744073709551616.0;
+    if (targetType == IL2CPP_TYPE_U)
+    {
+        if (sizeof(uintptr_t) >= sizeof(uint64_t))
+            return dv >= 0.0 && dv < 18446744073709551616.0;
+        return dv >= 0.0 && dv <= static_cast<double>(UINTPTR_MAX);
+    }
+    if (dv < -9223372036854775808.0 || dv >= 9223372036854775808.0)
+        return false;
+    if (targetType == IL2CPP_TYPE_I8)
+        return true;
+    if (targetType == IL2CPP_TYPE_I)
+    {
+        if (sizeof(intptr_t) >= sizeof(int64_t))
+            return true;
+        return dv >= static_cast<double>(INTPTR_MIN) && dv <= static_cast<double>(INTPTR_MAX);
+    }
+    return FitsIntegerTarget(targetType, static_cast<int64_t>(dv));
+}
+
+static int GetIntegerTieBreaker(lua_State* L, int slot, const Il2CppType* paramType)
 {
     if (paramType == nullptr)
         return 0;
@@ -52,6 +111,11 @@ static int GetIntegerTieBreaker(const Il2CppType* paramType)
     case IL2CPP_TYPE_I1:
     case IL2CPP_TYPE_U1:
     case IL2CPP_TYPE_CHAR: return 3;
+    case IL2CPP_TYPE_U8:
+    case IL2CPP_TYPE_U:
+        if (L != nullptr && lua_type(L, slot) == LUA_TNUMBER && lua_isinteger(L, slot) && zlua_to_int64(L, slot) < 0)
+            return 4;
+        return 0;
     default: return 0;
     }
 }
@@ -141,9 +205,14 @@ static ConversionKind GetConversionKind(lua_State* L, int index, const MarshalMe
         if (luaType == LUA_TNUMBER)
         {
             if (lua_isinteger(L, index))
+            {
+                const int64_t iv = zlua_to_int64(L, index);
+                if (!FitsIntegerTarget(paramType->type, iv))
+                    return ConversionKind::NotConvertible;
                 return ConversionKind::Identity;
+            }
             double dv = static_cast<double>(lua_tonumber(L, index));
-            if (!std::isfinite(dv) || dv < -9223372036854775808.0 || dv >= 9223372036854775808.0)
+            if (!FitsFloatToIntegerTarget(paramType->type, dv))
                 return ConversionKind::NotConvertible;
             return ConversionKind::ImplicitNumeric;
         }
@@ -165,20 +234,17 @@ static ConversionKind GetConversionKind(lua_State* L, int index, const MarshalMe
     {
         if (luaType == LUA_TNUMBER)
         {
-            if (!lua_isinteger(L, index))
+            if (lua_isinteger(L, index))
+            {
+                const int64_t iv = zlua_to_int64(L, index);
+                if (!FitsIntegerTarget(paramType->type, iv))
+                    return ConversionKind::NotConvertible;
+            }
+            else
             {
                 double dv = static_cast<double>(lua_tonumber(L, index));
-                if (!std::isfinite(dv))
+                if (!FitsFloatToIntegerTarget(paramType->type, dv))
                     return ConversionKind::NotConvertible;
-                if (paramType->type == IL2CPP_TYPE_U8 || paramType->type == IL2CPP_TYPE_U)
-                {
-                    if (dv < 0.0 || dv >= 18446744073709551616.0)
-                        return ConversionKind::NotConvertible;
-                }
-                else if (dv < -9223372036854775808.0 || dv >= 9223372036854775808.0)
-                {
-                    return ConversionKind::NotConvertible;
-                }
             }
             return ConversionKind::ImplicitExtendedInteger;
         }
@@ -312,7 +378,13 @@ static ConversionKind GetConversionKind(lua_State* L, int index, const MarshalMe
             {
                 return ConversionKind::ImplicitBoxing;
             }
-            if (!il2cpp::vm::Class::IsAbstract(paramMeta->typeKlass) && !il2cpp::vm::Class::IsInterface(paramMeta->typeKlass) &&
+            if (il2cpp::vm::Class::IsInterface(paramMeta->typeKlass))
+            {
+                if (MetadataUtil::CanCastLuaTableToInterface(paramMeta->typeKlass))
+                    return ConversionKind::ImplicitReference;
+                return ConversionKind::NotConvertible;
+            }
+            if (!il2cpp::vm::Class::IsAbstract(paramMeta->typeKlass) &&
                 !MetadataUtil::IsValueTypeClass(paramMeta->typeKlass))
             {
                 const MethodInfo* defaultCtor = MetadataUtil::FindMethod(paramMeta->typeKlass, ".ctor", 0, false);
@@ -392,6 +464,8 @@ static ConversionKind GetConversionKind(lua_State* L, int index, const MarshalMe
                 UserDataInfo userDataInfo{};
                 if (InstanceTarget::TryGetUserDataInfo(L, index, userDataInfo) && userDataInfo.klass == klass)
                     return ConversionKind::Identity;
+                if (PrimitiveMarshal::CanConvertBoxedNumberToDecimal(L, index))
+                    return ConversionKind::ImplicitNumeric;
             }
             break;
         }
@@ -576,7 +650,7 @@ static ConversionScore ComputeMethodConversionScore(lua_State* L, int32_t argSta
                 if (conversionKind > bestConversionScore.kind)
                     bestConversionScore.kind = conversionKind;
                 bestConversionScore.score += static_cast<int>(conversionKind);
-                bestConversionScore.tieBreaker += GetIntegerTieBreaker(elemMeta.type);
+                bestConversionScore.tieBreaker += GetIntegerTieBreaker(L, slot + k, elemMeta.type);
             }
             slot += slotsLeft;
             slotsLeft = 0;
@@ -614,9 +688,15 @@ static ConversionScore ComputeMethodConversionScore(lua_State* L, int32_t argSta
             {
                 const Il2CppType* pt = paramMeta->type;
                 if (pt->byref && paramMeta->typeKlass != nullptr)
-                    bestConversionScore.tieBreaker += GetIntegerTieBreaker(&paramMeta->typeKlass->byval_arg);
+                {
+                    bestConversionScore.tieBreaker += GetIntegerTieBreaker(L, slot, &paramMeta->typeKlass->byval_arg);
+                    if (lua_type(L, slot) != LUA_TLIGHTUSERDATA)
+                        bestConversionScore.tieBreaker += 8;
+                }
                 else
-                    bestConversionScore.tieBreaker += GetIntegerTieBreaker(pt);
+                {
+                    bestConversionScore.tieBreaker += GetIntegerTieBreaker(L, slot, pt);
+                }
             }
             slot += need;
             slotsLeft -= need;
@@ -663,7 +743,99 @@ static ConversionScore ComputeMethodConversionScore(lua_State* L, int32_t argSta
     return bestConversionScore;
 }
 
-static MethodOverloadResolutionResult FindBestMatchMethod(lua_State* L, const MethodMarshalCtx** methods, size_t methodCount, int32_t argStart,
+static Il2CppClass* GetExtensionReceiverClass(const MethodMarshalCtx* m)
+{
+    if (m == nullptr || !m->isExtension || m->method == nullptr || m->method->parameters_count == 0 || m->paramsMeta == nullptr)
+        return nullptr;
+    const MarshalMetaInfo* recvMeta = m->paramsMeta[0];
+    if (recvMeta == nullptr)
+        return nullptr;
+    if (recvMeta->typeKlass != nullptr)
+        return recvMeta->typeKlass;
+    if (recvMeta->type != nullptr)
+        return il2cpp::vm::Class::FromIl2CppType(recvMeta->type);
+    return nullptr;
+}
+
+// A tied candidate must be strictly more specific at one supplied userdata slot
+// and no worse at any other. Omitted defaults and out parameters have no input slot.
+static bool HasMoreSpecificArguments(lua_State* L, const std::vector<Il2CppClass*>& first, const std::vector<Il2CppClass*>& second)
+{
+    bool moreSpecific = false;
+    for (size_t slot = 1; slot < first.size(); ++slot)
+    {
+        Il2CppClass* a = first[slot];
+        Il2CppClass* b = second[slot];
+        if (a == b)
+            continue;
+        if (a == nullptr || b == nullptr || il2cpp::vm::Class::IsValuetype(a) || il2cpp::vm::Class::IsValuetype(b)
+            || lua_type(L, static_cast<int>(slot)) != LUA_TUSERDATA
+            || !il2cpp::vm::Class::IsAssignableFrom(b, a) || il2cpp::vm::Class::IsAssignableFrom(a, b))
+            return false;
+        moreSpecific = true;
+    }
+    return moreSpecific;
+}
+
+// Project an already applicable method onto the supplied slots without re-running
+// conversions (unwrapping an xLua RawObject, for example, calls a managed getter).
+static void GetMatchedArgumentTypes(lua_State* L, const MethodMarshalCtx* ctx, int32_t argStart, std::vector<Il2CppClass*>& slots)
+{
+    if (ctx->isExtension && argStart > 1)
+        slots[1] = GetExtensionReceiverClass(ctx);
+    int32_t slot = argStart;
+    const int32_t end = static_cast<int32_t>(slots.size());
+    for (uint8_t j = ctx->isExtension ? 1 : 0; j < ctx->method->parameters_count && slot < end; ++j)
+    {
+        const MarshalMetaInfo* param = ctx->paramsMeta[j];
+        if (j == ctx->paramsParamIndex)
+        {
+            Il2CppClass* array = param->typeKlass;
+            const bool wholeArray = end - slot == 1 && ArrayMarshal::LooksLikeArrayUserData(L, slot, array);
+            std::fill(slots.begin() + slot, slots.end(), wholeArray ? array : array->element_class);
+            break;
+        }
+        if (MetadataUtil::IsOutParameter(ctx->method, j) || param->stackSlots == 0 || param->stackSlots > end - slot)
+            continue;
+        slots[slot] = param->typeKlass;
+        slot += param->stackSlots;
+    }
+}
+
+static const MethodMarshalCtx* TryPickMostSpecificArguments(lua_State* L, const MethodMarshalCtx* const* tied, size_t count, int32_t argStart, int32_t argCount)
+{
+    const int32_t end = argStart + argCount;
+    int32_t slot = tied[0]->isExtension && argStart > 1 ? 1 : argStart;
+    while (slot < end && lua_type(L, slot) != LUA_TUSERDATA)
+        ++slot;
+    if (slot == end)
+        return nullptr;
+
+    std::vector<std::vector<Il2CppClass*>> signatures(count);
+    for (size_t i = 0; i < count; ++i)
+    {
+        auto& slots = signatures[i];
+        slots.resize(end, nullptr);
+        GetMatchedArgumentTypes(L, tied[i], argStart, slots);
+    }
+    for (size_t i = 0; i < count; ++i)
+    {
+        bool dominates = true;
+        for (size_t j = 0; j < count; ++j)
+        {
+            if (i != j && !HasMoreSpecificArguments(L, signatures[i], signatures[j]))
+            {
+                dominates = false;
+                break;
+            }
+        }
+        if (dominates)
+            return tied[i];
+    }
+    return nullptr;
+}
+
+static MethodOverloadResolutionResult FindBestMatchMethod(lua_State* L, const MethodMarshalCtx* const* methods, size_t methodCount, int32_t argStart,
                                                           int32_t argCount)
 {
     const MethodMarshalCtx* bestMethod = nullptr;
@@ -671,7 +843,11 @@ static MethodOverloadResolutionResult FindBestMatchMethod(lua_State* L, const Me
     int bestOptionalUsed = INT_MAX;
     int bestParamsExpanded = INT_MAX;
     int bestParamsKind = INT_MAX;
+    int bestIsExtension = INT_MAX;
     int bestConversionCount = 0;
+    constexpr size_t kInlineTiedCap = 8;
+    const MethodMarshalCtx* inlineTied[kInlineTiedCap];
+    std::vector<const MethodMarshalCtx*> overflowTied;
 
     for (size_t i = 0; i < methodCount; i++)
     {
@@ -690,6 +866,32 @@ static MethodOverloadResolutionResult FindBestMatchMethod(lua_State* L, const Me
             continue;
         }
 
+        const int isExtension = method->isExtension ? 1 : 0;
+        if (method->isExtension && argStart > 1 && method->method->parameters_count > 0)
+        {
+            const MarshalMetaInfo* recvMeta = method->paramsMeta[0];
+            if (recvMeta != nullptr)
+            {
+                ConversionKind receiverKind;
+                if (recvMeta->type != nullptr && recvMeta->type->byref && recvMeta->typeKlass != nullptr)
+                {
+                    MarshalMetaInfo byValRecv = *recvMeta;
+                    byValRecv.type = &recvMeta->typeKlass->byval_arg;
+                    receiverKind = GetConversionKind(L, 1, &byValRecv);
+                }
+                else
+                {
+                    receiverKind = GetConversionKind(L, 1, recvMeta);
+                }
+                if (receiverKind == ConversionKind::NotConvertible)
+                    continue;
+                // Score self in the same conversion tiers as an explicit static argument.
+                if (receiverKind > conversionScore.kind)
+                    conversionScore.kind = receiverKind;
+                conversionScore.score += static_cast<int>(receiverKind) - static_cast<int>(ConversionKind::Identity);
+            }
+        }
+
         const bool sameKindScore = conversionScore.kind == bestConversionScore.kind && conversionScore.score == bestConversionScore.score;
         const bool sameConversion = sameKindScore && conversionScore.tieBreaker == bestConversionScore.tieBreaker;
         const bool betterKind = conversionScore.kind < bestConversionScore.kind;
@@ -699,33 +901,71 @@ static MethodOverloadResolutionResult FindBestMatchMethod(lua_State* L, const Me
         const bool betterParamsExpanded = sameConversion && optionalUsed == bestOptionalUsed && paramsExpanded < bestParamsExpanded;
         const bool betterParamsKind = sameConversion && optionalUsed == bestOptionalUsed && paramsExpanded == bestParamsExpanded
                                       && paramsKind < bestParamsKind;
+        const bool sameParamsTier = sameConversion && optionalUsed == bestOptionalUsed && paramsExpanded == bestParamsExpanded
+                                    && paramsKind == bestParamsKind;
+        const bool betterIsExtension = sameParamsTier && isExtension < bestIsExtension;
 
-        if (bestMethod == nullptr || betterKind || betterScore || betterTie || betterOptional || betterParamsExpanded || betterParamsKind)
+        if (bestMethod == nullptr || betterKind || betterScore || betterTie || betterOptional || betterParamsExpanded || betterParamsKind
+            || betterIsExtension)
         {
             bestConversionScore = conversionScore;
             bestOptionalUsed = optionalUsed;
             bestParamsExpanded = paramsExpanded;
             bestParamsKind = paramsKind;
+            bestIsExtension = isExtension;
             bestMethod = method;
             bestConversionCount = 1;
+            inlineTied[0] = method;
+            if (!overflowTied.empty())
+                overflowTied.clear();
         }
-        else if (sameConversion && optionalUsed == bestOptionalUsed && paramsExpanded == bestParamsExpanded && paramsKind == bestParamsKind)
+        else if (sameParamsTier && isExtension == bestIsExtension)
         {
             // When two params overloads tie with 0 varargs passed, prefer the first declared overload (xLua compat).
             if (paramsKind != 0 && paramsExpanded == 0 && optionalUsed > 0)
             {
                 continue;
             }
+            if (!overflowTied.empty())
+            {
+                overflowTied.push_back(method);
+            }
+            else if (static_cast<size_t>(bestConversionCount) < kInlineTiedCap)
+            {
+                inlineTied[bestConversionCount] = method;
+            }
+            else
+            {
+                overflowTied.assign(inlineTied, inlineTied + bestConversionCount);
+                overflowTied.push_back(method);
+            }
             bestConversionCount++;
         }
     }
     if (bestMethod != nullptr)
     {
+        if (bestConversionCount > 1)
+        {
+            const MethodMarshalCtx* const* tiedPtr = overflowTied.empty() ? inlineTied : overflowTied.data();
+            const size_t tiedCount = overflowTied.empty() ? static_cast<size_t>(bestConversionCount) : overflowTied.size();
+            const MethodMarshalCtx* specificWinner = TryPickMostSpecificArguments(L, tiedPtr, tiedCount, argStart, argCount);
+            if (specificWinner != nullptr)
+            {
+                return MethodOverloadResolutionResult{specificWinner, MethodOverloadResolutionKind::BestMatch};
+            }
+        }
         return MethodOverloadResolutionResult{
             bestMethod,
             bestConversionCount == 1 ? MethodOverloadResolutionKind::BestMatch : MethodOverloadResolutionKind::Ambiguous};
     }
     return MethodOverloadResolutionResult{nullptr, MethodOverloadResolutionKind::None};
+}
+
+MethodOverloadResolutionResult MethodOverloadResolver::ResolveCandidates(lua_State* L, const MethodMarshalCtx* const* methods, size_t methodCount, int32_t argStart, int32_t argCount)
+{
+    if (methods == nullptr || methodCount == 0)
+        return MethodOverloadResolutionResult{nullptr, MethodOverloadResolutionKind::None};
+    return FindBestMatchMethod(L, methods, methodCount, argStart, argCount);
 }
 
 bool MethodOverloadResolver::IsApplicable(lua_State* L, const MethodMarshalCtx* method, int32_t argStart, int32_t argCount)

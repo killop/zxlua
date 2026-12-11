@@ -264,6 +264,7 @@ class PrimitiveMarshal
     static void* PopPointer(lua_State* L, int idx);
 
     static void PushDecimal(lua_State* L, const void* decAddr);
+    static bool CanConvertBoxedNumberToDecimal(lua_State* L, int idx);
     static void PopDecimal(lua_State* L, int idx, void* outDecAddr);
 };
 } // namespace zlua

@@ -18,10 +18,13 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
 
+#include <climits>
 #include <cstring>
 #include <vector>
 
 #include "ArrayMarshal.h"
+
+#include "../LuaCompatible.h"
 
 #include "../mt/InstanceTarget.h"
 #include "../utils/LuaException.h"
@@ -79,8 +82,13 @@ bool ArrayMarshal::TryReadIntSequence(lua_State* L, int index, int expectedCount
             lua_pop(L, 1);
             return false;
         }
-        values[(size_t)i] = (int32_t)lua_tointeger(L, -1);
+        const int64_t raw = zlua_to_int64(L, -1);
         lua_pop(L, 1);
+        if (raw < static_cast<int64_t>(INT32_MIN) || raw > static_cast<int64_t>(INT32_MAX))
+        {
+            return false;
+        }
+        values[(size_t)i] = static_cast<int32_t>(raw);
     }
     return true;
 }
@@ -168,7 +176,8 @@ void ArrayMarshal::PushAsTable(lua_State* L, Il2CppArray* array)
         lua_pushnil(L);
         return;
     }
-    if (array->klass->byval_arg.type == IL2CPP_TYPE_ARRAY)
+    // Physical slot zero holds the first logical element, including for arrays with a nonzero lower bound.
+    if (array->klass->rank != 1)
     {
         LuaException::ThrowFormat("zlua not supported: mdarray cannot be pushed as a table");
     }
